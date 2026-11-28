@@ -90,6 +90,9 @@ test -x "$base_python" || fail "the Python archive holds no $base_python"
 python="$venv/bin/python3.13"
 test -e "$python" || fail "the environment has no $python"
 "$python" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+# python-config, which the interpreter's build systems ask for by name — wxPython's waf refuses to
+# configure without it — is beside the interpreter it describes.
+export PATH="$pythondir/bin:$venv/bin:$PATH"
 
 step "Python packages"
 # The interpreter's own pkg-config files, which PyGObject asks for by name, and the environment's,
