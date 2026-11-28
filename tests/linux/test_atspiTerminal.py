@@ -215,3 +215,56 @@ def test_addOnOverridingNvdasReportNewLines(desktop: DesktopSession):
 	assert not after, after
 	step(desktop, "Insert+Up", "$")
 	assertExitedCleanly(desktop, nvda)
+
+
+def test_pythonReplPromptImmediateAndOnFullScreen(desktop: DesktopSession):
+	"""Python REPL prompts are spoken promptly after Enter, and keep being spoken once the terminal is
+	full and scrolling even when bare >>> prompts have appeared on screen (issue 48)."""
+	nvda = startTerminal(desktop, SESSION_CONFIG)
+	prompt = "greater  greater  greater"
+
+	mark = desktop.mark()
+	desktop.typeText("python3")
+	desktop.press("Return")
+	desktop.expect(prompt, since=mark, timeout=10.0)
+	time.sleep(SETTLE)
+
+	def expectPromptSoon(command: str = "") -> float:
+		if command:
+			desktop.typeText(command)
+			time.sleep(0.2)
+		before = desktop.mark()
+		pressed = time.monotonic()
+		desktop.press("Return", gap=0)
+		desktop.expect(prompt, since=before, timeout=2.0)
+		records = harness.transcriptRecords().readRecords(nvda.directory / "transcript.jsonl")
+		spoke = next(
+			r["t"]
+			for r in records
+			if r["kind"] == "speak"
+			and r["t"] >= pressed
+			and harness.transcriptRecords().spokenText(r) == prompt
+		)
+		return spoke - pressed
+
+	# Screen not full: both command Enters and bare Enters speak >>> promptly (well under LONG_PAUSE_SECONDS).
+	assert expectPromptSoon("import os") < 0.25
+	assert expectPromptSoon() < 0.25
+	assert expectPromptSoon() < 0.25
+
+	# Fill the whole 24-row screen with bare >>> prompts so every row is identical and scrolls onto itself.
+	for _ in range(25):
+		desktop.press("Return")
+		time.sleep(0.05)
+	time.sleep(SETTLE)
+
+	# Full screen of identical bare >>> prompts: bare Enter still speaks >>> promptly.
+	assert expectPromptSoon() < 0.25
+	assert expectPromptSoon() < 0.25
+
+	# Commands scrolling a full screen keep speaking >>> promptly as well.
+	assert expectPromptSoon("import os") < 0.25
+	assert expectPromptSoon("import sys") < 0.25
+
+	desktop.press("ctrl+d")
+	assertExitedCleanly(desktop, nvda)

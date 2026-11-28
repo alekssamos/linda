@@ -3,8 +3,10 @@
 Offsets are the toolkit's own. Where it counts code points, as GTK does, encoding is None and offsets
 are str indices; where it counts UTF-16 units, as Qt does, encoding is NVDA's UTF-16 one and
 OffsetsTextInfo converts. Characters and words come from NVDA's own segmentation over the line, so
-that they are the same in every toolkit; lines come from the toolkit, paragraphs from the newlines in
-the text, and sentences from ICU over the paragraph.
+that they are the same in every toolkit, but Firefox's words, which come from Firefox as they do
+through IAccessible2 on Windows: its caret stops where they start and end, at an apostrophe inside a
+word among others. Lines come from the toolkit, paragraphs from the newlines in the text, and sentences
+from ICU over the paragraph.
 """
 
 import unicodedata
@@ -18,6 +20,10 @@ from locationHelper import RectLTWH
 from logHandler import log
 from textInfos.offsets import OffsetsTextInfo, findEndOfLine, findStartOfLine
 
+#: The toolkit name Firefox and Thunderbird give.
+GECKO = "Gecko"
+#: The toolkit name Chromium and Electron give.
+CHROMIUM = "Chromium"
 #: What ends a line when the toolkit leaves it out of the line it gives.
 LINE_SEPARATORS = ("\n", "\r", " ", " ")
 #: What Qt wraps a line at and leaves out of both lines.
@@ -140,7 +146,7 @@ class AtspiTextInfo(OffsetsTextInfo):
 		if source is None:
 			obj = self.obj
 			toolkit = getattr(obj, "toolkit", None) or toolkitOf(obj.node)
-			source = self.textSourceCache = TextSource(obj.node, unitFor(toolkit))
+			source = self.textSourceCache = TextSource(obj.node, unitFor(toolkit), toolkit)
 		return source
 
 	def _get_encoding(self) -> str | None:
@@ -253,6 +259,27 @@ class AtspiTextInfo(OffsetsTextInfo):
 		return (start, end)
 
 	def _getWordOffsets(self, offset: int) -> tuple[int, int]:
+		toolkit = getattr(self.obj, "toolkit", None)
+		if toolkit == GECKO or (toolkit == CHROMIUM and not getattr(self.obj, "_isMonacoEditor", False)):
+			return self._getToolkitWordOffsets(offset)
+		return self._getOwnWordOffsets(offset)
+
+	def _getToolkitWordOffsets(self, offset: int) -> tuple[int, int]:
+		"""The toolkit's own words (Firefox and Chromium), matching the stops their Control+Right and
+		Control+Left make: Firefox splits at apostrophes, slashes and dashes, and Chromium splits at
+		punctuation such as hyphens, commas and question marks (issue #66)."""
+		if offset >= self._storyLengthCached():
+			# Past the end, as NVDA's IAccessible2 words have it.
+			return (offset, offset + 1)
+		try:
+			start, end, _text = self.textSource.stringAtOffset(offset, "word")
+		except NodeGone:
+			return (offset, offset + 1)
+		if not start <= offset < end:
+			return self._getOwnWordOffsets(offset)
+		return (start, end)
+
+	def _getOwnWordOffsets(self, offset: int) -> tuple[int, int]:
 		# Word movement across terminals, GTK entries and editors often stops at the end of a word,
 		# on the slash or dash after it, which ICU makes a word of its own: "/usr/bin/bash" was read
 		# as "slash, slash". Punctuation written onto a word goes with that word instead, as the

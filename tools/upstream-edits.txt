@@ -136,6 +136,9 @@ source/NVDAObjects/AtSpi/terminal.py
 source/NVDAObjects/AtSpi/textInfo.py
   Linux runtime: added. The TextInfo of AT-SPI accessibles with the Text
   interface, which only Linux imports
+source/NVDAObjects/AtSpi/words.py
+  Linux runtime: added. Word movement in Firefox's fields, whose caret stops
+  at the end of a word on Linux, which only Linux imports
 source/NVDAObjects/__init__.py
   Linux runtime: getPossibleAPIClasses yields only NVDAObjects.AtSpi.AtSpi
   on Linux, where there are no window handles and every object of another
@@ -455,7 +458,11 @@ source/config/configSpec.py
   always on. keyboard has a keyRoute key, auto by default, which says
   whether keys come from linda-keyd, the helper that takes the keyboard
   in the kernel, when it admits NVDA, or from the X display alone; see
-  linuxPlatform.keys.route
+  linuxPlatform.keys.route. documentNavigation has a
+  swapLineAndParagraphNavigation key, false by default, which swaps line
+  and paragraph navigation in CursorManager. soundThemes holds the active
+  sound theme (onj by default) and per-sound overrides; see
+  linuxPlatform.soundThemes
 source/config/registry.py
   every platform: winreg comes from linuxPlatform.windowsOnly, so
   _deleteKeyAndSubkeys raises NoLinuxImplementation on Linux
@@ -644,6 +651,16 @@ source/gui/message.py
   the two annotations naming wx.html2 quoted: on GTK the extension links
   WebKitGTK, GStreamer and PulseAudio, which every start loaded although
   nothing makes a WebView until an HTML message is shown
+source/gui/nvdaControls.py
+  Linux runtime: ListCtrlTypeAheadMixin adds first-letter navigation to
+  AutoWidthColumnListCtrl, which the generic list control wxGTK uses lacks:
+  typing a letter there does nothing, where the native Windows control
+  searches incrementally by itself.
+  every platform: the mixin is defined on Windows as a stand-in whose
+  _initTypeAhead does nothing, and AutoWidthColumnListCtrl lists it among
+  its bases and calls _initTypeAhead; import time moved into the Linux
+  branch, and import sys, which Windows needs for its test of sys.platform,
+  stands at the top with the module's other imports
 source/gui/settingsDialogs.py
   every platform: the scratchpad directory opens through startfile from
   linuxPlatform.windowsOnly, which is os.startfile on Windows and on Linux
@@ -668,6 +685,10 @@ source/gui/settingsDialogs.py
   Linux runtime: the Advanced category has a choice of where keys come
   from, linda-keyd or the X display, made in linuxPlatform.keyRouteChoice
   and saved, restored to its default and compared with it with the rest
+  Linux runtime: the Document Navigation category has a check box to swap
+  line and paragraph navigation in browse mode, and NVDASettingsDialog adds
+  a Sound Themes category after Audio whose controls come from
+  linuxPlatform.soundThemes.gui
 source/gui/startupDialogs.py
   Linux runtime: the welcome dialog's "Start NVDA after I sign in" is
   enabled outside secure mode, installed copy or not, as an XDG autostart
@@ -782,10 +803,12 @@ source/mouseHandler.py
   whether the X pointer mapping swaps the buttons, where Windows asks
   GetSystemMetrics
 source/nvwave.py
-  Linux runtime: playWaveFile stops the previous file's player through a
-  copy of fileWavePlayer read once per pass, before upstream's loop, which
-  reads the global twice; the previous file's thread can set it to None in
-  between, and the AttributeError that follows loses the new file
+  Linux runtime: playWaveFile resolves built-in wave paths through
+  linuxPlatform.soundThemes (returning early if muted) and stops the
+  previous file's player through a copy of fileWavePlayer read once per
+  pass, before upstream's loop, which reads the global twice; the previous
+  file's thread can set it to None in between, and the AttributeError that
+  follows loses the new file
 source/oleacc.py
   import safety: on Linux the oleacc type library's names come from the
   comInterfaces.Accessibility stand-in, since comtypes.client.GetModule
@@ -815,6 +838,11 @@ source/speech/sayAll.py
   that it made as it began, which stop never ends, since on Linux the
   request holds an idle inhibitor and the screen would never lock
   every platform: imports sys for that test of the platform
+source/speech/speech.py
+  Linux runtime: BLANK_CHUNK_CHARS also holds the zero-width no-break space,
+  the zero-width space and the word joiner, which rich text editors put in
+  an empty line to keep it from collapsing, as Slate does in Discord, so
+  that the line is read as blank rather than as silence
 source/synthDriverHandler.py
   Linux runtime: getSynthList skips NVDA's own copies of
   the Windows-only driver modules (mssp, oneCore, sapi4_32, sapi5,
@@ -1006,7 +1034,9 @@ source/cursorManager.py
   Linux runtime: the find dialog's OK and Cancel end its modal loop and
   script_find destroys it once ShowModal returns, because wxGTK's ShowModal
   still uses the dialog's window after its loop ends and NVDA crashed when
-  that window was destroyed inside the loop
+  that window was destroyed inside the loop. When
+  documentNavigation.swapLineAndParagraphNavigation is enabled, line and
+  paragraph movement and selection scripts swap roles
 source/versionInfo.py
   Linux runtime: the long name is Linda Is Non-visual Desktop Access, the
   copyright notice keeps NVDA's name, and the About message, from

@@ -135,7 +135,7 @@ def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5
 def downToKeyboard(desktop: DesktopSession) -> None:
 	"""Arrow down the settings dialog's categories from General to Keyboard, each spoken."""
 	for index, category in enumerate(
-		("Speech", "Braille", "Audio", "Privacy and Security", "Vision", "Keyboard"),
+		("Speech", "Braille", "Audio", "Sound Themes", "Privacy and Security", "Vision", "Keyboard"),
 		start=2,
 	):
 		step(desktop, "Down", f"{category} {index} of …")
@@ -297,7 +297,7 @@ def test_startAfterSignInIsOfferedAndSaysWhyThisCopyCannot(desktop: DesktopSessi
 
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Return", "Settings... S 1 of 4")
-	step(desktop, "Return", "Categories: list", "General 1 of 17")
+	step(desktop, "Return", "Categories: list", "General 1 of 18")
 	for _press in range(12):
 		mark = desktop.mark()
 		desktop.press("Tab")
@@ -423,12 +423,13 @@ def test_brailleViewerOpensAndClosesFromTheToolsMenu(desktop: DesktopSession):
 	assertExitedCleanly(nvda)
 
 
-#: The settings dialog's categories, seventeen, of which its list shows fifteen at a time.
+#: The settings dialog's categories, eighteen, of which its list shows fifteen at a time.
 CATEGORY_NAMES = (
 	"General",
 	"Speech",
 	"Braille",
 	"Audio",
+	"Sound Themes",
 	"Privacy and Security",
 	"Vision",
 	"Keyboard",
@@ -466,6 +467,76 @@ def test_categoriesOutOfViewAreReadWithTheirPlaceInTheWholeList(desktop: Desktop
 		for index in range(count - 1, 0, -1):
 			step(desktop, "Up", f"{CATEGORY_NAMES[index - 1]} {index} of {count}")
 		step(desktop, "Escape", *AT_START)
+	desktop.close()
+	assertExitedCleanly(nvda)
+
+
+#: How long a typed prefix stays open, in seconds: a little over the mixin's typeAheadTimeout.
+TYPE_AHEAD_PAUSE = 1.5
+
+
+def test_categoriesAreFoundByFirstLetters(desktop: DesktopSession, tmp_path: Path):
+	nvda = start(desktop, sessionConfig(tmp_path / "config"))
+	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
+	count = len(CATEGORY_NAMES)
+	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
+	step(desktop, "Return", "Settings... S 1 of 4")
+	step(
+		desktop,
+		"Return",
+		"Linda Settings: General (normal configuration) dialog",
+		"Categories: list",
+		f"General 1 of {count}",
+	)
+
+	def typeAhead(letters: str, *expected: str) -> None:
+		# A prefix lasts a second, so wait it out before searching afresh.
+		time.sleep(TYPE_AHEAD_PAUSE)
+		mark = desktop.mark()
+		desktop.press(*letters, gap=0.15)
+		desktop.expect(*expected, since=mark)
+
+	def burst(*letters: str) -> None:
+		"""Type letters of one search window, without listening for them.
+
+		What a burst lands on cannot be heard: every selection rebuilds the settings panel,
+		which floods the AT-SPI event pump, and the pump keeps only a handful of the newest
+		events of an application, so the announcements of the items a burst passes are
+		coalesced away or dropped altogether. The first letter typed after the prefix has
+		expired searches on from where the burst stopped, and that one key is heard.
+		"""
+		time.sleep(TYPE_AHEAD_PAUSE)
+		desktop.press(*letters, gap=0.15)
+
+	# A letter jumps to the next category starting with it, past General, and wraps round the list.
+	typeAhead("k", f"Keyboard 8 of {count}")
+	typeAhead("s", f"Speech 2 of {count}")
+	# One letter does not stay on the category it moved to: the next jumps on to the next match.
+	typeAhead("d", f"Document Formatting 13 of {count}")
+	typeAhead("d", f"Document Navigation 14 of {count}")
+
+	# Typed together, the same letter cycles through the categories starting with it, rather than
+	# narrowing the search to the text "dd": nothing starts with "dd", while the repeated letter
+	# moves on from Document Formatting and wraps round to Document Navigation.
+	burst("d", "d")
+	# The burst stopped on Document Navigation, so a letter typed afresh comes back round to
+	# Document Formatting; had "dd" been read as a literal prefix with no match, it would ask for
+	# Document Navigation instead.
+	typeAhead("d", f"Document Formatting 13 of {count}")
+	# A second letter narrows the search instead of starting a new one: the "a" lands on Audio,
+	# and only the prefix "ad", narrowed, reaches Advanced from there.
+	step(desktop, "Home", f"General 1 of {count}")
+	burst("a", "d")
+	# The burst stopped on Advanced, and a letter typed afresh wraps round to Document Formatting;
+	# had the "d" started a search of its own from Audio, it would stop on Document Formatting and
+	# this letter would ask for Document Navigation instead.
+	typeAhead("d", f"Document Formatting 13 of {count}")
+	# An arrow key starts the search afresh after the letter before it: with the prefix "a" still
+	# open, "d" would narrow it to Advanced, while a search of its own from Advanced wraps round to
+	# Document Formatting and asks this letter for Document Navigation.
+	burst("a", "Down", "d")
+	typeAhead("d", f"Document Navigation 14 of {count}")
+	step(desktop, "Escape", *AT_START)
 	desktop.close()
 	assertExitedCleanly(nvda)
 
@@ -529,7 +600,7 @@ def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSe
 		"Linda Settings: General (normal configuration) dialog",
 		# The list is spoken before the item it has selected, as on Windows.
 		"Categories: list",
-		"General 1 of 17",
+		"General 1 of 18",
 	)
 	time.sleep(SETTLE)
 	assert not [text for text in desktop.spokenSince(mark) if text.startswith("OK button")]
@@ -542,7 +613,7 @@ def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSe
 
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Return", "Settings... S 1 of 4")
-	step(desktop, "Return", "Categories: list", "General 1 of 17")
+	step(desktop, "Return", "Categories: list", "General 1 of 18")
 	downToKeyboard(desktop)
 	# Applied, and kept although the dialog was then cancelled.
 	step(desktop, "Tab", "Keyboard layout: combo box laptop collapsed Alt plus K")
