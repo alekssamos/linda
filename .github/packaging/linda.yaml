@@ -1,0 +1,91 @@
+# Linda for Debian and Ubuntu, and for Fedora and its relatives, as nfpm packs it. The workflow
+# .github/workflows/packages.yml builds the program on each distribution's own Python 3.13, with the
+# distribution's wxPython, PyGObject and python-louis, installs it into LINDA_STAGING, and runs nfpm
+# once for each format with these set:
+#   LINDA_VERSION   Linda's version, as the release tag and source/buildVersion.py give it
+#   LINDA_STAGING   the Meson install's tree, with the program's virtual environment copied into
+#                   /usr/lib/linda/venv
+# The contents are that tree as it is, so the paths linuxPlatform/installPaths.py holds, and the
+# launcher's interpreter, are the ones the package installs.
+name: linda
+# Go nomenclature: nfpm writes amd64 for deb and x86_64 for rpm.
+arch: amd64
+platform: linux
+version: ${LINDA_VERSION}
+# Taken as written: the semver parser would move anything after a + into build metadata.
+version_schema: none
+release: "1"
+section: accessibility
+priority: optional
+maintainer: Alexey <alekssamos@users.noreply.github.com>
+description: Linda, NVDA's screen reader brought to the Linux desktop
+vendor: Linda
+homepage: https://github.com/Mudb0y/linda
+license: GPL-2.0-or-later
+
+contents:
+  - src: ${LINDA_STAGING}/
+    dst: /
+    type: tree
+    expand: true
+
+# zstd is the smallest of what nfpm offers here (xz's level is fixed, and gzip is far bigger), and
+# both dpkg and rpm have read it for years.
+deb:
+  compression: zstd:22
+rpm:
+  compression: zstd:19
+  packager: Linda <https://github.com/Mudb0y/linda>
+
+# The program loads these through ctypes, pkg-config paths baked in at build time, or the interpreter
+# it runs on, so no ELF dependency scanner sees them: they are named by hand.
+overrides:
+  deb:
+    depends:
+      - python3.13
+      # wxPython, PyGObject and python-louis come from the distribution; the first also brings the
+      # GTK, X11 and image libraries wxPython links against, should the bundle above be newer.
+      - python3-wxgtk4.0
+      - python3-gi
+      - python3-louis
+      - gir1.2-atspi-2.0
+      - gir1.2-gtk-3.0
+      - libatspi2.0-0
+      - libgtk-3-0
+      - libpipewire-0.3-0
+      - libespeak-ng1
+      - liblouis-data
+      - libicu76
+      - libxkbcommon0
+      - libx11-6
+      - libwayland-client0
+      - libstdc++6
+    # Wayland sessions take their keys through linda-keyd, whose unit this package installs along
+    # with the helper. The separate linda-keyd package carries the same files, so the two cannot be
+    # installed together.
+    conflicts:
+      - linda-keyd
+    replaces:
+      - linda-keyd
+  rpm:
+    depends:
+      - python3.13
+      - python3-wxpython4
+      - python3-gobject
+      - python3-louis
+      - at-spi2-core
+      - gtk3
+      - pipewire-libs
+      - espeak-ng
+      # Fedora keeps liblouis's tables in the library package itself.
+      - liblouis
+      - libicu
+      - libxkbcommon
+      - libX11
+      - libwayland-client
+      - libstdc++
+    # nfpm writes a rpm's Obsoletes from replaces.
+    replaces:
+      - linda-keyd
+    conflicts:
+      - linda-keyd
