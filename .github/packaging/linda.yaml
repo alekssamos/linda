@@ -29,6 +29,15 @@ contents:
     type: tree
     expand: true
 
+# The package carries the key capture helper and its systemd unit, so it also does what the
+# separate linda-keyd packages' own maintainer scripts do: makes the helper's user, loads the kernel
+# module and the SELinux module, reloads polkit, enables the unit. The scripts are one set for both
+# formats and stay silent on a system with no systemd.
+scripts:
+  postinstall: .github/packaging/scripts/postinstall.sh
+  preremove: .github/packaging/scripts/preremove.sh
+  postremove: .github/packaging/scripts/postremove.sh
+
 # zstd is the smallest of what nfpm offers here (xz's level is fixed, and gzip is far bigger), and
 # both dpkg and rpm have read it for years.
 deb:

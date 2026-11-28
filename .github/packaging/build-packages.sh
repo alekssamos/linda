@@ -310,6 +310,9 @@ test -f "$staging/usr/lib/systemd/system/linda-keyd.service" ||
 	missing "$staging/usr/lib/systemd/system/linda-keyd.service"
 test -f "$staging$prefix/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy" ||
 	missing "$staging$prefix/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy"
+# Which the package's postinstall loads, where SELinux is enforcing.
+test -f "$staging$prefix/share/selinux/packages/linda-keyd.cil" ||
+	missing "$staging$prefix/share/selinux/packages/linda-keyd.cil"
 # The environment as the package will have it: every import the program makes, and each carried
 # library opened the way the program opens it.
 "$staging$venv/bin/python3.13" .github/packaging/smoke.py --source "$staging$prefix/share/linda/source"
@@ -335,10 +338,13 @@ for each in "${formats[@]}"; do
 		# grep reads to the end rather than stopping at the match, or pipefail would read dpkg-deb's
 		# SIGPIPE as a failure.
 		dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/source/linda\.py$' >/dev/null
+		# The helper's set-up, which the maintainer scripts, not the contents, carry.
+		dpkg-deb --ctrl-tarfile dist/*.deb | tar -t | grep -x './postinst' >/dev/null
 		;;
 	rpm)
 		rpm -qip dist/*.rpm
 		rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/source/linda.py' >/dev/null
+		rpm -qp --scripts dist/*.rpm | grep -F 'semodule -i' >/dev/null
 		;;
 	esac
 done
