@@ -102,7 +102,8 @@ jobs:
             # Fedora 42 has left the mirrors; Fedora's archive still has its packages. The image's
             # repository files are replaced rather than patched, so a change of their wording cannot
             # leave dnf pointed at a mirror that no longer carries 42.
-            repo_gpgkey="$(sed -n 's|^gpgkey=||p' /etc/yum.repos.d/fedora.repo | head -n 1)"
+            # The whole line, key included: the repositories below are written from scratch.
+            repo_gpgkey="$(grep -m 1 '^gpgkey=' /etc/yum.repos.d/fedora.repo || true)"
             gpgcheck=1
             [ -n "$repo_gpgkey" ] || gpgcheck=0
             rm -f /etc/yum.repos.d/*.repo
