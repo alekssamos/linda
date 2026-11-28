@@ -1,0 +1,186 @@
+# Linda's .deb and .rpm, built without Nix on each distribution's own Python 3.13 and packed with
+# nfpm. Pushing a tag v2026.3.1 builds both and puts them into that tag's release; running the
+# workflow by hand builds them and keeps them as artifacts. The packaging itself is
+# .github/packaging/build-packages.sh, and .github/packaging/linda.yaml says what goes into the packages.
+name: linda packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, without the leading v; empty takes source/buildVersion.py
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# A release built twice at once could mix the two runs' files.
+concurrency:
+  group: linda-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The documentation build asks git for the last commit that touched each page.
+          fetch-depth: 0
+      - id: read
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          source_version="$(sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.)"
+          if [ "$REF_TYPE" = tag ]; then
+            version="${REF_NAME#v}"
+          else
+            version="${INPUT_VERSION:-$source_version}"
+            version="${version#v}"
+          fi
+          if [ "$version" != "$source_version" ]; then
+            echo "::error::the version $version does not match source/buildVersion.py, which says $source_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.format }}
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: debian:13
+            base_python: /usr/bin/python3.13
+          - format: rpm
+            # Fedora 42 is the last Fedora whose own Python is 3.13, which NVDA pins. It is off the
+            # mirrors, so the step below points dnf at Fedora's archive.
+            image: fedora:42
+            base_python: /usr/bin/python3.13
+    steps:
+      - name: Install the distribution's build dependencies
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -eu
+          if [ "$FORMAT" = deb ]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ca-certificates curl git build-essential pkg-config meson ninja-build gettext \
+              python3.13 python3.13-dev python3-gi python3-wxgtk4.0 python3-louis \
+              gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
+              libatspi2.0-dev libpipewire-0.3-dev libicu-dev liblouis-dev liblouis-data \
+              libespeak-ng-dev libgtk-3-dev libgirepository1.0-dev libcairo2-dev libxkbcommon-dev \
+              libclang-dev
+            # Only for building wxPython 4.3.2; a failure here falls back to the distribution's wx.
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              libgl1-mesa-dev libglu1-mesa-dev libjpeg-dev libpng-dev libtiff-dev libnotify-dev \
+              libsm-dev libxtst-dev libwebkit2gtk-4.1-dev libgstreamer1.0-dev \
+              libgstreamer-plugins-base1.0-dev liblzma-dev libexpat1-dev zlib1g-dev libsdl2-dev \
+              || echo "::warning::some wxPython build dependencies are missing; the distribution's wxPython will be used"
+          else
+            # Fedora 42 has left the mirrors; Fedora's archive still has its packages. The image's
+            # repository files are replaced rather than patched, so a change of their wording cannot
+            # leave dnf pointed at a mirror that no longer carries 42.
+            repo_gpgkey="$(sed -n 's|^gpgkey=||p' /etc/yum.repos.d/fedora.repo | head -n 1)"
+            gpgcheck=1
+            [ -n "$repo_gpgkey" ] || gpgcheck=0
+            rm -f /etc/yum.repos.d/*.repo
+            for spec in \
+              'fedora|Fedora $releasever - $basearch|releases/$releasever/Everything/$basearch/os/' \
+              'fedora-updates|Fedora $releasever - $basearch - Updates|updates/$releasever/Everything/$basearch/'; do
+              IFS='|' read -r id name path <<<"$spec"
+              {
+                printf '[%s]\nname=%s\n' "$id" "$name"
+                printf 'baseurl=https://archives.fedoraproject.org/pub/archive/fedora/linux/%s\n' "$path"
+                printf 'enabled=1\ngpgcheck=%s\nrepo_gpgcheck=0\nmetadata_expire=7d\n' "$gpgcheck"
+                if [ -z "$repo_gpgkey" ]; then :; else printf '%s\n' "$repo_gpgkey"; fi
+              } >"/etc/yum.repos.d/$id.repo"
+            done
+            dnf install -y \
+              git curl ca-certificates gcc gcc-c++ make pkgconf-pkg-config meson ninja-build gettext \
+              python3 python3.13 python3-devel python3-gobject python3-wxpython4 python3-louis \
+              at-spi2-core-devel pipewire-devel libicu-devel liblouis liblouis-devel espeak-ng-devel \
+              gtk3-devel gobject-introspection-devel cairo-gobject-devel libxkbcommon-devel \
+              clang-devel
+            dnf install -y \
+              libglvnd-devel mesa-libGLU-devel libjpeg-turbo-devel libpng-devel libtiff-devel \
+              libnotify-devel libSM-devel libXtst-devel webkit2gtk4.1-devel gstreamer1-devel \
+              gstreamer1-plugins-base-devel xz-devel expat-devel zlib-devel SDL2-devel \
+              || echo "::warning::some wxPython build dependencies are missing; the distribution's wxPython will be used"
+          fi
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: 2.49.0
+          NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  /tmp/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+          nfpm --version
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Build and pack
+        env:
+          LINDA_VERSION: ${{ needs.version.outputs.version }}
+          BASE_PYTHON: ${{ matrix.base_python }}
+        run: bash .github/packaging/build-packages.sh "${{ matrix.format }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.format }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Put the packages into the release
+        run: |
+          set -eu
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.deb dist/*.rpm --clobber
+          else
+            gh release create "$TAG" dist/*.deb dist/*.rpm \
+              --title "Linda ${TAG#v}" \
+              --generate-notes
+          fi
