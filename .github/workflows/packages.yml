@@ -118,8 +118,10 @@ jobs:
                 if [ -z "$repo_gpgkey" ]; then :; else printf '%s\n' "$repo_gpgkey"; fi
               } >"/etc/yum.repos.d/$id.repo"
             done
+            # which: wxPython's build script asks it for the tools it builds wxWidgets with, and
+            # Fedora's image has not shipped it since 40.
             dnf install -y \
-              git curl ca-certificates gcc gcc-c++ make pkgconf-pkg-config meson ninja-build gettext \
+              git curl ca-certificates which gcc gcc-c++ make pkgconf-pkg-config meson ninja-build gettext \
               python3 python3.13 python3-devel python3-gobject python3-wxpython4 python3-louis \
               at-spi2-core-devel pipewire-devel libicu-devel liblouis liblouis-devel espeak-ng-devel \
               gtk3-devel gobject-introspection-devel cairo-gobject-devel libxkbcommon-devel \
