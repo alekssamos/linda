@@ -73,11 +73,13 @@ jobs:
         run: |
           set -eu
           apt-get update
+          # clang as well as libclang: the carried interpreter's sysconfig names clang as the C
+          # compiler and passes the flags its own build used, which gcc does not all know.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config cmake ninja-build gettext patch rpm \
             gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev libglib2.0-dev \
             libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev liblouis-dev \
-            liblouis-data libxkbcommon-dev libclang-dev
+            liblouis-data libxkbcommon-dev libclang-dev clang
           # Only for building wxPython 4.3.2; a failure here falls back to the distribution's wx,
           # which is not what the package should carry, so the build says so and fails later.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
