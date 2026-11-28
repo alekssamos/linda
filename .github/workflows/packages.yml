@@ -61,6 +61,10 @@ jobs:
     timeout-minutes: 180
     container:
       image: ${{ matrix.image }}
+    # GitHub runs a container job's steps with sh, which lacks the here-strings the Fedora branch uses.
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
