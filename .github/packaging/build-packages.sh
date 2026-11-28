@@ -100,6 +100,10 @@ export PKG_CONFIG_PATH="$pythondir/lib/pkgconfig:$venv/lib/pkgconfig${PKG_CONFIG
 # the environment holds, so the build tools are here first.
 uv pip install --python "$python" --no-progress \
 	setuptools wheel cffi maturin meson meson-python ninja
+# PyGObject asks the target Python where pycairo keeps py3cairo.h, and finds nothing when pycairo is
+# built in the same resolve, because uv installs a resolve's wheels only once all of them are built.
+# So pycairo goes in first, on its own.
+uv pip install --python "$python" --no-progress "pycairo==1.29.2"
 uv pip install --python "$python" --no-progress --no-build-isolation \
 	-r .github/packaging/requirements.txt
 uv pip uninstall --python "$python" maturin >/dev/null 2>&1 || true
