@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Checks an installed Linda the way the program starts: every import it makes, and each library it
+carries opened the way it opens it.
+
+Run by the build against the staged install, and by the workflow against a package installed into a
+clean container, with the package's own interpreter:
+
+    /usr/lib/linda/venv/bin/python3.13 smoke.py [--source /usr/share/linda/source]
+
+Nothing here needs a display or a session bus, so it says whether the installation is whole rather
+than whether the desktop under it is up.
+"""
+
+import argparse
+import ctypes
+import importlib
+import os
+import sys
+
+#: What source/linuxPlatform imports at start-up besides the standard library; the list meson.build
+#: probes the build environment for.
+MODULES = (
+	"bleak",
+	"configobj",
+	"cryptography",
+	"detect_secrets",
+	"fast_diff_match_patch",
+	"fuzzysearch",
+	"l2m4m",
+	"louis",
+	"lxml",
+	"markdown",
+	"markdown_link_attr_modifier",
+	"mdx_gh_links",
+	"mdx_truly_sane_lists",
+	"nh3",
+	"pymdownx",
+	"pyphen",
+	"regex",
+	"requests",
+	"rpyc",
+	"schedule",
+	"serial",
+	"url_normalize",
+	"xkbcommon",
+	"Xlib",
+)
+
+#: The typelibs the AT-SPI layer asks gi for.
+NAMESPACES = (("Atspi", "2.0"), ("Gdk", "3.0"), ("GdkX11", "3.0"), ("Gtk", "3.0"))
+
+
+def main() -> int:
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--source", default="/usr/share/linda/source")
+	arguments = parser.parse_args()
+
+	sys.path.insert(0, arguments.source)
+	problems = []
+
+	import gi
+
+	for namespace, version in NAMESPACES:
+		gi.require_version(namespace, version)
+	importlib.import_module("gi.repository.Atspi")
+	importlib.import_module("gi.repository.Gtk")
+
+	for name in MODULES:
+		importlib.import_module(name)
+
+	import wx
+
+	print("wxPython", wx.version())
+
+	from linuxPlatform import espeakFiles, installSettings
+
+	# eSpeak NG, opened from the path the installation names and with the data it carried.
+	ctypes.CDLL(espeakFiles.libraryPath())
+	print("eSpeak NG", espeakFiles.dataDir())
+
+	# liblouis, as louisHelper opens it: the binding loads the library by the path it was built with.
+	import louis
+
+	print("liblouis", louis.lou_version().decode())
+
+	# ICU, whose two libraries the program loads from its own directory.
+	lib_dir = installSettings.get("LINDA_ICU_LIB_DIR")
+	major = installSettings.get("LINDA_ICU_VERSION_MAJOR")
+	if not lib_dir or not major:
+		problems.append("the installation names no ICU directory")
+	else:
+		for name in ("libicuuc", "libicui18n"):
+			path = os.path.join(lib_dir, f"{name}.so.{major}")
+			if not os.path.isfile(path):
+				problems.append(f"{path} is missing")
+			else:
+				ctypes.CDLL(path)
+		print("ICU", major)
+
+	for problem in problems:
+		print(f"error: {problem}", file=sys.stderr)
+	return 1 if problems else 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())

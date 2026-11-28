@@ -1,29 +1,55 @@
 #!/usr/bin/env bash
-# Builds Linda without Nix and packs the install with nfpm. Run inside a distribution's container by
-# .github/workflows/packages.yml, as root, with uv and nfpm on PATH:
+# Builds Linda without Nix, from a Python no distribution has to supply, and packs the result with
+# nfpm. Run inside a distribution's container by .github/workflows/packages.yml, as root, with uv
+# and nfpm on PATH:
 #
-#   BASE_PYTHON=/usr/bin/python3.13 LINDA_VERSION=2026.3.1 build-packages.sh deb
+#   LINDA_VERSION=2026.3.1 build-packages.sh [deb|rpm|all]
 #
-# BASE_PYTHON is the distribution's Python 3.13: NVDA pins that interpreter, and the program's
-# launcher ends up running the virtual environment this script creates from it at
-# /usr/lib/linda/venv. wxPython, PyGObject and python-louis stay the distribution's, because PyPI has
-# no Linux wheels for the first two; everything else goes into the environment. wxPython 4.3.2 is
-# tried there first (NVDA's release needs 4.3 on GTK, where 4.2 hands list controls to AT-SPI as an
-# empty panel), and a failed build leaves the distribution's 4.2 in use.
+# Everything whose version the program's behaviour depends on travels inside the package: CPython
+# 3.13 from python-build-standalone, the Python packages (wxPython 4.3.2, PyGObject, the rest),
+# eSpeak NG with its data, liblouis with its tables, and ICU. What stays the system's is what
+# cannot sensibly leave it: GTK and its typelibs, AT-SPI, the PipeWire client, X11 and Wayland,
+# libstdc++. So the package does not care which Python, ICU or liblouis its distribution has, or
+# whether it has them at all, and one build serves every distribution whose glibc is 2.36 or newer.
+#
+# The build runs on the oldest distribution worth supporting: a library built against a newer glibc
+# or GLib will not load on an older one, and the reverse is what portability here means.
 set -euo pipefail
 
-format="${1:?usage: build-packages.sh <deb|rpm>}"
+format="${1:?usage: build-packages.sh <deb|rpm|all>}"
 : "${LINDA_VERSION:?LINDA_VERSION must be set}"
-: "${BASE_PYTHON:?BASE_PYTHON must be set}"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-venv=/usr/lib/linda/venv
+prefix=/usr
+pkgdir="$prefix/lib/linda"
+pythondir="$pkgdir/python"
+venv="$pkgdir/venv"
 staging=/staging
 builddir="$root/build-package"
+work=/tmp/linda-build
+
+# python-build-standalone's release of CPython 3.13, the interpreter NVDA pins. The "install_only"
+# flavour is the one with headers, which building the Python packages needs.
+python_release=20261124
+python_version=3.13.18
+python_sha256=86ed5fcc8f99d3d85dad7336af68e914d9ce3559dc760dd6cf1f2d06df6601d5
+# The liblouis the package carries: its library, its tables and its Python binding, all of a piece.
+louis_version=3.31.0
+louis_sha256=29286fe9edc9c7119941b0c847aa9587021f0e53f5623aa03ddfd5e285783af5
+# eSpeak NG and sonic at the revisions NVDA pins, the same ones nix/espeak-ng.nix fetches; a merge
+# that moves a pin there moves it here, and the hash holds the revision to its contents.
+espeak_rev=b97de3cf2ad32c1d48c6bd36dfbf57a9c587fedc
+espeak_sha256=2cf98f4c973f451aaacafc6e56f7c8f28f2f64804fb7dc31f060b48c724c25a2
+sonic_rev=b93885dcb70aae50c6f76b0fe4e0868f029a077e
+sonic_sha256=b76d832649306b53e716c271014c0b8f89f6bcefc43e5068a2eca3cf1946324c
 
 step() { printf '\n==> %s\n' "$*"; }
+fail() {
+	printf 'error: %s\n' "$*" >&2
+	exit 1
+}
 
 # The tag names the release; source/buildVersion.py names the program's own version. A mismatch would
 # label a build as something it is not.
@@ -32,9 +58,7 @@ source_version="$(
 	sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.
 )"
 if [ "$source_version" != "$LINDA_VERSION" ]; then
-	printf 'error: the version %s does not match source/buildVersion.py, which says %s\n' \
-		"$LINDA_VERSION" "$source_version" >&2
-	exit 1
+	fail "the version $LINDA_VERSION does not match source/buildVersion.py, which says $source_version"
 fi
 printf '%s\n' "$LINDA_VERSION"
 
@@ -49,46 +73,44 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo --version
 
-step "Python environment"
-rm -rf "$venv" "$staging" "$builddir"
-mkdir -p "$(dirname "$venv")"
-uv venv --system-site-packages --python "$BASE_PYTHON" "$venv"
+step "Python $python_version"
+rm -rf "$pythondir" "$venv" "$staging" "$builddir" "$work"
+mkdir -p "$work" "$pkgdir"
+curl -fsSL -o "$work/python.tar.gz" \
+	"https://github.com/astral-sh/python-build-standalone/releases/download/${python_release}/cpython-${python_version}+${python_release}-x86_64-unknown-linux-gnu-install_only.tar.gz"
+echo "${python_sha256}  $work/python.tar.gz" | sha256sum -c -
+tar -xzf "$work/python.tar.gz" -C "$work"
+mv "$work/python" "$pythondir"
+base_python="$pythondir/bin/python3.13"
+test -x "$base_python" || fail "the Python archive holds no $base_python"
+# In the prefix the package uses, so that the venv's own links and the launcher name paths that
+# still exist once installed.
+"$base_python" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+"$base_python" -m venv --without-pip "$venv"
 python="$venv/bin/python3.13"
-# uv names the interpreter python3.13; make sure, whatever it did. The links are then pointed at the
-# version-named binary itself, so the package runs 3.13 even where /usr/bin/python3 is another
-# version.
-if [ ! -e "$python" ]; then
-	ln -s python "$venv/bin/python3.13"
-fi
-base_python_real="$(readlink -f "$BASE_PYTHON")"
-for name in python python3 python3.13; do
-	ln -sfn "$base_python_real" "$venv/bin/$name"
-done
+test -e "$python" || fail "the environment has no $python"
 "$python" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
 
 step "Python packages"
+# The interpreter's own pkg-config files, which PyGObject asks for by name, and the environment's,
+# where pycairo writes the one PyGObject looks for.
+export PKG_CONFIG_PATH="$pythondir/lib/pkgconfig:$venv/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 # fast-diff-match-patch and fuzzysearch have no wheel past CPython 3.12 and build through maturin,
 # xkbcommon has no wheel at all and builds through cffi. Without isolation they build against what
-# the environment holds, so these are here first; maturin is only a build tool and goes afterwards.
-uv pip install --python "$python" --no-progress setuptools wheel cffi maturin
+# the environment holds, so the build tools are here first.
+uv pip install --python "$python" --no-progress \
+	setuptools wheel cffi maturin meson meson-python ninja
 uv pip install --python "$python" --no-progress --no-build-isolation \
 	-r .github/packaging/requirements.txt
 uv pip uninstall --python "$python" maturin >/dev/null 2>&1 || true
 
-step "wxPython 4.3.2 (falls back to the distribution's)"
-if uv pip install --python "$python" --no-progress "wxPython==4.3.2"; then
-	if ! "$python" -c 'import wx' >/dev/null 2>&1; then
-		echo "wxPython 4.3.2 does not import; dropping it"
-		uv pip uninstall --python "$python" wxPython >/dev/null 2>&1 || true
-	fi
-else
-	echo "wxPython 4.3.2 could not be built; the distribution's is used"
-fi
-if "$python" -c 'import wx' >/dev/null 2>&1; then
-	"$python" -c 'import wx; print("wxPython", wx.version())'
-else
-	echo "::warning::no wxPython in the environment; relying on the distribution's at run time"
-fi
+step "wxPython 4.3.2"
+# Under 4.2 on GTK a list control reaches AT-SPI as an empty panel, which flake.nix names as the
+# reason for 4.3; the distribution's wxPython is built for the distribution's Python anyway, so there
+# is nothing to fall back to and the build stops rather than pack a program that cannot open a window.
+uv pip install --python "$python" --no-progress "wxPython==4.3.2"
+"$python" -c 'import wx; print("wxPython", wx.version())' ||
+	fail "wxPython 4.3.2 was built but does not import"
 
 # bindgen, which the PipeWire bindings use, looks for libclang where the distribution keeps it.
 if [ -z "${LIBCLANG_PATH:-}" ]; then
@@ -98,6 +120,92 @@ if [ -z "${LIBCLANG_PATH:-}" ]; then
 	fi
 fi
 
+step "eSpeak NG"
+# The fork NVDA pins, built as NVDA builds it (nix/espeak-ng.nix): sonic linked in statically, Klatt
+# and speechPlayer on, and no audio output of its own, so the library holds no code that could open
+# a sound device. Library and data come from one build, so the voices and the code reading them
+# agree; the distribution's own eSpeak would neither be that revision nor be there at all on the
+# machine that installs the package.
+espeak_dir="$pkgdir/espeak"
+rm -rf "$work/sonic" "$work/espeak" "$work/espeak-ng" "$espeak_dir"
+mkdir -p "$work/sonic" "$work/espeak"
+curl -fsSL -o "$work/sonic.tar.gz" \
+	"https://codeload.github.com/waywardgeek/sonic/tar.gz/$sonic_rev"
+echo "$sonic_sha256  $work/sonic.tar.gz" | sha256sum -c -
+tar -xzf "$work/sonic.tar.gz" -C "$work/sonic" --strip-components=1
+# Optimised, which sonic's own Makefile leaves out, and position-independent for a shared library.
+cc -O2 -fPIC -c "$work/sonic/sonic.c" -o "$work/sonic/sonic.o"
+ar rcs "$work/sonic/libsonic.a" "$work/sonic/sonic.o"
+curl -fsSL -o "$work/espeak.tar.gz" \
+	"https://codeload.github.com/nvaccess/espeak-ng/tar.gz/$espeak_rev"
+echo "$espeak_sha256  $work/espeak.tar.gz" | sha256sum -c -
+tar -xzf "$work/espeak.tar.gz" -C "$work/espeak" --strip-components=1
+# The emoji dictionaries are left out, as NVDA leaves them out, and the patch is the one without
+# which a mark after a full stop is never reported.
+rm -f "$work/espeak/dictsource"/*_emoji
+patch -p1 -d "$work/espeak" <nix/patches/espeak-keep-tags-after-full-stop.patch
+cmake -S "$work/espeak" -B "$work/espeak-ng" -G Ninja \
+	-DCMAKE_BUILD_TYPE=Release \
+	-DCMAKE_INSTALL_PREFIX="$espeak_dir" \
+	-DBUILD_SHARED_LIBS=ON \
+	-DUSE_ASYNC=OFF \
+	-DUSE_KLATT=ON \
+	-DUSE_LIBPCAUDIO=OFF \
+	-DUSE_LIBSONIC=ON \
+	-DUSE_MBROLA=OFF \
+	-DUSE_SPEECHPLAYER=ON \
+	-DENABLE_TESTS=OFF \
+	-DESPEAK_BUILD_MANPAGES=OFF \
+	-DESPEAK_COMPAT=OFF \
+	-DSONIC_LIB="$work/sonic/libsonic.a" \
+	-DSONIC_INC="$work/sonic"
+cmake --build "$work/espeak-ng" --parallel "$(nproc)"
+cmake --install "$work/espeak-ng"
+espeak_lib="$(find "$espeak_dir" -name 'libespeak-ng.so.1' -print -quit)"
+[ -n "$espeak_lib" ] || fail "the eSpeak NG build installed no libespeak-ng.so.1"
+espeak_data="$(find "$espeak_dir" -type d -name espeak-ng-data -print -quit)"
+[ -n "$espeak_data" ] || fail "the eSpeak NG build installed no espeak-ng-data directory"
+test -d "$espeak_data/voices/!v" || fail "$espeak_data holds no voices"
+
+step "liblouis $louis_version"
+# Library, tables and the Python binding from one source, so that the three agree; the binding is
+# pointed at the carried library by path, because a soname would send the loader looking for the
+# distribution's.
+louis_prefix="$pkgdir/liblouis"
+curl -fsSL -o "$work/liblouis.tar.gz" \
+	"https://github.com/liblouis/liblouis/releases/download/v${louis_version}/liblouis-${louis_version}.tar.gz"
+echo "${louis_sha256}  $work/liblouis.tar.gz" | sha256sum -c -
+tar -xzf "$work/liblouis.tar.gz" -C "$work"
+(
+	cd "$work/liblouis-$louis_version"
+	./configure --prefix="$louis_prefix" --disable-static
+	make -j"$(nproc)"
+	make install
+)
+louis_soname="$(
+	cd "$louis_prefix/lib" && ls liblouis.so.[0-9]* 2>/dev/null | grep -E '^liblouis\.so\.[0-9]+$' | head -n 1
+)"
+[ -n "$louis_soname" ] || fail "the liblouis build produced no liblouis.so.MAJOR"
+louis_tables="$louis_prefix/share/liblouis/tables"
+test -f "$louis_tables/en-us-g2.ctb" || fail "$louis_tables holds no liblouis tables"
+site_packages="$("$python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+mkdir -p "$site_packages/louis"
+sed "s|###LIBLOUIS_SONAME###|$louis_prefix/lib/$louis_soname|" \
+	"$work/liblouis-$louis_version/python/louis/__init__.py.in" >"$site_packages/louis/__init__.py"
+
+step "ICU"
+# The program loads libicuuc and libicui18n by name from a directory it is told; a distribution's
+# ICU changes its soname with every release, so the build carries its own, data library included.
+icu_dir="$pkgdir/icu"
+mkdir -p "$icu_dir"
+icu_major="$(pkg-config --modversion icu-uc | cut -d. -f1)"
+for name in libicuuc libicui18n libicudata; do
+	lib="$(find /usr/lib /usr/lib64 -maxdepth 2 -name "$name.so.$icu_major" -print -quit 2>/dev/null || true)"
+	[ -n "$lib" ] || fail "no $name.so.$icu_major to carry"
+	cp -L "$lib" "$icu_dir/"
+done
+printf 'ICU %s\n' "$icu_major"
+
 # The revision include/nvda-cldr pins; nix/nvda-cldr.nix and tools/check-upstream-edits hold the same.
 step "CLDR data"
 cldr=/tmp/nvda-cldr
@@ -106,46 +214,90 @@ git init --quiet "$cldr"
 git -C "$cldr" remote add origin https://github.com/nvaccess/nvda-cldr
 git -C "$cldr" fetch --quiet --depth 1 origin 98f615984e19cfe94909ee414986e146982c2a79
 git -C "$cldr" checkout --quiet FETCH_HEAD
-test -d "$cldr/locale"
+test -d "$cldr/locale" || fail "the CLDR checkout holds no locale directory"
 
 step "Meson"
-PATH="$venv/bin:$PATH" meson setup "$builddir" \
-	--prefix=/usr \
+# The environment's interpreter comes first on PATH so that this is the one Meson finds and bakes
+# into the launcher: it is the same binary as the carried one, but only its own prefix puts the
+# environment's packages on the path the program imports from.
+export PATH="$venv/bin:$pythondir/bin:$PATH"
+meson setup "$builddir" \
+	--prefix="$prefix" \
 	--buildtype=release \
 	-Dcldr_data="$cldr" \
-	-Dkeyd_service=true
-PATH="$venv/bin:$PATH" meson compile -C "$builddir"
-DESTDIR="$staging" PATH="$venv/bin:$PATH" meson install -C "$builddir" --no-rebuild
+	-Dkeyd_service=true \
+	-Dlouis_tables="$louis_tables" \
+	-Despeak_library="$espeak_lib" \
+	-Despeak_data="$espeak_data" \
+	-Dicu_lib_dir="$icu_dir"
+meson compile -C "$builddir"
+DESTDIR="$staging" meson install -C "$builddir" --no-rebuild
 
-step "The program's environment and version"
-mkdir -p "$staging/usr/lib/linda"
-cp -a "$venv" "$staging/usr/lib/linda/venv"
+step "The program's own runtime"
+# The build tools were for building: nothing in the installed program imports them.
+uv pip uninstall --python "$python" meson meson-python ninja >/dev/null 2>&1 || true
+mkdir -p "$staging$pkgdir"
+cp -a "$pythondir" "$staging$pkgdir/python"
+cp -a "$venv" "$staging$pkgdir/venv"
+cp -a "$espeak_dir" "$staging$pkgdir/espeak"
+cp -a "$louis_prefix" "$staging$pkgdir/liblouis"
+cp -a "$icu_dir" "$staging$pkgdir/icu"
 # NVDA's Windows build writes this beside buildVersion.py; without it the program reports the
 # development version, since it runs from a folder that has no git checkout above it.
-cat >"$staging/usr/share/linda/source/_buildVersion.py" <<EOF
+cat >"$staging$prefix/share/linda/source/_buildVersion.py" <<EOF
 version = "$LINDA_VERSION"
 publisher = "Linda"
 updateVersionType = "stable"
 version_build = 0
 EOF
 
+step "Slimming"
+stagedpython="$staging$pkgdir/python"
+# The interpreter is linked into its own binary and its dependencies name no libpython, so this
+# shared copy is a second copy of the whole interpreter (146 MB) that nothing loads.
+rm -f \
+	"$stagedpython/lib/libpython3.13.so" \
+	"$stagedpython/lib/libpython3.13.so.1.0" \
+	"$stagedpython/lib/libpython3.so"
+# Development files no installation reads, and the parts of the standard library a screen reader
+# does not use: together they are most of what the interpreter weighs.
+rm -rf \
+	"$stagedpython/include" \
+	"$stagedpython/share" \
+	"$stagedpython/bin/idle3.13" \
+	"$stagedpython/bin/pydoc3.13" \
+	"$stagedpython/bin/pip3.13" \
+	"$stagedpython/bin/python3.13-config" \
+	"$stagedpython/lib/tcl9" \
+	"$stagedpython/lib/tcl9.0" \
+	"$stagedpython/lib/tk9.0" \
+	"$stagedpython/lib/libtcl9.0.so" \
+	"$stagedpython/lib/libtcl9tk9.0.so" \
+	"$stagedpython/lib/itcl4.3.8" \
+	"$stagedpython/lib/python3.13/test" \
+	"$stagedpython/lib/python3.13/idlelib" \
+	"$stagedpython/lib/python3.13/ensurepip" \
+	"$stagedpython/lib/python3.13/turtledemo" \
+	"$stagedpython/lib/python3.13/tkinter"
+# eSpeak NG's headers are for whoever builds against it, and nothing here does.
+rm -rf "$staging$pkgdir/espeak/include"
+# Debug symbols, which are half of the interpreter's own weight.
+find "$staging$pkgdir" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'python3.13' \) \
+	-exec strip --strip-unneeded {} + 2>/dev/null || true
+
 step "Checks"
-missing() {
-	printf 'error: the install lacks %s\n' "$*" >&2
-	exit 1
-}
+missing() { fail "the install lacks $*"; }
 test -x "$staging/usr/bin/linda" || missing "$staging/usr/bin/linda"
 test -x "$staging/usr/bin/linda-say" || missing "$staging/usr/bin/linda-say"
-# The launcher has to run the environment, not the distribution's bare interpreter: the packages
-# installed above are only visible through it.
+# The launcher has to run the environment's interpreter, not whatever the installation leaves it:
 if ! grep -qF "$venv/bin/python3.13" "$staging/usr/bin/linda"; then
 	echo "error: the launcher does not run $venv/bin/python3.13:" >&2
-	sed -n 1,5p "$staging/usr/bin/linda" >&2
+	sed -n 1,8p "$staging/usr/bin/linda" >&2
 	exit 1
 fi
-test -f "$staging/usr/share/linda/source/linda.py" || missing "$staging/usr/share/linda/source/linda.py"
-test -f "$staging/usr/share/linda/user_docs/en/userGuide.html" ||
-	missing "$staging/usr/share/linda/user_docs/en/userGuide.html"
+test -f "$staging$prefix/share/linda/source/linda.py" || missing "$staging$prefix/share/linda/source/linda.py"
+test -f "$staging$prefix/share/linda/user_docs/en/userGuide.html" ||
+	missing "$staging$prefix/share/linda/user_docs/en/userGuide.html"
 # The libraries go where the distribution's libdir points, which on Debian is not /usr/lib.
 pkglib="$(dirname "$(find "$staging/usr" -name libpwsink.so -print -quit)")"
 [ "$pkglib" != . ] || missing "the native libraries, under $staging/usr"
@@ -156,62 +308,37 @@ test -x "$pkglib/linda-keyd" || missing "$pkglib/linda-keyd"
 # -Dkeyd_service=true, so a Wayland session has the helper's unit to start.
 test -f "$staging/usr/lib/systemd/system/linda-keyd.service" ||
 	missing "$staging/usr/lib/systemd/system/linda-keyd.service"
-test -f "$staging/usr/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy" ||
-	missing "$staging/usr/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy"
-# The environment as the package will have it, not as the build machine has it.
-"$staging/usr/lib/linda/venv/bin/python3.13" - <<'PY'
-import gi
-
-for namespace, version in (("Atspi", "2.0"), ("Gdk", "3.0"), ("GdkX11", "3.0"), ("Gtk", "3.0")):
-	gi.require_version(namespace, version)
-
-import bleak  # noqa: E402
-import configobj  # noqa: E402
-import cryptography  # noqa: E402
-import detect_secrets  # noqa: E402
-import fast_diff_match_patch  # noqa: E402
-import fuzzysearch  # noqa: E402
-import gi.repository.Atspi  # noqa: E402,F401
-import gi.repository.Gtk  # noqa: E402,F401
-import l2m4m  # noqa: E402,F401
-import louis  # noqa: E402
-import lxml  # noqa: E402
-import markdown  # noqa: E402
-import markdown_link_attr_modifier  # noqa: E402,F401
-import mdx_gh_links  # noqa: E402,F401
-import mdx_truly_sane_lists  # noqa: E402,F401
-import nh3  # noqa: E402
-import pymdownx  # noqa: E402,F401
-import pyphen  # noqa: E402
-import regex  # noqa: E402
-import requests  # noqa: E402
-import rpyc  # noqa: E402
-import schedule  # noqa: E402
-import serial  # noqa: E402
-import url_normalize  # noqa: E402
-import xkbcommon  # noqa: E402,F401
-import Xlib  # noqa: E402,F401
-
-print("environment imports")
-PY
+test -f "$staging$prefix/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy" ||
+	missing "$staging$prefix/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy"
+# The environment as the package will have it: every import the program makes, and each carried
+# library opened the way the program opens it.
+"$staging$venv/bin/python3.13" .github/packaging/smoke.py --source "$staging$prefix/share/linda/source"
 
 step "nfpm"
 mkdir -p dist
-LINDA_VERSION="$LINDA_VERSION" LINDA_STAGING="$staging" nfpm pkg \
-	--config .github/packaging/linda.yaml \
-	--packager "$format" \
-	--target "dist/"
+formats=("$format")
+if [ "$format" = all ]; then
+	formats=(deb rpm)
+fi
+for each in "${formats[@]}"; do
+	LINDA_VERSION="$LINDA_VERSION" LINDA_STAGING="$staging" nfpm pkg \
+		--config .github/packaging/linda.yaml \
+		--packager "$each" \
+		--target "dist/"
+done
 ls -l dist/
 
-case "$format" in
-deb)
-	dpkg-deb --info dist/*.deb
-	# grep reads to the end rather than stopping at the match, or pipefail would read dpkg-deb's
-	# SIGPIPE as a failure.
-	dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/source/linda\.py$' >/dev/null
-	;;
-rpm)
-	rpm -qip dist/*.rpm
-	rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/source/linda.py' >/dev/null
-	;;
-esac
+for each in "${formats[@]}"; do
+	case "$each" in
+	deb)
+		dpkg-deb --info dist/*.deb
+		# grep reads to the end rather than stopping at the match, or pipefail would read dpkg-deb's
+		# SIGPIPE as a failure.
+		dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/source/linda\.py$' >/dev/null
+		;;
+	rpm)
+		rpm -qip dist/*.rpm
+		rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/source/linda.py' >/dev/null
+		;;
+	esac
+done

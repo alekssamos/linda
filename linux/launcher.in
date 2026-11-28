@@ -1,2 +1,10 @@
 #!/bin/sh
+# A build that names its own ICU directory (the packages do, so that the program does not
+# depend on the distribution's ICU version) has its data library beside libicuuc, found by
+# soname alone: the search path is what puts it in reach. Empty otherwise, and then nothing is set.
+icu_lib_dir='@ICU_LIB_DIR@'
+if [ -n "$icu_lib_dir" ]; then
+	LD_LIBRARY_PATH="$icu_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	export LD_LIBRARY_PATH
+fi
 exec '@PYTHON@' -I -B '@APPDIR@/linda.py'@ARGUMENTS@ "$@"

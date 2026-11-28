@@ -1,10 +1,10 @@
 # Linda for Debian and Ubuntu, and for Fedora and its relatives, as nfpm packs it. The workflow
-# .github/workflows/packages.yml builds the program on each distribution's own Python 3.13, with the
-# distribution's wxPython, PyGObject and python-louis, installs it into LINDA_STAGING, and runs nfpm
-# once for each format with these set:
+# .github/workflows/packages.yml builds the program once, with a Python, an ICU and a liblouis of
+# its own, installs the result into LINDA_STAGING, and runs nfpm once for each format with these
+# set:
 #   LINDA_VERSION   Linda's version, as the release tag and source/buildVersion.py give it
-#   LINDA_STAGING   the Meson install's tree, with the program's virtual environment copied into
-#                   /usr/lib/linda/venv
+#   LINDA_STAGING   the Meson install's tree, with the carried Python, environment, eSpeak NG,
+#                   liblouis and ICU copied into /usr/lib/linda
 # The contents are that tree as it is, so the paths linuxPlatform/installPaths.py holds, and the
 # launcher's interpreter, are the ones the package installs.
 name: linda
@@ -37,29 +37,27 @@ rpm:
   compression: zstd:19
   packager: Linda <https://github.com/Mudb0y/linda>
 
-# The program loads these through ctypes, pkg-config paths baked in at build time, or the interpreter
-# it runs on, so no ELF dependency scanner sees them: they are named by hand.
+# Only what the package cannot bring with it: the desktop's GTK and typelibs, which AT-SPI and the
+# program's own windows go through, the PipeWire client, whose library must be the daemon's, and
+# the X11, Wayland and C++ runtimes the native libraries link. Python, wxPython, PyGObject,
+# eSpeak NG, liblouis and ICU all travel inside.
+#
+# The alternatives are how one package serves several releases: these names gained a t64 suffix in
+# the time_t transition, and nothing would install on an older system without the plain name.
 overrides:
   deb:
     depends:
-      - python3.13
-      # wxPython, PyGObject and python-louis come from the distribution; the first also brings the
-      # GTK, X11 and image libraries wxPython links against, should the bundle above be newer.
-      - python3-wxgtk4.0
-      - python3-gi
-      - python3-louis
+      - libgtk-3-0t64 | libgtk-3-0
+      - libatspi2.0-0t64 | libatspi2.0-0
       - gir1.2-atspi-2.0
       - gir1.2-gtk-3.0
-      - libatspi2.0-0
-      - libgtk-3-0
-      - libpipewire-0.3-0
-      - libespeak-ng1
-      - liblouis-data
-      - libicu76
+      - libgirepository-1.0-1
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
       - libxkbcommon0
       - libx11-6
       - libwayland-client0
       - libstdc++6
+      - libgcc-s1
     # Wayland sessions take their keys through linda-keyd, whose unit this package installs along
     # with the helper. The separate linda-keyd package carries the same files, so the two cannot be
     # installed together.
@@ -69,21 +67,16 @@ overrides:
       - linda-keyd
   rpm:
     depends:
-      - python3.13
-      - python3-wxpython4
-      - python3-gobject
-      - python3-louis
-      - at-spi2-core
       - gtk3
+      - at-spi2-core
+      # PyGObject, built here, links libgirepository-1.0, which Fedora keeps in this package.
+      - gobject-introspection
       - pipewire-libs
-      - espeak-ng
-      # Fedora keeps liblouis's tables in the library package itself.
-      - liblouis
-      - libicu
       - libxkbcommon
       - libX11
       - libwayland-client
       - libstdc++
+      - glibc
     # nfpm writes a rpm's Obsoletes from replaces.
     replaces:
       - linda-keyd
