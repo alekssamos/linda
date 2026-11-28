@@ -130,7 +130,10 @@ jobs:
               gstreamer1-plugins-base-devel xz-devel expat-devel zlib-devel SDL2-devel \
               || echo "::warning::some wxPython build dependencies are missing; the distribution's wxPython will be used"
           fi
-          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+          # From a file: a piped script may be left unread, and pipefail would read that as
+          # curl failing.
+          curl -fsSL -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
+          env UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv-install.sh
 
       - name: Install nfpm
         env:

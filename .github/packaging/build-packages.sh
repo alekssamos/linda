@@ -42,8 +42,9 @@ printf '%s\n' "$LINDA_VERSION"
 # wheel, and building those needs cargo on PATH.
 step "Rust"
 if ! command -v cargo >/dev/null 2>&1; then
-	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-		sh -s -- -y --profile minimal --no-modify-path
+	curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup.sh https://sh.rustup.rs
+	# From a file: sh may stop reading a piped script early, which pipefail reads as curl failing.
+	sh /tmp/rustup.sh -y --profile minimal --no-modify-path
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo --version
@@ -129,8 +130,12 @@ version_build = 0
 EOF
 
 step "Checks"
-test -x "$staging/usr/bin/linda"
-test -x "$staging/usr/bin/linda-say"
+missing() {
+	printf 'error: the install lacks %s\n' "$*" >&2
+	exit 1
+}
+test -x "$staging/usr/bin/linda" || missing "$staging/usr/bin/linda"
+test -x "$staging/usr/bin/linda-say" || missing "$staging/usr/bin/linda-say"
 # The launcher has to run the environment, not the distribution's bare interpreter: the packages
 # installed above are only visible through it.
 if ! grep -qF "$venv/bin/python3.13" "$staging/usr/bin/linda"; then
@@ -138,15 +143,21 @@ if ! grep -qF "$venv/bin/python3.13" "$staging/usr/bin/linda"; then
 	sed -n 1,5p "$staging/usr/bin/linda" >&2
 	exit 1
 fi
-test -f "$staging/usr/share/linda/source/linda.py"
-test -f "$staging/usr/share/linda/user_docs/en/userGuide.html"
-test -f "$staging/usr/lib/linda/libnvdaVbuf.so"
-test -f "$staging/usr/lib/linda/libpwsink.so"
-test -f "$staging/usr/lib/linda/libbre_vbuf.so"
-test -x "$staging/usr/lib/linda/linda-keyd"
+test -f "$staging/usr/share/linda/source/linda.py" || missing "$staging/usr/share/linda/source/linda.py"
+test -f "$staging/usr/share/linda/user_docs/en/userGuide.html" ||
+	missing "$staging/usr/share/linda/user_docs/en/userGuide.html"
+# The libraries go where the distribution's libdir points, which on Debian is not /usr/lib.
+pkglib="$(dirname "$(find "$staging/usr" -name libpwsink.so -print -quit)")"
+[ "$pkglib" != . ] || missing "the native libraries, under $staging/usr"
+for name in libnvdaVbuf.so libbre_vbuf.so; do
+	test -f "$pkglib/$name" || missing "$pkglib/$name"
+done
+test -x "$pkglib/linda-keyd" || missing "$pkglib/linda-keyd"
 # -Dkeyd_service=true, so a Wayland session has the helper's unit to start.
-test -f "$staging/usr/lib/systemd/system/linda-keyd.service"
-test -f "$staging/usr/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy"
+test -f "$staging/usr/lib/systemd/system/linda-keyd.service" ||
+	missing "$staging/usr/lib/systemd/system/linda-keyd.service"
+test -f "$staging/usr/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy" ||
+	missing "$staging/usr/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy"
 # The environment as the package will have it, not as the build machine has it.
 "$staging/usr/lib/linda/venv/bin/python3.13" - <<'PY'
 import gi
@@ -195,10 +206,12 @@ ls -l dist/
 case "$format" in
 deb)
 	dpkg-deb --info dist/*.deb
-	dpkg-deb --contents dist/*.deb | grep -qE ' ./usr/share/linda/source/linda\.py$'
+	# grep reads to the end rather than stopping at the match, or pipefail would read dpkg-deb's
+	# SIGPIPE as a failure.
+	dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/source/linda\.py$' >/dev/null
 	;;
 rpm)
 	rpm -qip dist/*.rpm
-	rpm -qlp dist/*.rpm | grep -qx '/usr/share/linda/source/linda.py'
+	rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/source/linda.py' >/dev/null
 	;;
 esac
