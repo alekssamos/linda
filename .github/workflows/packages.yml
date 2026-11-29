@@ -114,9 +114,58 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # The Wine bridge's PE binaries are cross-compiled for Windows: what they are built with is the
+  # cross toolchain's headers and Wine's IDL compiler, not the glibc the package is built against.
+  # So they are built on the newest image, where those are new enough (Debian 12's mingw-w64 cannot
+  # even parse the UIA headers the walkers use), and handed to the oldest one, rather than forcing
+  # the package's glibc floor up to build them where the rest is built.
+  wine:
+    name: wine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ubuntu:26.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the cross toolchain
+        run: |
+          set -eu
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git make \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix
+          # Wine's IDL compiler, which the distributions ship under the release it came from.
+          for package in wine64-tools wine-tools; do
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$package" \
+              && break || true
+          done
+          widl="$(command -v widl || command -v widl-stable || true)"
+          [ -n "$widl" ] || widl="$(ls /usr/bin/widl* 2>/dev/null | head -n 1 || true)"
+          [ -n "$widl" ] || { echo "::error::the image has no widl"; exit 1; }
+          ln -sf "$widl" /usr/local/bin/widl
+          command -v widl
+
+      - uses: actions/checkout@v5
+
+      - name: Build the PE binaries
+        run: |
+          set -eu
+          make -C wine BUILD_DIR="$PWD/build/wine" all
+          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" install
+          ls -l prebuilt-wine/bin prebuilt-wine/bin64 prebuilt-wine/bin32
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine
+          path: prebuilt-wine
+          if-no-files-found: error
+
   build:
     name: build
-    needs: version
+    needs: [version, wine]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     # The oldest release worth supporting: a library built against a newer glibc or GLib will not
@@ -138,15 +187,6 @@ jobs:
             patchelf gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev \
             libglib2.0-dev libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev \
             liblouis-dev liblouis-data libxkbcommon-dev libclang-dev clang
-          # The Wine bridge's PE binaries: cross-compilers for both architectures and Wine's IDL
-          # compiler. The posix variants only, so that x86_64-w64-mingw32-gcc and its 32-bit
-          # counterpart are the winpthreads ones and need no mcfgthread paths.
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
-            gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix wine64-tools
-          # Debian ships the tools under the release they came from; the build asks for widl.
-          ln -sf /usr/bin/widl-stable /usr/local/bin/widl
-          command -v widl
           # Only for building wxPython 4.3.2; a failure here falls back to the distribution's wx,
           # which is not what the package should carry, so the build says so and fails later.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -175,6 +215,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The Wine bridge, built on the newest image: the packaging installs these rather than
+      # building them, so this image needs no cross toolchain.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine
+          path: prebuilt-wine
+
       # wxPython takes half an hour to build from source; uv keeps the wheel it built, and this
       # keeps uv's cache between runs, so a change to the packaging does not rebuild it.
       - uses: actions/cache@v4
@@ -188,6 +235,7 @@ jobs:
       - name: Build and pack
         env:
           LINDA_VERSION: ${{ needs.version.outputs.version }}
+          LINDA_PREBUILT_WINE: ${{ github.workspace }}/prebuilt-wine
         run: bash .github/packaging/build-packages.sh all
 
       # The checks travel with the packages so that the containers below need no checkout.

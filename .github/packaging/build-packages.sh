@@ -3,7 +3,11 @@
 # nfpm. Run inside a distribution's container by .github/workflows/packages.yml, as root, with uv
 # and nfpm on PATH:
 #
-#   LINDA_VERSION=2026.3.1 build-packages.sh [deb|rpm|all]
+#   LINDA_VERSION=2026.3.1 [LINDA_PREBUILT_WINE=/path] build-packages.sh [deb|rpm|all]
+#
+# LINDA_PREBUILT_WINE names a directory holding bin/, bin64/ and bin32/ of the Wine bridge's PE
+# binaries, as wine/Makefile's install lays them out; without it they are built here, which needs
+# a cross toolchain this image does not carry.
 #
 # Everything whose version the program's behaviour depends on travels inside the package: CPython
 # 3.13 from python-build-standalone, the Python packages (wxPython 4.3.2, PyGObject, the rest),
@@ -326,6 +330,14 @@ step "Meson"
 # into the launcher: it is the same binary as the carried one, but only its own prefix puts the
 # environment's packages on the path the program imports from.
 export PATH="$venv/bin:$pythondir/bin:$PATH"
+# The Wine bridge's PE binaries are cross-compiled, and the headers and IDL compiler they need are
+# newer than this image's: the workflow builds them beside this one and names the directory, so
+# meson installs them instead of building them.
+prebuilt_wine=()
+if [ -n "${LINDA_PREBUILT_WINE:-}" ]; then
+	[ -d "$LINDA_PREBUILT_WINE/bin" ] || fail "$LINDA_PREBUILT_WINE holds no bin directory"
+	prebuilt_wine=("-Dprebuilt_wine=$LINDA_PREBUILT_WINE")
+fi
 meson setup "$builddir" \
 	--prefix="$prefix" \
 	--buildtype=release \
@@ -335,7 +347,8 @@ meson setup "$builddir" \
 	-Despeak_library="$espeak_lib" \
 	-Despeak_data="$espeak_data" \
 	-Dicu_lib_dir="$lib_dir" \
-	-Dwine_bridge=true
+	-Dwine_bridge=true \
+	"${prebuilt_wine[@]}"
 meson compile -C "$builddir"
 DESTDIR="$staging" meson install -C "$builddir" --no-rebuild
 
