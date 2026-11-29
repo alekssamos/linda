@@ -1,0 +1,91 @@
+# Which libraries the package's shared objects ask for and the images the packages are verified on
+# do not have, for one run's artifact: a build takes half an hour, and this answers the whole
+# question without another one. Installs the packages the way the verify job does, then asks the
+# loader about every shared object the package carries.
+name: linda packages scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The linda packages run whose artifact to scan
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  fetch:
+    name: fetch
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Bring the artifact over from that run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n packages -D dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
+  scan:
+    name: scan ${{ matrix.image }}
+    needs: fetch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            format: deb
+          - image: ubuntu:24.04
+            format: deb
+          - image: ubuntu:26.04
+            format: deb
+          - image: fedora:44
+            format: rpm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Install the package and ask the loader what it cannot find
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -eu
+          ls -l dist
+          if [ "$FORMAT" = deb ]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb
+          else
+            dnf install -y ./dist/*.rpm
+          fi
+          echo "=== unresolved, by module"
+          find /usr/lib/linda -type f \( -name '*.so' -o -name '*.so.*' \) | sort |
+            while IFS= read -r file; do
+              missing="$(ldd "$file" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
+              if [ -n "$missing" ]; then
+                echo "${file#/usr/lib/linda/}: $missing"
+              fi
+            done
+          echo "=== unresolved, counted"
+          find /usr/lib/linda -type f \( -name '*.so' -o -name '*.so.*' \) -print0 |
+            xargs -0 -r ldd 2>/dev/null |
+            awk '/not found/ {print $1}' | sort | uniq -c | sort -rn
+          echo "=== the package's own dependencies"
+          if [ "$FORMAT" = deb ]; then
+            dpkg-query -W -f '${Package} ${Version}\n' | sort
+          else
+            rpm -qa | sort
+          fi
