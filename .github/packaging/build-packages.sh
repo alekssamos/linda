@@ -59,8 +59,9 @@ fail() {
 
 # The first three parts of the version are source/buildVersion.py's, the NVDA the program is, and
 # must not move: NV Access does not tag Linda's releases, and a version of Linda's own would name an
-# NVDA that does not exist. A fourth part may name the commit the build came from, as in
-# 2026.3.1.cb371e5, so that two builds of the same NVDA are told apart.
+# NVDA that does not exist. A fourth part is the build number, the commit's time in Unix seconds, as
+# in 2026.3.1.1764446000, so that two builds of the same NVDA are told apart and the later one
+# compares newer; a commit hash sorts by its first digits and would not.
 step "Version"
 source_version="$(
 	sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.
