@@ -76,7 +76,7 @@ jobs:
           # clang as well as libclang: the carried interpreter's sysconfig names clang as the C
           # compiler and passes the flags its own build used, which gcc does not all know.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git build-essential pkg-config cmake ninja-build gettext patch rpm \
+            ca-certificates curl git build-essential pkg-config cmake ninja-build gettext patch m4 rpm \
             gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev libglib2.0-dev \
             libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev liblouis-dev \
             liblouis-data libxkbcommon-dev libclang-dev clang
@@ -107,6 +107,16 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      # wxPython takes half an hour to build from source; uv keeps the wheel it built, and this
+      # keeps uv's cache between runs, so a change to the packaging does not rebuild it.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          # The interpreter release and wxPython's version: what changes the wheels' compatibility.
+          # The requirements' own hash does not, and changing one of them rebuilds only that wheel.
+          key: uv-cp313-20261124-wx4.3.2-${{ hashFiles('.github/packaging/requirements.txt') }}
+          restore-keys: uv-cp313-20261124-wx4.3.2-
 
       - name: Build and pack
         env:
