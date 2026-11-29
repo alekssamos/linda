@@ -48,6 +48,12 @@ const RECHECK_NS: u64 = NS;
 /// two of the longest quantum.
 const DRAIN_CHECK_NS: u64 = 100_000_000;
 
+/// PipeWire's name for the node interface, NUL-terminated. The bindings pipewire-sys generates
+/// lack the `PW_TYPE_INTERFACE_*` constants: pipewire.h includes type.h, which holds the base they
+/// are composed from, after node.h, and bindgen cannot evaluate a macro whose base it has not seen
+/// yet. The name is part of PipeWire's ABI and reads the same in every version.
+const PW_TYPE_INTERFACE_NODE: &[u8] = b"PipeWire:Interface:Node\0";
+
 /// The gain every stream is multiplied by, as f32 bits.
 pub(crate) static PROCESS_GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// Frames taken by the graph, over every stream since the library was loaded.
@@ -716,7 +722,7 @@ unsafe fn watch_node(registry: *mut pws::pw_registry, link: &mut Link) {
             pws::pw_registry_methods,
             bind,
             id,
-            pws::PW_TYPE_INTERFACE_Node.as_ptr() as *const c_char,
+            PW_TYPE_INTERFACE_NODE.as_ptr() as *const c_char,
             pws::PW_VERSION_NODE,
             0
         ) as *mut pws::pw_proxy;
@@ -853,7 +859,7 @@ unsafe extern "C" fn on_global(
             &*(props as *const spa::utils::dict::DictRef),
         )
     };
-    if type_.to_bytes_with_nul() != pws::PW_TYPE_INTERFACE_Node {
+    if type_.to_bytes_with_nul() != PW_TYPE_INTERFACE_NODE {
         return;
     }
     if let Some(device) = Device::from_properties(|key| props.get(key)) {
