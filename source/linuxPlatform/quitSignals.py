@@ -10,7 +10,9 @@ runs them any more, and from then on a second quit signal ends the process at on
 import ctypes
 import signal
 
-from gi.repository import GLib, GLibUnix
+from gi.repository import GLib
+
+from . import glibUnix
 
 _quitSignals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: The signals this process exits on.
@@ -45,7 +47,7 @@ def install() -> None:
 		# and a program is expected to leave them so. Nothing ignores SIGTERM to keep NVDA alive.
 		if signalNumber != signal.SIGTERM and signal.getsignal(signalNumber) == signal.SIG_IGN:
 			continue
-		GLibUnix.signal_add(GLib.PRIORITY_HIGH, signalNumber, _onQuitSignal, signalNumber)
+		glibUnix.addSignal(GLib.PRIORITY_HIGH, signalNumber, _onQuitSignal, signalNumber)
 		_handled.append(signalNumber)
 
 

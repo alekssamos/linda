@@ -194,7 +194,9 @@ def _isOwnUser(connection: socket.socket) -> bool:
 
 class _Listener:
 	def __init__(self, path: str) -> None:
-		from gi.repository import GLib, GLibUnix
+		from gi.repository import GLib
+
+		from . import glibUnix
 
 		self.path = path
 		self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
@@ -210,7 +212,7 @@ class _Listener:
 		except OSError:
 			self._socket.close()
 			raise
-		self._watch = GLibUnix.fd_add_full(
+		self._watch = glibUnix.addFileDescriptor(
 			GLib.PRIORITY_DEFAULT,
 			self._socket.fileno(),
 			GLib.IOCondition.IN,
@@ -258,11 +260,13 @@ class _Listener:
 
 class _Connection:
 	def __init__(self, connection: socket.socket) -> None:
-		from gi.repository import GLib, GLibUnix
+		from gi.repository import GLib
+
+		from . import glibUnix
 
 		self._socket = connection
 		self._received = b""
-		self._watch: int | None = GLibUnix.fd_add_full(
+		self._watch: int | None = glibUnix.addFileDescriptor(
 			GLib.PRIORITY_DEFAULT,
 			connection.fileno(),
 			GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR,

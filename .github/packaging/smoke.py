@@ -72,7 +72,12 @@ def main() -> int:
 
 	print("wxPython", wx.version())
 
-	from linuxPlatform import espeakFiles, installSettings
+	from linuxPlatform import espeakFiles, installSettings, quitSignals
+
+	# The quit signals the program gives GLib before it takes the lock. The function carrying them
+	# goes by names that differ between the GLib releases a system may have, so this is where a
+	# package built and checked on one release and started on another is found not to run.
+	quitSignals.install()
 
 	# eSpeak NG, opened from the path the installation names and with the data it carried.
 	ctypes.CDLL(espeakFiles.libraryPath())
