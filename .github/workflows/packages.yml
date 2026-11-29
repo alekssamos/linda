@@ -153,8 +153,14 @@ jobs:
       - name: Build the PE binaries
         run: |
           set -eu
-          make -C wine BUILD_DIR="$PWD/build/wine" all
-          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" install
+          # The C sources print length_t and long long values with the C99 specifiers, which the
+          # Windows runtime's own printf does not know: mingw in C mode checks formats against it,
+          # and -Werror turns the mismatch into a failure. The ANSI stdio makes the check and the
+          # runtime agree; C++ already defaults to it.
+          ansi="-D__USE_MINGW_ANSI_STDIO=1"
+          flags=(CFLAGS64_EXTRA="$ansi" CFLAGS32_EXTRA="$ansi" CXXFLAGS64_EXTRA="$ansi" CXXFLAGS32_EXTRA="$ansi")
+          make -C wine BUILD_DIR="$PWD/build/wine" "${flags[@]}" all
+          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" "${flags[@]}" install
           ls -l prebuilt-wine/bin prebuilt-wine/bin64 prebuilt-wine/bin32
 
       - uses: actions/upload-artifact@v4
