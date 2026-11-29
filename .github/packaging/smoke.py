@@ -81,7 +81,7 @@ def main() -> int:
 	# liblouis, as louisHelper opens it: the binding loads the library by the path it was built with.
 	import louis
 
-	print("liblouis", louis.lou_version().decode())
+	print("liblouis", louis.version())
 
 	# ICU, whose two libraries the program loads from its own directory.
 	lib_dir = installSettings.get("LINDA_ICU_LIB_DIR")
