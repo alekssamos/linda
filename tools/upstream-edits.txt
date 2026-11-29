@@ -775,6 +775,9 @@ source/logHandler.py
 source/louisHelper.py
   import safety: os.add_dll_directory around the louis import only on
   Windows
+  Linux runtime: the liblouis Python bindings wrap no lou_getTableInfo, which
+  getTableLanguage reads a table's language with, so Linux asks the loaded
+  library for it through ctypes
 source/mathPres/__init__.py
   every platform: initialize() imports MathCAT inside the try that reports
   a MathCAT that cannot start as a warning instead of stopping startup
