@@ -462,7 +462,8 @@ done
 # The environment as the package will have it: every import the program makes, and each carried
 # library opened the way the program opens it.
 LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-	"$staging$venv/bin/python3.13" .github/packaging/smoke.py --source "$staging$prefix/share/linda/source"
+	"$staging$venv/bin/python3.13" .github/packaging/smoke.py \
+		--source "$staging$prefix/share/linda/source" --root "$staging"
 
 step "nfpm"
 mkdir -p dist

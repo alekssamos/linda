@@ -5,7 +5,7 @@ carries opened the way it opens it.
 Run by the build against the staged install, and by the workflow against a package installed into a
 clean container, with the package's own interpreter:
 
-    /usr/lib/linda/venv/bin/python3.13 smoke.py [--source /usr/share/linda/source]
+    /usr/lib/linda/venv/bin/python3.13 smoke.py [--source /usr/share/linda/source] [--root /staging]
 
 Nothing here needs a display or a session bus, so it says whether the installation is whole rather
 than whether the desktop under it is up.
@@ -50,9 +50,17 @@ MODULES = (
 NAMESPACES = (("Atspi", "2.0"), ("Gdk", "3.0"), ("GdkX11", "3.0"), ("Gtk", "3.0"))
 
 
+def staged(root: str, path: str) -> str:
+	"""Where a path the installation names lives while its tree is staged under root."""
+	return os.path.join(root, path.lstrip("/")) if root else path
+
+
 def main() -> int:
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--source", default="/usr/share/linda/source")
+	parser.add_argument(
+		"--root", default="", help="the directory the installation is staged under, as DESTDIR gives it"
+	)
 	arguments = parser.parse_args()
 
 	sys.path.insert(0, arguments.source)
@@ -104,7 +112,8 @@ def main() -> int:
 
 	# The Wine bridge's PE binaries, which the program stages into a Wine prefix. Without them a
 	# Windows application under Wine or Proton has no accessibility at all, and the installation
-	# still starts and looks whole, so the names are checked one by one.
+	# still starts and looks whole, so the names are checked one by one. The installation names them
+	# where the package puts them, which the build's staged tree carries under its root only.
 	wine_dir = installSettings.get("LINDA_WINE_DIR")
 	if not wine_dir:
 		problems.append("the installation names no Wine bridge directory")
@@ -121,11 +130,11 @@ def main() -> int:
 			"nvdaControllerClient64.dll",
 			"nvdaControllerClient32.dll",
 		):
-			path = os.path.join(wine_dir, "bin", name)
+			path = staged(arguments.root, os.path.join(wine_dir, "bin", name))
 			if not os.path.isfile(path):
 				problems.append(f"{path} is missing")
 		for arch in ("bin64", "bin32"):
-			path = os.path.join(wine_dir, arch, "nvdaControllerClient.dll")
+			path = staged(arguments.root, os.path.join(wine_dir, arch, "nvdaControllerClient.dll"))
 			if not os.path.isfile(path):
 				problems.append(f"{path} is missing")
 		print("Wine bridge", wine_dir)
