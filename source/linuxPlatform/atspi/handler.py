@@ -327,6 +327,15 @@ def _focusDesktop() -> None:
 	import api
 	import eventHandler
 
+	from linuxPlatform.wine import arbitrator as wineArbitrator
+
+	if wineArbitrator.shouldSuppressFocusDesktop():
+		_setForeground(None)
+		wineArbitrator.refocusWineIfActive()
+		from linuxPlatform import inputHook
+
+		inputHook.notifyCaptureChanged()
+		return
 	focus = api.getFocusObject()
 	if focus is api.getDesktopObject():
 		return
@@ -479,6 +488,11 @@ def activeWindow() -> Node | None:
 			_setForeground(window)
 		return window
 	return _foreground
+
+
+def isForegroundActive() -> bool:
+	"""Whether the last-activated top-level window is currently active."""
+	return _foreground is not None and _foregroundActive
 
 
 def _isTopLevelUnderParent(c: Client, node: Node, parent: Node) -> bool:
@@ -749,7 +763,8 @@ def _onEvent(eventType: str, source: Node | None, detail1: int, detail2: int, an
 		if state == "focused" and detail1:
 			# A field whose role changed while unfocused (e.g. an unhidden password entry) must be
 			# re-checked before withholding text-changed data (issue #67).
-			_roles.pop(source.key, None)
+			if _roles.get(source.key) == "password text":
+				_roles.pop(source.key, None)
 		elif state in ("checked", "pressed"):
 			# Toggling a "Show password" control in this application may switch a sibling password
 			# field's role without emitting accessible-role.
@@ -971,12 +986,19 @@ def _isBlur(event) -> bool:
 
 
 def _trackWindow(event) -> None:
+	from linuxPlatform.wine import arbitrator as wineArbitrator
+
 	eventType, source = event[0], event[1]
+	if wineArbitrator.shouldSuppressAtspiNode(source):
+		return
 	log.debug(f"AT-SPI: {eventType} on {source}")
 	if eventType == "window:activate":
+		if not _isSwitcher(source):
+			wineArbitrator.onAtspiNativeWindowActivated(processIDOf(source))
 		_setForeground(source)
 		_rescans.clear()
 	elif source == _foreground:
+		wineArbitrator.onAtspiNativeWindowDeactivated(processIDOf(source))
 		_setForeground(source, active=False)
 
 
@@ -1124,7 +1146,11 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 	"""Queue gainFocus for a focus event if it still holds; True if it did, or was already the focus."""
 	import eventHandler
 
+	from linuxPlatform.wine import arbitrator as wineArbitrator
+
 	source = event[1]
+	if wineArbitrator.shouldSuppressAtspiNode(source):
+		return False
 	try:
 		if not _ownsActiveWindow(source):
 			log.debug(f"AT-SPI focus: {event[0]} on {source} dropped; its application is not active")
@@ -1183,6 +1209,8 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 		return False
 	_focusWhileHung.clear()
 	_activationWhileHung.clear()
+	if not _isSwitcher(source):
+		wineArbitrator.onAtspiNativeFocus(processIDOf(source))
 	_noteSelectionFocus(node, obj)
 	eventHandler.queueEvent("gainFocus", obj)
 	return True
@@ -1975,6 +2003,11 @@ def pumpAll() -> None:
 			_activeDescendants[source.key] = anyData
 		elif eventType == "object:property-change:accessible-role":
 			liveObjects.pop(source.key, None)
+			import api
+
+			for candidate in (eventHandler.lastQueuedFocusObject, api.getFocusObject()):
+				if getattr(candidate, "node", None) == source:
+					candidate.__dict__.pop("isProtected", None)
 	kept = [event for event in _coalesced(events) if not _holdWhileFlooding(event, now)]
 	if _heldDescendantChanges:
 		core.requestPump()
