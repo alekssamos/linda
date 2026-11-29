@@ -57,15 +57,20 @@ fail() {
 	exit 1
 }
 
-# The tag names the release; source/buildVersion.py names the program's own version. A mismatch would
-# label a build as something it is not.
+# The first three parts of the version are source/buildVersion.py's, the NVDA the program is, and
+# must not move: NV Access does not tag Linda's releases, and a version of Linda's own would name an
+# NVDA that does not exist. A fourth part may name the commit the build came from, as in
+# 2026.3.1.cb371e5, so that two builds of the same NVDA are told apart.
 step "Version"
 source_version="$(
 	sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.
 )"
-if [ "$source_version" != "$LINDA_VERSION" ]; then
-	fail "the version $LINDA_VERSION does not match source/buildVersion.py, which says $source_version"
-fi
+case "$LINDA_VERSION" in
+	"$source_version" | "$source_version".*) ;;
+	*)
+		fail "the version $LINDA_VERSION does not start with source/buildVersion.py's $source_version"
+		;;
+esac
 printf '%s\n' "$LINDA_VERSION"
 
 # Rust comes before the Python packages: three of them are Rust extensions with no Python 3.13

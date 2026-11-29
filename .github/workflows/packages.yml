@@ -1,9 +1,14 @@
 # Linda's .deb and .rpm, built without Nix, on a Debian 12 base and with every version-sensitive
-# piece carried inside, then packed with nfpm. Pushing a tag v2026.3.1 builds them, installs them
-# into clean containers of several releases to prove they do, and puts them into that tag's release;
-# running the workflow by hand builds them and keeps them as artifacts. The packaging itself is
+# piece carried inside, then packed with nfpm. Pushing a tag builds them, installs them into clean
+# containers of several releases to prove they do, and puts them into that tag's release; running
+# the workflow by hand builds them and keeps them as artifacts. The packaging itself is
 # .github/packaging/build-packages.sh, and .github/packaging/linda.yaml says what goes into the
 # packages.
+#
+# A tag is the NVDA the program is with the commit as a fourth part, v2026.3.1.cb371e5: NV Access
+# does not tag Linda's releases, and a version of Linda's own (2026.3.2) would name an NVDA that
+# does not exist. The three parts stay as source/buildVersion.py has them, so a package compares
+# newer than the one before it and still says which NVDA it is built on.
 name: linda packages
 
 on:
@@ -13,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to build, without the leading v; empty takes source/buildVersion.py
+        description: Version to build, without the leading v, as in 2026.3.1 or 2026.3.1.cb371e5; empty takes source/buildVersion.py
         required: false
         type: string
 
@@ -50,9 +55,34 @@ jobs:
             version="${INPUT_VERSION:-$source_version}"
             version="${version#v}"
           fi
-          if [ "$version" != "$source_version" ]; then
-            echo "::error::the version $version does not match source/buildVersion.py, which says $source_version"
-            exit 1
+          # The first three parts are source/buildVersion.py's, the NVDA the program is; a fourth may
+          # name the commit this build came from, as in 2026.3.1.cb371e5.
+          suffix=""
+          case "$version" in
+            "$source_version") ;;
+            "$source_version".*)
+              suffix="${version#"$source_version".}"
+              printf '%s' "$suffix" | grep -Eq '^[0-9a-f]{7,40}$' || {
+                echo "::error::$version: what follows $source_version must be the commit, as in $source_version.cb371e5"
+                exit 1
+              }
+              ;;
+            *)
+              echo "::error::the version $version does not start with source/buildVersion.py's $source_version"
+              exit 1
+              ;;
+          esac
+          # On a tag, the commit it names must be the commit the tag is on: the release says which
+          # source it was built from, and a tag that names another commit would say it wrongly.
+          if [ "$REF_TYPE" = tag ] && [ -n "$suffix" ]; then
+            commit="$(git rev-parse HEAD)"
+            case "$commit" in
+              "$suffix"*) ;;
+              *)
+                echo "::error::the tag $REF_NAME names $suffix, but is on the commit $commit"
+                exit 1
+                ;;
+            esac
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
