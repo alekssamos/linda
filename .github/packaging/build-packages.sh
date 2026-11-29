@@ -218,13 +218,30 @@ step "The libraries a distribution may not have at this soname"
 # wxGTK links these against the soname the build's distribution gives them, and the distributions
 # disagree: Ubuntu has no libjpeg.so.62, Fedora has no libwebp.so.7, and a newer libtiff, libdeflate
 # or PCRE2 moves its soname with the release. A package that depended on them would install on one
-# system and not on the next, so it carries its own. They are small leaf libraries: beyond libc and
-# libm they need zlib, lzma and zstd, which every distribution installs.
-for soname in libjpeg.so.62 libwebp.so.7 libwebpdemux.so.2 libtiff.so.6 libdeflate.so.0 libpcre2-32.so.0; do
+# system and not on the next, so it carries its own. They are small leaf libraries, and whatever
+# they need in turn travels with them — libtiff asks for libjbig and libLerc, which a distribution
+# renamed or dropped — except the few every system has: libc, libm, the C++ runtime, zlib, lzma
+# and zstd, each a dependency the package already declares or the system cannot do without.
+carry_library() {
+	soname="$1"
+	if [ -e "$lib_dir/$soname" ]; then
+		return 0
+	fi
 	lib="$(find /usr/lib /usr/lib64 -maxdepth 2 -name "$soname" -print -quit 2>/dev/null || true)"
 	[ -n "$lib" ] || fail "no $soname to carry"
 	cp -L "$lib" "$lib_dir/"
+	for need in $(objdump -p "$lib" | awk '$1 == "NEEDED" {print $2}'); do
+		case "$need" in
+		libc.so.* | libm.so.* | libdl.so.* | libpthread.so.* | librt.so.* | \
+		libgcc_s.so.* | libstdc++.so.* | libz.so.* | liblzma.so.* | libzstd.so.*) ;;
+		*) carry_library "$need" ;;
+		esac
+	done
+}
+for soname in libjpeg.so.62 libwebp.so.7 libwebpdemux.so.2 libtiff.so.6 libdeflate.so.0 libpcre2-32.so.0; do
+	carry_library "$soname"
 done
+ls "$lib_dir"
 
 # The revision include/nvda-cldr pins; nix/nvda-cldr.nix and tools/check-upstream-edits hold the same.
 step "CLDR data"
