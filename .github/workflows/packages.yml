@@ -89,7 +89,7 @@ jobs:
           if [ "$REF_TYPE" = tag ] && [ -n "$suffix" ]; then
             prefix="v$source_version."
             previous="$(
-              git tag --list "$prefix*" \
+              git tag --list "$prefix*" | grep -vxF -- "$REF_NAME" \
                 | while read -r tag; do printf '%s\n' "${tag#"$prefix"}"; done \
                 | grep -E '^[1-9][0-9]*$' | sort -n | tail -n 1
             )"
