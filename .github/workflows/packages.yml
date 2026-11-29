@@ -155,12 +155,11 @@ jobs:
           set -eu
           # The IPC test client is a development binary that the package neither carries nor
           # installs, and it is the one source mingw refuses outright: its C99 format strings make
-          # the Windows-printf format checker, under -Werror, fail the whole build. Pointing its two
-          # targets at a file that exists leaves them unbuilt, and the runtime binaries build and
-          # install as usual.
-          test_bins=(TEST_EXE64=/bin/true TEST_EXE32=/bin/true)
-          make -C wine BUILD_DIR="$PWD/build/wine" "${test_bins[@]}" all
-          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" "${test_bins[@]}" install
+          # the Windows-printf format checker, under -Werror, fail the whole build. So the runtime
+          # targets are named one by one, and install, whose prerequisite is all, is told that all
+          # is done with rather than have it rebuild the test client.
+          make -C wine BUILD_DIR="$PWD/build/wine" libs controller browse bridge
+          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" -o all install
           ls -l prebuilt-wine/bin prebuilt-wine/bin64 prebuilt-wine/bin32
 
       - uses: actions/upload-artifact@v4
