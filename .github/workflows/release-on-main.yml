@@ -1,0 +1,70 @@
+# A release of every push to main: the push is tagged and packages.yml is called to build that tag,
+# so a commit pushed here and a merge of upstream pushed here both end in a release. The tag is
+# v<source/buildVersion.py's version>.<build number>, and the number is the pushed commit's time in
+# Unix seconds, stepped one past the previous build when the commit is older than it, as a merge of
+# upstream can be. The release job creates the tag with the release, so no tag is pushed here and
+# no second run follows.
+name: linda release on main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Pushes in quick succession queue up rather than build at once: a second build while the first
+# runs would only wait for the same tag anyway.
+concurrency:
+  group: linda-release-on-main
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The tags, which the build number has to stay above, and git show for the commit's time.
+          fetch-depth: 0
+      - id: read
+        run: |
+          set -eu
+          source_version="$(sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.)"
+          commit_time="$(git show -s --format=%ct HEAD)"
+          prefix="v$source_version."
+          previous="$(
+            git tag --list "$prefix*" \
+              | while read -r tag; do printf '%s\n' "${tag#"$prefix"}"; done \
+              | grep -E '^[1-9][0-9]*$' | sort -n | tail -n 1
+          )"
+          # A re-run of this job builds the same commit again: the tag its first run made is reused
+          # rather than a second number handed out.
+          existing="$(git tag --points-at HEAD | grep -E "^$prefix[1-9][0-9]*$" | head -n 1)"
+          if [ -n "$existing" ]; then
+            echo "version=${existing#v}" >> "$GITHUB_OUTPUT"
+            echo "tag=$existing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          build="$commit_time"
+          if [ -n "$previous" ] && [ "$build" -le "$previous" ]; then
+            build="$((previous + 1))"
+          fi
+          echo "version=$source_version.$build" >> "$GITHUB_OUTPUT"
+          echo "tag=$prefix$build" >> "$GITHUB_OUTPUT"
+
+  packages:
+    name: packages
+    needs: tag
+    # The release job inside creates the tag and the release; the GITHUB_TOKEN may only be narrowed
+    # by a called workflow, so the write is granted here.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+      tag: ${{ needs.tag.outputs.tag }}

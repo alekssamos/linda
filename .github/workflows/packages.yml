@@ -1,7 +1,8 @@
 # Linda's .deb and .rpm, built without Nix, on a Debian 12 base and with every version-sensitive
 # piece carried inside, then packed with nfpm. Pushing a tag builds them, installs them into clean
 # containers of several releases to prove they do, and puts them into that tag's release; running
-# the workflow by hand builds them and keeps them as artifacts. The packaging itself is
+# the workflow by hand builds them and keeps them as artifacts, and release-on-main.yml calls it on
+# every push to main with the tag it made. The packaging itself is
 # .github/packaging/build-packages.sh, and .github/packaging/linda.yaml says what goes into the
 # packages.
 #
@@ -21,6 +22,16 @@ on:
       version:
         description: Version to build, without the leading v, as in 2026.3.1 or 2026.3.1.1764446000; empty takes source/buildVersion.py
         required: false
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build, without the leading v, as in 2026.3.1.1764446000
+        required: true
+        type: string
+      tag:
+        description: The tag to put the release on, as in v2026.3.1.1764446000
+        required: true
         type: string
 
 permissions:
@@ -47,6 +58,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -eu
           source_version="$(sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.)"
@@ -75,9 +87,11 @@ jobs:
               exit 1
               ;;
           esac
-          # The build number must be this commit's own time: it names the source the package was
-          # built from, and a number of another commit would say it wrongly.
-          if [ -n "$suffix" ]; then
+          # A tag made by hand names its commit: the build number is that commit's own time, and a
+          # number of another commit would say it wrongly. release-on-main.yml may have to step past
+          # the previous build when the commit carries an older time, as a merge of upstream does,
+          # so a release it calls for is held to being higher only.
+          if [ "$REF_TYPE" = tag ] && [ -n "$suffix" ]; then
             commit_time="$(git show -s --format=%ct HEAD)"
             if [ "$suffix" != "$commit_time" ]; then
               echo "::error::$version: the build number is the checked-out commit's time, $commit_time"
@@ -86,10 +100,10 @@ jobs:
           fi
           # A release must compare newer than the one before it: the number is the order, and a
           # lower one would leave the package it replaces installed.
-          if [ "$REF_TYPE" = tag ] && [ -n "$suffix" ]; then
+          if [ -n "$suffix" ]; then
             prefix="v$source_version."
             previous="$(
-              git tag --list "$prefix*" | grep -vxF -- "$REF_NAME" \
+              git tag --list "$prefix*" | grep -vxF -e "$REF_NAME" -e "$INPUT_TAG" \
                 | while read -r tag; do printf '%s\n' "${tag#"$prefix"}"; done \
                 | grep -E '^[1-9][0-9]*$' | sort -n | tail -n 1
             )"
@@ -239,13 +253,13 @@ jobs:
     name: release
     needs: [version, build, verify]
     runs-on: ubuntu-24.04
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || inputs.tag != ''
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -258,7 +272,11 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.deb dist/*.rpm --clobber
           else
+            # A tag pushed by hand already exists; a tag release-on-main.yml made has not been
+            # created yet, and it belongs on the commit that was pushed, not on wherever the
+            # default branch is by the time this runs.
             gh release create "$TAG" dist/*.deb dist/*.rpm \
+              --target "$GITHUB_SHA" \
               --title "Linda ${TAG#v}" \
               --generate-notes
           fi
