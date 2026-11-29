@@ -89,3 +89,31 @@ jobs:
           else
             rpm -qa | sort
           fi
+      - name: Name the package each unresolved library comes from
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -eu
+          unresolved="$(
+            find /usr/lib/linda -type f \( -name '*.so' -o -name '*.so.*' \) -print0 |
+              xargs -0 -r ldd 2>/dev/null |
+              awk '/not found/ {print $1}' | sort -u
+          )"
+          if [ -z "$unresolved" ]; then
+            echo "nothing unresolved"
+            exit 0
+          fi
+          if [ "$FORMAT" = deb ]; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apt-file
+            apt-file update
+            for soname in $unresolved; do
+              package="$(apt-file search --package-only -x "/$soname\$" | head -n 1 || true)"
+              echo "$soname -> ${package:-NOT FOUND}"
+            done
+          else
+            for soname in $unresolved; do
+              package="$(dnf --quiet provides "*/$soname" 2>/dev/null | head -n 1 | cut -d' ' -f1 || true)"
+              echo "$soname -> ${package:-NOT FOUND}"
+            done
+          fi
