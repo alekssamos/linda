@@ -1,7 +1,7 @@
 #!/bin/sh
-# A build that names its own ICU directory (the packages do, so that the program does not
-# depend on the distribution's ICU version) has its data library beside libicuuc, found by
-# soname alone: the search path is what puts it in reach. Empty otherwise, and then nothing is set.
+# A build that names a directory of its own libraries (the packages do: their ICU and the libraries
+# whose soname the distributions disagree on, found by soname alone) has its data library beside
+# libicuuc, and the search path is what puts both in reach. Empty otherwise, and then nothing is set.
 icu_lib_dir='@ICU_LIB_DIR@'
 if [ -n "$icu_lib_dir" ]; then
 	LD_LIBRARY_PATH="$icu_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

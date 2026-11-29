@@ -203,15 +203,28 @@ sed "s|###LIBLOUIS_SONAME###|$louis_prefix/lib/$louis_soname|" \
 step "ICU"
 # The program loads libicuuc and libicui18n by name from a directory it is told; a distribution's
 # ICU changes its soname with every release, so the build carries its own, data library included.
-icu_dir="$pkgdir/icu"
-mkdir -p "$icu_dir"
+# The launcher puts this directory on the search path, so it carries the libraries below as well.
+lib_dir="$pkgdir/lib"
+mkdir -p "$lib_dir"
 icu_major="$(pkg-config --modversion icu-uc | cut -d. -f1)"
 for name in libicuuc libicui18n libicudata; do
 	lib="$(find /usr/lib /usr/lib64 -maxdepth 2 -name "$name.so.$icu_major" -print -quit 2>/dev/null || true)"
 	[ -n "$lib" ] || fail "no $name.so.$icu_major to carry"
-	cp -L "$lib" "$icu_dir/"
+	cp -L "$lib" "$lib_dir/"
 done
 printf 'ICU %s\n' "$icu_major"
+
+step "The libraries a distribution may not have at this soname"
+# wxGTK links these against the soname the build's distribution gives them, and the distributions
+# disagree: Ubuntu has no libjpeg.so.62, Fedora has no libwebp.so.7, and a newer libtiff, libdeflate
+# or PCRE2 moves its soname with the release. A package that depended on them would install on one
+# system and not on the next, so it carries its own. They are small leaf libraries: beyond libc and
+# libm they need zlib, lzma and zstd, which every distribution installs.
+for soname in libjpeg.so.62 libwebp.so.7 libwebpdemux.so.2 libtiff.so.6 libdeflate.so.0 libpcre2-32.so.0; do
+	lib="$(find /usr/lib /usr/lib64 -maxdepth 2 -name "$soname" -print -quit 2>/dev/null || true)"
+	[ -n "$lib" ] || fail "no $soname to carry"
+	cp -L "$lib" "$lib_dir/"
+done
 
 # The revision include/nvda-cldr pins; nix/nvda-cldr.nix and tools/check-upstream-edits hold the same.
 step "CLDR data"
@@ -236,7 +249,7 @@ meson setup "$builddir" \
 	-Dlouis_tables="$louis_tables" \
 	-Despeak_library="$espeak_lib" \
 	-Despeak_data="$espeak_data" \
-	-Dicu_lib_dir="$icu_dir"
+	-Dicu_lib_dir="$lib_dir"
 meson compile -C "$builddir"
 DESTDIR="$staging" meson install -C "$builddir" --no-rebuild
 
@@ -248,7 +261,7 @@ cp -a "$pythondir" "$staging$pkgdir/python"
 cp -a "$venv" "$staging$pkgdir/venv"
 cp -a "$espeak_dir" "$staging$pkgdir/espeak"
 cp -a "$louis_prefix" "$staging$pkgdir/liblouis"
-cp -a "$icu_dir" "$staging$pkgdir/icu"
+cp -a "$lib_dir" "$staging$pkgdir/lib"
 # NVDA's Windows build writes this beside buildVersion.py; without it the program reports the
 # development version, since it runs from a folder that has no git checkout above it.
 cat >"$staging$prefix/share/linda/source/_buildVersion.py" <<EOF
@@ -286,6 +299,24 @@ rm -rf \
 	"$stagedpython/lib/python3.13/ensurepip" \
 	"$stagedpython/lib/python3.13/turtledemo" \
 	"$stagedpython/lib/python3.13/tkinter"
+# _tkinter's extension module outlives the Tcl and Tk libraries beside the interpreter, and asks
+# the loader for two sons that few distributions have: without the module, nothing opens it.
+rm -f "$stagedpython"/lib/python3.13/lib-dynload/_tkinter*.so
+# wx's optional modules and the libraries behind them, which Linda imports nowhere: wx.media needs
+# GStreamer, wx.glcanvas OpenGL and wx.html2 WebKitGTK, each a large dependency the distributions
+# name differently. gui.message on Linux shows an HTML message as text; LINDA_HTML_MESSAGE=webkit,
+# the only caller of wx.html2 here, is a development switch a package without the WebView drops.
+wxdir="$staging$pkgdir/venv/lib/python3.13/site-packages/wx"
+rm -f \
+	"$wxdir"/_glcanvas.*.so \
+	"$wxdir"/_media.*.so \
+	"$wxdir"/_html2.*.so \
+	"$wxdir"/glcanvas.py "$wxdir"/glcanvas.pyi \
+	"$wxdir"/media.py "$wxdir"/media.pyi \
+	"$wxdir"/html2.py "$wxdir"/html2.pyi \
+	"$wxdir"/libwx_gtk3u_gl-*.so* \
+	"$wxdir"/libwx_gtk3u_media-*.so* \
+	"$wxdir"/libwx_gtk3u_webview-*.so*
 # eSpeak NG's headers are for whoever builds against it, and nothing here does.
 rm -rf "$staging$pkgdir/espeak/include"
 # Debug symbols, which are half of the interpreter's own weight.
@@ -322,7 +353,8 @@ test -f "$staging$prefix/share/selinux/packages/linda-keyd.cil" ||
 	missing "$staging$prefix/share/selinux/packages/linda-keyd.cil"
 # The environment as the package will have it: every import the program makes, and each carried
 # library opened the way the program opens it.
-"$staging$venv/bin/python3.13" .github/packaging/smoke.py --source "$staging$prefix/share/linda/source"
+LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+	"$staging$venv/bin/python3.13" .github/packaging/smoke.py --source "$staging$prefix/share/linda/source"
 
 step "nfpm"
 mkdir -p dist

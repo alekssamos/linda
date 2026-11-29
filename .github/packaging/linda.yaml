@@ -49,7 +49,8 @@ rpm:
 # Only what the package cannot bring with it: the desktop's GTK and typelibs, which AT-SPI and the
 # program's own windows go through, the PipeWire client, whose library must be the daemon's, and
 # the X11, Wayland and C++ runtimes the native libraries link. Python, wxPython, PyGObject,
-# eSpeak NG, liblouis and ICU all travel inside.
+# eSpeak NG, liblouis, ICU and the image libraries whose soname a distribution may not have at the
+# build's version all travel inside.
 #
 # The alternatives are how one package serves several releases: these names gained a t64 suffix in
 # the time_t transition, and nothing would install on an older system without the plain name.
@@ -65,6 +66,14 @@ overrides:
       - libxkbcommon0
       - libx11-6
       - libwayland-client0
+      # wxGTK's GTK port links these: X session management, XTest, the XF86 video-mode
+      # extension, the notification daemon and SDL2's joystick support.
+      - libsm6
+      # XTest carries time_t in its ABI, so the time_t transition renamed it on the newer releases.
+      - libxtst6t64 | libxtst6
+      - libxxf86vm1
+      - libnotify4
+      - libsdl2-2.0-0
       - libstdc++6
       - libgcc-s1
     # Wayland sessions take their keys through linda-keyd, whose unit this package installs along
@@ -84,6 +93,14 @@ overrides:
       - libxkbcommon
       - libX11
       - libwayland-client
+      # What wxGTK's GTK port links beyond GTK itself.
+      - libSM
+      - libXtst
+      - libXxf86vm
+      - libnotify
+      # Fedora 43 replaced SDL2 with sdl2-compat, which carries the same soname; the releases
+      # before it still have SDL2, so either satisfies the requirement.
+      - (sdl2-compat or SDL2)
       - libstdc++
       - glibc
     # nfpm writes a rpm's Obsoletes from replaces.
