@@ -77,9 +77,9 @@ jobs:
           # compiler and passes the flags its own build used, which gcc does not all know.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config cmake ninja-build gettext patch m4 rpm \
-            gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev libglib2.0-dev \
-            libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev liblouis-dev \
-            liblouis-data libxkbcommon-dev libclang-dev clang
+            patchelf gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev \
+            libglib2.0-dev libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev \
+            liblouis-dev liblouis-data libxkbcommon-dev libclang-dev clang
           # Only for building wxPython 4.3.2; a failure here falls back to the distribution's wx,
           # which is not what the package should carry, so the build says so and fails later.
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -123,9 +123,9 @@ jobs:
           LINDA_VERSION: ${{ needs.version.outputs.version }}
         run: bash .github/packaging/build-packages.sh all
 
-      # The check travels with the packages so that the containers below need no checkout.
-      - name: Keep the installation check beside the packages
-        run: cp .github/packaging/smoke.py dist/
+      # The checks travel with the packages so that the containers below need no checkout.
+      - name: Keep the installation checks beside the packages
+        run: cp .github/packaging/smoke.py .github/packaging/brlapi-check.py dist/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -170,11 +170,13 @@ jobs:
         run: |
           set -eu
           ls -l dist
+          # BRLTTY's daemon, which is the system's part of braille and what the carried client talks
+          # to; the package carries the client and the Python binding only.
           if [ "$FORMAT" = deb ]; then
             apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb
+            DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb brltty
           else
-            dnf install -y ./dist/*.rpm
+            dnf install -y ./dist/*.rpm brltty
           fi
           # The launcher puts the package's own libraries on the search path before it starts the
           # program; the check does the same, so it sees what a user's start-up sees.
@@ -185,6 +187,9 @@ jobs:
           grep -qF "$carried" /usr/bin/linda
           LD_LIBRARY_PATH="$carried${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             /usr/lib/linda/venv/bin/python3.13 -I dist/smoke.py
+          # The carried BrlAPI client against the distribution's own daemon: the socket path, the
+          # handshake, the size it reports and a write of cells, none of which smoke.py can tell.
+          /usr/lib/linda/venv/bin/python3.13 -I dist/brlapi-check.py
 
   release:
     name: release

@@ -102,6 +102,18 @@ def main() -> int:
 				ctypes.CDLL(path)
 		print("ICU", major)
 
+	# BrlAPI's Python binding, which the braille driver imports at start-up: without it the driver
+	# reports itself unavailable and the program runs with no braille, so a package that left it out
+	# would still start and still look whole.
+	try:
+		import brlapi
+	except ImportError as error:
+		problems.append(f"brlapi does not import: {error}")
+	else:
+		print("BrlAPI", brlapi.__file__)
+		if not hasattr(brlapi, "KEY_CMD_ROUTE"):
+			problems.append("brlapi has no KEY_CMD_ROUTE")
+
 	for problem in problems:
 		print(f"error: {problem}", file=sys.stderr)
 	return 1 if problems else 0

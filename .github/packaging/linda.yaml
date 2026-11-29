@@ -76,6 +76,12 @@ overrides:
       - libsdl2-2.0-0
       - libstdc++6
       - libgcc-s1
+    # Braille needs BRLTTY's daemon, which must be the system's because it owns the display device;
+    # what the package carries is BrlAPI's client library and its Python binding. Without the daemon
+    # braille is simply absent, so the daemon is named — as a suggestion, not a dependency: the
+    # screen reader works without braille, and a display owner already has BRLTTY.
+    suggests:
+      - brltty
     # Wayland sessions take their keys through linda-keyd, whose unit this package installs along
     # with the helper. The separate linda-keyd package carries the same files, so the two cannot be
     # installed together.
@@ -103,6 +109,9 @@ overrides:
       - (sdl2-compat or SDL2)
       - libstdc++
       - glibc
+    # As in the deb above: the daemon is the system's, the client and its binding are the package's.
+    suggests:
+      - brltty
     # nfpm writes a rpm's Obsoletes from replaces.
     replaces:
       - linda-keyd

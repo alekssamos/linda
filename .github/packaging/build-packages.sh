@@ -7,7 +7,8 @@
 #
 # Everything whose version the program's behaviour depends on travels inside the package: CPython
 # 3.13 from python-build-standalone, the Python packages (wxPython 4.3.2, PyGObject, the rest),
-# eSpeak NG with its data, liblouis with its tables, and ICU. What stays the system's is what
+# eSpeak NG with its data, liblouis with its tables, ICU, and BRLTTY's BrlAPI client with its
+# Python binding. What stays the system's is what
 # cannot sensibly leave it: GTK and its typelibs, AT-SPI, the PipeWire client, X11 and Wayland,
 # libstdc++. So the package does not care which Python, ICU or liblouis its distribution has, or
 # whether it has them at all, and one build serves every distribution whose glibc is 2.36 or newer.
@@ -44,6 +45,11 @@ espeak_rev=b97de3cf2ad32c1d48c6bd36dfbf57a9c587fedc
 espeak_sha256=2cf98f4c973f451aaacafc6e56f7c8f28f2f64804fb7dc31f060b48c724c25a2
 sonic_rev=b93885dcb70aae50c6f76b0fe4e0868f029a077e
 sonic_sha256=b76d832649306b53e716c271014c0b8f89f6bcefc43e5068a2eca3cf1946324c
+# BRLTTY's BrlAPI client, which is how the program reaches a braille display: the release nixpkgs
+# gives nix/brlapi.nix, whose client library and Python binding that file keeps and whose daemon
+# stays the system's.
+brltty_version=6.9.1
+brltty_sha256=822de2c87b4409fdf02d6154d1b46856c3539d3ea89c65aef3430f2773677f76
 
 step() { printf '\n==> %s\n' "$*"; }
 fail() {
@@ -100,9 +106,10 @@ step "Python packages"
 export PKG_CONFIG_PATH="$pythondir/lib/pkgconfig:$venv/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 # fast-diff-match-patch and fuzzysearch have no wheel past CPython 3.12 and build through maturin,
 # xkbcommon has no wheel at all and builds through cffi. Without isolation they build against what
-# the environment holds, so the build tools are here first.
+# the environment holds, so the build tools are here first. Cython is what compiles BrlAPI's Python
+# binding, at the version nix/brlapi.nix takes from its pinned nixpkgs.
 uv pip install --python "$python" --no-progress \
-	setuptools wheel cffi maturin meson meson-python ninja
+	setuptools wheel cffi maturin meson meson-python ninja "cython==3.3.0"
 # PyGObject asks the target Python where pycairo keeps py3cairo.h, and finds nothing when pycairo is
 # built in the same resolve, because uv installs a resolve's wheels only once all of them are built.
 # So pycairo goes in first, on its own.
@@ -243,6 +250,57 @@ for soname in libjpeg.so.62 libwebp.so.7 libwebpdemux.so.2 libtiff.so.6 libdefla
 done
 ls "$lib_dir"
 
+step "BrlAPI client $brltty_version"
+# The program talks to a braille display through BRLTTY's BrlAPI and nothing else: the daemon and its
+# display drivers stay the system's, because they own the device. What is carried is the client, the
+# way nix/brlapi.nix carries it: the binding is a binary module built for one interpreter and linked
+# against one SONAME, and a distribution's is built for another interpreter against another release.
+# Without it the braille driver's import fails, the driver reports itself unavailable, and the
+# program starts with no braille and nothing in the log to say why.
+brlapi_source="$work/brltty-$brltty_version"
+curl -fsSL -o "$work/brltty.tar.gz" \
+	"https://brltty.app/archive/brltty-$brltty_version.tar.gz"
+echo "${brltty_sha256}  $work/brltty.tar.gz" | sha256sum -c -
+tar -xzf "$work/brltty.tar.gz" -C "$work"
+(
+	cd "$brlapi_source"
+	# The client library and the Python binding only: no daemon, no screen or speech drivers, and
+	# none of the bindings for other languages, which would bring their interpreters in as well.
+	# /etc is where BrlAPI looks for its authorization key on the systems this package installs on;
+	# the socket path is the one BRLTTY's server uses there.
+	./configure \
+		--prefix="$prefix" \
+		--sysconfdir=/etc \
+		--localstatedir=/var \
+		--with-api-socket-path=/var/lib/BrlAPI \
+		--disable-x \
+		--disable-polkit \
+		--disable-gpm \
+		--disable-speech-support \
+		--disable-emacs-bindings \
+		--disable-java-bindings \
+		--disable-lisp-bindings \
+		--disable-lua-bindings \
+		--disable-ocaml-bindings \
+		--disable-tcl-bindings
+	make -C Programs all-api-bindings
+)
+brlapi_module="$(find "$brlapi_source/Bindings/Python" -name 'brlapi.*.so' -print -quit)"
+[ -n "$brlapi_module" ] || fail "the BrlAPI build produced no Python module"
+# The library's file name is the module's DT_NEEDED, libbrlapi.so.0.8, so the loader finds it by
+# that name without a symlink chain the package would have to make.
+brlapi_library="$(find "$brlapi_source/Programs" -maxdepth 1 -name 'libbrlapi.so.0.8*' -print -quit)"
+[ -n "$brlapi_library" ] || fail "the BrlAPI build produced no client library"
+cp "$brlapi_library" "$lib_dir/"
+cp "$brlapi_module" "$site_packages/"
+# By path, not by soname: a distribution's libbrlapi is another release of the protocol and would
+# be found first when both are installed.
+patchelf --set-rpath "$lib_dir" "$site_packages/$(basename "$brlapi_module")"
+LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+	"$python" -c 'import brlapi; brlapi.KEY_CMD_ROUTE' ||
+	fail "the BrlAPI module was built but does not import"
+printf 'BrlAPI %s\n' "$brlapi_module"
+
 # The revision include/nvda-cldr pins; nix/nvda-cldr.nix and tools/check-upstream-edits hold the same.
 step "CLDR data"
 cldr=/tmp/nvda-cldr
@@ -272,7 +330,7 @@ DESTDIR="$staging" meson install -C "$builddir" --no-rebuild
 
 step "The program's own runtime"
 # The build tools were for building: nothing in the installed program imports them.
-uv pip uninstall --python "$python" meson meson-python ninja >/dev/null 2>&1 || true
+uv pip uninstall --python "$python" meson meson-python ninja cython >/dev/null 2>&1 || true
 mkdir -p "$staging$pkgdir"
 cp -a "$pythondir" "$staging$pkgdir/python"
 cp -a "$venv" "$staging$pkgdir/venv"
