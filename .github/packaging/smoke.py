@@ -102,6 +102,34 @@ def main() -> int:
 				ctypes.CDLL(path)
 		print("ICU", major)
 
+	# The Wine bridge's PE binaries, which the program stages into a Wine prefix. Without them a
+	# Windows application under Wine or Proton has no accessibility at all, and the installation
+	# still starts and looks whole, so the names are checked one by one.
+	wine_dir = installSettings.get("LINDA_WINE_DIR")
+	if not wine_dir:
+		problems.append("the installation names no Wine bridge directory")
+	else:
+		for name in (
+			"linda_wine_bridge64.exe",
+			"linda_wine_helper32.exe",
+			"linda_hook64.dll",
+			"linda_hook32.dll",
+			"linda_browse64.dll",
+			"linda_browse32.dll",
+			"linda_ncalrpc_host64.exe",
+			"linda_ncalrpc_host32.exe",
+			"nvdaControllerClient64.dll",
+			"nvdaControllerClient32.dll",
+		):
+			path = os.path.join(wine_dir, "bin", name)
+			if not os.path.isfile(path):
+				problems.append(f"{path} is missing")
+		for arch in ("bin64", "bin32"):
+			path = os.path.join(wine_dir, arch, "nvdaControllerClient.dll")
+			if not os.path.isfile(path):
+				problems.append(f"{path} is missing")
+		print("Wine bridge", wine_dir)
+
 	# BrlAPI's Python binding, which the braille driver imports at start-up: without it the driver
 	# reports itself unavailable and the program runs with no braille, so a package that left it out
 	# would still start and still look whole.

@@ -334,7 +334,8 @@ meson setup "$builddir" \
 	-Dlouis_tables="$louis_tables" \
 	-Despeak_library="$espeak_lib" \
 	-Despeak_data="$espeak_data" \
-	-Dicu_lib_dir="$lib_dir"
+	-Dicu_lib_dir="$lib_dir" \
+	-Dwine_bridge=true
 meson compile -C "$builddir"
 DESTDIR="$staging" meson install -C "$builddir" --no-rebuild
 
@@ -436,6 +437,15 @@ test -f "$staging$prefix/share/polkit-1/actions/io.github.mudb0y.linda.keyd.poli
 # Which the package's postinstall loads, where SELinux is enforcing.
 test -f "$staging$prefix/share/selinux/packages/linda-keyd.cil" ||
 	missing "$staging$prefix/share/selinux/packages/linda-keyd.cil"
+# The Wine bridge: the cross-compiled PE binaries the program stages into a Wine prefix, without
+# which a Windows application under Wine or Proton has no accessibility at all. A build image
+# without the cross-compiler would leave them out and still produce a package that starts, so the
+# names are checked rather than the option that asked for them.
+for name in linda_wine_bridge64.exe linda_wine_helper32.exe linda_hook64.dll linda_hook32.dll \
+	linda_browse64.dll linda_browse32.dll linda_ncalrpc_host64.exe linda_ncalrpc_host32.exe \
+	nvdaControllerClient64.dll nvdaControllerClient32.dll; do
+	[ -n "$(find "$staging/usr" -name "$name" -print -quit)" ] || missing "the Wine bridge's $name"
+done
 # The environment as the package will have it: every import the program makes, and each carried
 # library opened the way the program opens it.
 LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
