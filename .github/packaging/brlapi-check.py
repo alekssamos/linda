@@ -6,16 +6,17 @@ package's own interpreter:
 
     /usr/lib/linda/venv/bin/python3.13 -I brlapi-check.py
 
-No braille display is needed. BRLTTY is started with its LogText driver, which comes up on a serial
-device without a handshake and reports a display of its own, over a pseudo-terminal this script
-holds open. What the script proves is the whole path the program takes to a display: the socket
-path the carried client library was built with, the handshake with the daemon, the size the daemon
-reports, tty mode and a write of cells. The daemon is the distribution's, as it is on the machine
-that installs the package; the client is the package's.
+No braille display is needed: one is stood in for on a pseudo-terminal, as tests/linux' BRLTTY rig
+does, and BRLTTY is started on it with its screen and speech drivers off. What the script proves is
+the whole path the program takes to a display: the socket path the carried client library was built
+with, the handshake with the daemon, the size the daemon reports, tty mode and a write of cells. The
+daemon is the distribution's, as on the machine that installs the package; the client is the
+package's.
 """
 
 import os
 import pty
+import select
 import shutil
 import signal
 import subprocess
@@ -29,20 +30,86 @@ import brlapi
 
 #: Where BRLTTY's server keeps its default socket, and what the carried client must look for.
 SOCKET = "/var/lib/BrlAPI/0"
-#: What the LogText driver reports: 80 cells to a line, 25 lines.
-SIZE = (80, 25)
+#: The text cells of the CombiBraille the stand-in is: the model tests/linux' rig uses.
+COLUMNS = 40
+#: A CombiBraille has five status cells before its text cells.
+STATUS_CELLS = 5
+#: The model whose identity is 1 has 40 text cells.
+MODEL = 1
 #: Seconds BRLTTY gets to find the display and open its socket.
 BOUND = 20.0
 
+ESC = 0x1B
+IDENTITY = ord("?")
+WRITE = ord("B")
 
-def drain(master: int) -> None:
-	"""Read what BRLTTY writes to the display, so that a full buffer never holds it up."""
-	while True:
-		try:
-			if not os.read(master, 4096):
-				return
-		except OSError:
-			return
+
+class StandInDisplay:
+	"""A CombiBraille on a pseudo-terminal: it answers BRLTTY's identity request and takes the
+	display writes, as tests/linux' rig's own does."""
+
+	def __init__(self) -> None:
+		self.master, self.slave = pty.openpty()
+		# Raw before BRLTTY opens it, so that nothing written to it echoes back.
+		tty.setraw(self.slave)
+		self._thread = threading.Thread(target=self._run, daemon=True)
+		self._thread.start()
+
+	@property
+	def device(self) -> str:
+		return os.ttyname(self.slave)
+
+	def close(self) -> None:
+		self._thread.join(1)
+		os.close(self.master)
+		os.close(self.slave)
+
+	def _run(self) -> None:
+		buffer = b""
+		while True:
+			ready, _, _ = select.select([self.master], [], [], 0.05)
+			if ready:
+				try:
+					buffer += os.read(self.master, 4096)
+				except OSError:
+					return
+			while len(buffer) >= 2:
+				if buffer[0] != ESC:
+					buffer = buffer[1:]
+				elif buffer[1] == IDENTITY:
+					buffer = buffer[2:]
+					os.write(self.master, bytes([ESC, IDENTITY, MODEL]))
+				elif buffer[1] == WRITE:
+					index = 2
+					count = 0
+					# A byte that is ESC comes twice.
+					while count < STATUS_CELLS + COLUMNS and index < len(buffer):
+						if buffer[index] == ESC:
+							if index + 1 >= len(buffer):
+								break
+							index += 1
+						index += 1
+						count += 1
+					if count < STATUS_CELLS + COLUMNS:
+						break
+					buffer = buffer[index:]
+				else:
+					buffer = buffer[2:]
+
+
+def waitForDisplay(process: subprocess.Popen, logPath: str) -> bool:
+	"""Wait until BRLTTY has taken the display and opened its socket."""
+	deadline = time.monotonic() + BOUND
+	while time.monotonic() < deadline:
+		if process.poll() is not None:
+			return False
+		if os.path.exists(SOCKET):
+			with open(logPath, errors="replace") as log:
+				text = log.read()
+			if "Braille Device:" in text and f"{COLUMNS} columns" in text:
+				return True
+		time.sleep(0.05)
+	return False
 
 
 def report(logPath: str) -> int:
@@ -52,27 +119,11 @@ def report(logPath: str) -> int:
 	return 1
 
 
-def waitForDisplay(process: subprocess.Popen, logPath: str) -> bool:
-	"""Wait until BRLTTY has opened its socket and taken the display."""
-	deadline = time.monotonic() + BOUND
-	while time.monotonic() < deadline:
-		if process.poll() is not None:
-			return False
-		if os.path.exists(SOCKET):
-			with open(logPath, errors="replace") as log:
-				if "Braille Device:" in log.read():
-					return True
-		time.sleep(0.05)
-	return False
-
-
 def main() -> int:
 	if shutil.which("brltty") is None:
 		print("error: brltty is not installed", file=sys.stderr)
 		return 1
-	master, slave = pty.openpty()
-	# Raw before BRLTTY opens it, so that nothing it sends echoes back and is read as a reply.
-	tty.setraw(slave)
+	display = StandInDisplay()
 	state = tempfile.mkdtemp(prefix="brlapi-check-")
 	logPath = os.path.join(state, "brltty.log")
 	with open(logPath, "w") as log:
@@ -84,8 +135,8 @@ def main() -> int:
 				"--log-level=info,server",
 				"--configuration-file=/dev/null",
 				f"--preferences-file={state}/brltty.prefs",
-				"--braille-driver=lt",
-				f"--braille-device=serial:{os.ttyname(slave)}",
+				"--braille-driver=cb",
+				f"--braille-device=serial:{display.device}",
 				"--screen-driver=no",
 				"--speech-driver=no",
 				"--api-parameters=auth=none",
@@ -96,7 +147,6 @@ def main() -> int:
 			stdout=log,
 			stderr=subprocess.STDOUT,
 		)
-	threading.Thread(target=drain, args=(master,), daemon=True).start()
 	try:
 		if not waitForDisplay(process, logPath):
 			print(f"error: BRLTTY did not come up with a display at {SOCKET}", file=sys.stderr)
@@ -106,10 +156,10 @@ def main() -> int:
 			connection.enterTtyModeWithPath()
 			size = tuple(connection.displaySize)
 			driver = connection.driverName.decode()
-			if size != SIZE:
-				print(f"error: BRLTTY reports a display of {size}, not {SIZE}", file=sys.stderr)
+			if size != (COLUMNS, 1):
+				print(f"error: BRLTTY reports a display of {size}, not ({COLUMNS}, 1)", file=sys.stderr)
 				return 1
-			connection.writeDots(bytes(SIZE[0] * SIZE[1]))
+			connection.writeDots(bytes([0x01] * COLUMNS))
 		finally:
 			connection.closeConnection()
 		print(f"BrlAPI {brlapi.__file__}: {driver}, {size[0]}x{size[1]}")
@@ -125,8 +175,7 @@ def main() -> int:
 			except subprocess.TimeoutExpired:
 				process.kill()
 				process.wait()
-		os.close(master)
-		os.close(slave)
+		display.close()
 
 
 if __name__ == "__main__":
