@@ -264,6 +264,10 @@ echo "${brltty_sha256}  $work/brltty.tar.gz" | sha256sum -c -
 tar -xzf "$work/brltty.tar.gz" -C "$work"
 (
 	cd "$brlapi_source"
+	# The environment's interpreter before the base one, so that configure finds the Python with
+	# setuptools in it: the binding's setup.py, which make runs with that interpreter, imports it,
+	# and the base interpreter has no packages of its own.
+	export PATH="$venv/bin:$pythondir/bin:$PATH"
 	# The client library and the Python binding only: no daemon, no screen or speech drivers, and
 	# none of the bindings for other languages, which would bring their interpreters in as well.
 	# /etc is where BrlAPI looks for its authorization key on the systems this package installs on;
