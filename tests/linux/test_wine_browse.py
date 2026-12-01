@@ -906,6 +906,10 @@ BROWSE_IA2_DEMO_C = r"""
 
 static const GUID MY_IID_IAccessible2 =
 	{0xE89F726E, 0xC4F4, 0x4c19, {0xBB, 0x19, 0xB6, 0x47, 0xD7, 0xFA, 0x84, 0x78}};
+static const GUID MY_IID_IAccessibleText =
+	{0x24FD2FFB, 0x3AAD, 0x4A08, {0x83, 0x35, 0xA3, 0xAD, 0x89, 0xC0, 0xFB, 0x4B}};
+static const GUID MY_IID_IAccessibleAction =
+	{0xB70D9F59, 0x3B5A, 0x4DBA, {0xAB, 0x9E, 0x22, 0x01, 0x2F, 0x60, 0x7D, 0xF5}};
 
 #ifndef IA2_ROLE_HEADING
 #define IA2_ROLE_HEADING 0x413
@@ -986,6 +990,67 @@ typedef struct {
 	HRESULT (STDMETHODCALLTYPE *get_attributes)(void *This, BSTR *attributes);
 } MyIA2Vtbl;
 
+typedef struct {
+	HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+	ULONG (STDMETHODCALLTYPE *AddRef)(void *This);
+	ULONG (STDMETHODCALLTYPE *Release)(void *This);
+	HRESULT (STDMETHODCALLTYPE *addSelection)(void *This, long startOffset, long endOffset);
+	HRESULT (STDMETHODCALLTYPE *get_attributes)(
+		void *This, long offset, long *startOffset, long *endOffset, BSTR *textAttributes
+	);
+	HRESULT (STDMETHODCALLTYPE *get_caretOffset)(void *This, long *offset);
+	HRESULT (STDMETHODCALLTYPE *get_characterExtents)(
+		void *This, long offset, long coordType, long *x, long *y, long *width, long *height
+	);
+	HRESULT (STDMETHODCALLTYPE *get_nSelections)(void *This, long *nSelections);
+	HRESULT (STDMETHODCALLTYPE *get_offsetAtPoint)(
+		void *This, long x, long y, long coordType, long *offset
+	);
+	HRESULT (STDMETHODCALLTYPE *get_selection)(
+		void *This, long selectionIndex, long *startOffset, long *endOffset
+	);
+	HRESULT (STDMETHODCALLTYPE *get_text)(void *This, long startOffset, long endOffset, BSTR *text);
+	HRESULT (STDMETHODCALLTYPE *get_textBeforeOffset)(
+		void *This, long offset, long boundaryType, long *startOffset, long *endOffset, BSTR *text
+	);
+	HRESULT (STDMETHODCALLTYPE *get_textAfterOffset)(
+		void *This, long offset, long boundaryType, long *startOffset, long *endOffset, BSTR *text
+	);
+	HRESULT (STDMETHODCALLTYPE *get_textAtOffset)(
+		void *This, long offset, long boundaryType, long *startOffset, long *endOffset, BSTR *text
+	);
+	HRESULT (STDMETHODCALLTYPE *removeSelection)(void *This, long selectionIndex);
+	HRESULT (STDMETHODCALLTYPE *setCaretOffset)(void *This, long offset);
+	HRESULT (STDMETHODCALLTYPE *setSelection)(
+		void *This, long selectionIndex, long startOffset, long endOffset
+	);
+	HRESULT (STDMETHODCALLTYPE *get_nCharacters)(void *This, long *nCharacters);
+	HRESULT (STDMETHODCALLTYPE *scrollSubstringTo)(
+		void *This, long startIndex, long endIndex, long scrollType
+	);
+	HRESULT (STDMETHODCALLTYPE *scrollSubstringToPoint)(
+		void *This, long startIndex, long endIndex, long coordinateType, long x, long y
+	);
+	HRESULT (STDMETHODCALLTYPE *get_newText)(void *This, void *newText);
+	HRESULT (STDMETHODCALLTYPE *get_oldText)(void *This, void *oldText);
+} MyIA2TextVtbl;
+
+typedef struct {
+	HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+	ULONG (STDMETHODCALLTYPE *AddRef)(void *This);
+	ULONG (STDMETHODCALLTYPE *Release)(void *This);
+	HRESULT (STDMETHODCALLTYPE *nActions)(void *This, long *nActions);
+	HRESULT (STDMETHODCALLTYPE *doAction)(void *This, long actionIndex);
+	HRESULT (STDMETHODCALLTYPE *get_description)(void *This, long actionIndex, BSTR *description);
+	HRESULT (STDMETHODCALLTYPE *get_keyBinding)(
+		void *This, long actionIndex, long nMaxBinding, BSTR **keyBindings, long *nBindings
+	);
+	HRESULT (STDMETHODCALLTYPE *get_name)(void *This, long actionIndex, BSTR *name);
+	HRESULT (STDMETHODCALLTYPE *get_localizedName)(
+		void *This, long actionIndex, BSTR *localizedName
+	);
+} MyIA2ActionVtbl;
+
 struct DemoAcc {
 	const MyIA2Vtbl *lpVtbl;
 	const MyServiceProviderVtbl *spVtbl;
@@ -998,7 +1063,14 @@ struct DemoAcc {
 	wchar_t value[256];
 	const wchar_t *attrs;
 	const wchar_t *def_action;
-	int action_kind; /* 1=status link, 2=toggle chk */
+	int action_kind; /* 1=status link, 2=toggle chk, 4=IA2 action only */
+	const wchar_t *ia2_text;
+	struct {
+		const MyIA2TextVtbl *lpVtbl;
+	} text_if;
+	struct {
+		const MyIA2ActionVtbl *lpVtbl;
+	} action_if;
 	DemoAcc *parent;
 	DemoAcc *children[16];
 	int child_count;
@@ -1009,6 +1081,14 @@ static int g_node_count = 0;
 
 static DemoAcc *acc_from_sp(void *sp) {
 	return (DemoAcc *)((char *)sp - offsetof(DemoAcc, spVtbl));
+}
+
+static DemoAcc *acc_from_text(void *sp) {
+	return (DemoAcc *)((char *)sp - offsetof(DemoAcc, text_if));
+}
+
+static DemoAcc *acc_from_action(void *sp) {
+	return (DemoAcc *)((char *)sp - offsetof(DemoAcc, action_if));
 }
 
 static HRESULT STDMETHODCALLTYPE sp_qi(void *This, REFIID riid, void **ppv) {
@@ -1050,6 +1130,16 @@ static HRESULT STDMETHODCALLTYPE acc_qi(void *This, REFIID riid, void **ppv) {
 	}
 	if (IsEqualIID(riid, &IID_IServiceProvider)) {
 		*ppv = &d->spVtbl;
+		d->lpVtbl->AddRef(d);
+		return S_OK;
+	}
+	if (IsEqualIID(riid, &MY_IID_IAccessibleText) && d->ia2_text) {
+		*ppv = &d->text_if;
+		d->lpVtbl->AddRef(d);
+		return S_OK;
+	}
+	if (IsEqualIID(riid, &MY_IID_IAccessibleAction) && d->action_kind == 4) {
+		*ppv = &d->action_if;
 		d->lpVtbl->AddRef(d);
 		return S_OK;
 	}
@@ -1255,6 +1345,194 @@ static HRESULT STDMETHODCALLTYPE ia2_attrs(void *This, BSTR *pb) {
 	return S_OK;
 }
 
+/* IAccessibleText: only get_text and get_nCharacters are meaningful. */
+static HRESULT STDMETHODCALLTYPE txt_qi(void *This, REFIID riid, void **ppv) {
+	DemoAcc *d = acc_from_text(This);
+	return d->lpVtbl->QueryInterface(d, riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE txt_addref(void *This) {
+	DemoAcc *d = acc_from_text(This);
+	return d->lpVtbl->AddRef(d);
+}
+static ULONG STDMETHODCALLTYPE txt_release(void *This) {
+	DemoAcc *d = acc_from_text(This);
+	return d->lpVtbl->Release(d);
+}
+static HRESULT STDMETHODCALLTYPE txt_get_text(void *This, long startOffset, long endOffset, BSTR *text) {
+	DemoAcc *d = acc_from_text(This);
+	long n;
+	if (!text) return E_POINTER;
+	*text = NULL;
+	if (!d->ia2_text) return S_FALSE;
+	n = (long)wcslen(d->ia2_text);
+	if (startOffset < 0) startOffset = 0;
+	if (endOffset < 0 || endOffset > n) endOffset = n;
+	if (startOffset >= endOffset) {
+		*text = SysAllocString(L"");
+		return *text ? S_OK : E_OUTOFMEMORY;
+	}
+	*text = SysAllocStringLen(d->ia2_text + startOffset, (UINT)(endOffset - startOffset));
+	return *text ? S_OK : E_OUTOFMEMORY;
+}
+static HRESULT STDMETHODCALLTYPE txt_nchars(void *This, long *nCharacters) {
+	DemoAcc *d = acc_from_text(This);
+	if (!nCharacters) return E_POINTER;
+	*nCharacters = d->ia2_text ? (long)wcslen(d->ia2_text) : 0;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE txt_add_sel(void *This, long s, long e) {
+	(void)This; (void)s; (void)e; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_attrs(
+	void *This, long offset, long *s, long *e, BSTR *a
+) {
+	(void)This; (void)offset;
+	if (s) *s = 0;
+	if (e) *e = 0;
+	if (a) *a = NULL;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE txt_caret(void *This, long *o) {
+	(void)This;
+	if (o) *o = 0;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE txt_extents(
+	void *This, long o, long ct, long *x, long *y, long *w, long *h
+) {
+	(void)This; (void)o; (void)ct;
+	if (x) *x = 0;
+	if (y) *y = 0;
+	if (w) *w = 0;
+	if (h) *h = 0;
+	return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_nsel(void *This, long *n) {
+	(void)This;
+	if (n) *n = 0;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE txt_off_at_point(void *This, long x, long y, long ct, long *o) {
+	(void)This; (void)x; (void)y; (void)ct;
+	if (o) *o = 0;
+	return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_sel(void *This, long i, long *s, long *e) {
+	(void)This; (void)i;
+	if (s) *s = 0;
+	if (e) *e = 0;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE txt_before(
+	void *This, long o, long bt, long *s, long *e, BSTR *t
+) {
+	(void)This; (void)o; (void)bt;
+	if (s) *s = 0;
+	if (e) *e = 0;
+	if (t) *t = NULL;
+	return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_after(
+	void *This, long o, long bt, long *s, long *e, BSTR *t
+) {
+	(void)This; (void)o; (void)bt;
+	if (s) *s = 0;
+	if (e) *e = 0;
+	if (t) *t = NULL;
+	return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_at(
+	void *This, long o, long bt, long *s, long *e, BSTR *t
+) {
+	(void)This; (void)o; (void)bt;
+	if (s) *s = 0;
+	if (e) *e = 0;
+	if (t) *t = NULL;
+	return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_remove_sel(void *This, long i) {
+	(void)This; (void)i; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_set_caret(void *This, long o) {
+	(void)This; (void)o; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_set_sel(void *This, long i, long s, long e) {
+	(void)This; (void)i; (void)s; (void)e; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_scroll_sub(void *This, long s, long e, long t) {
+	(void)This; (void)s; (void)e; (void)t; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_scroll_pt(void *This, long s, long e, long ct, long x, long y) {
+	(void)This; (void)s; (void)e; (void)ct; (void)x; (void)y; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_new(void *This, void *p) {
+	(void)This; (void)p; return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE txt_old(void *This, void *p) {
+	(void)This; (void)p; return E_NOTIMPL;
+}
+
+static const MyIA2TextVtbl g_text_vtbl = {
+	txt_qi, txt_addref, txt_release, txt_add_sel, txt_attrs, txt_caret, txt_extents,
+	txt_nsel, txt_off_at_point, txt_sel, txt_get_text, txt_before, txt_after, txt_at,
+	txt_remove_sel, txt_set_caret, txt_set_sel, txt_nchars, txt_scroll_sub, txt_scroll_pt,
+	txt_new, txt_old
+};
+
+/* IAccessibleAction: stands in for gecko links, which implement doAction
+   but return failure from accDoDefaultAction. */
+static HRESULT STDMETHODCALLTYPE act_qi(void *This, REFIID riid, void **ppv) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->QueryInterface(d, riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE act_addref(void *This) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->AddRef(d);
+}
+static ULONG STDMETHODCALLTYPE act_release(void *This) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->Release(d);
+}
+static HRESULT STDMETHODCALLTYPE act_n(void *This, long *nActions) {
+	(void)This;
+	if (nActions) *nActions = 1;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE act_do(void *This, long actionIndex) {
+	DemoAcc *d = acc_from_action(This);
+	if (actionIndex == 0 && d->action_kind == 4) {
+		wcsncpy(g_status, L"IA2 Action Done", 127);
+		return S_OK;
+	}
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE act_desc(void *This, long i, BSTR *b) {
+	(void)This; (void)i;
+	if (b) *b = NULL;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE act_bind(void *This, long i, long m, BSTR **b, long *n) {
+	(void)This; (void)i; (void)m;
+	if (b) *b = NULL;
+	if (n) *n = 0;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE act_name(void *This, long i, BSTR *b) {
+	(void)This; (void)i;
+	if (b) *b = SysAllocString(L"click");
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE act_lname(void *This, long i, BSTR *b) {
+	(void)This; (void)i;
+	if (b) *b = SysAllocString(L"click");
+	return S_OK;
+}
+
+static const MyIA2ActionVtbl g_action_vtbl = {
+	act_qi, act_addref, act_release, act_n, act_do, act_desc, act_bind, act_name,
+	act_lname
+};
+
 static const MyIA2Vtbl g_ia2_vtbl = {
 	acc_qi, acc_addref, acc_release, acc_gtic, acc_gti, acc_gidon, acc_invoke,
 	acc_parent, acc_child_count, acc_child, acc_name, acc_value, acc_desc, acc_role,
@@ -1287,6 +1565,8 @@ static DemoAcc *mk(
 	d->attrs = attrs;
 	d->def_action = def_act;
 	d->action_kind = action_kind;
+	d->text_if.lpVtbl = &g_text_vtbl;
+	d->action_if.lpVtbl = &g_action_vtbl;
 	g_nodes[g_node_count++] = d;
 	return d;
 }
@@ -1344,8 +1624,27 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(doc, btn);
 	add_child(doc, edt);
 	add_child(doc, chk);
+	DemoAcc *anchor = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"IA2 Anchor", NULL, L"jump", 1
+	);
+	wcsncpy(anchor->value, L"https://example.org/anchor", 255);
+	DemoAcc *anchor_text = mk(
+		ROLE_SYSTEM_STATICTEXT, ROLE_SYSTEM_STATICTEXT, 0, L"IA2 Anchor", NULL, NULL, 0
+	);
+	anchor_text->ia2_text = L"https://example.org/anchor";
+	add_child(anchor, anchor_text);
+
+	/* accDoDefaultAction fails; only IAccessibleAction::doAction works. */
+	DemoAcc *actlnk = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"IA2 Action Link", NULL, L"jump", 4
+	);
+
 	add_child(doc, lst);
 	add_child(doc, tbl);
+	add_child(doc, anchor);
+	add_child(doc, actlnk);
 	return doc;
 }
 
@@ -3748,6 +4047,90 @@ def test_wine_vbuf_get_node_id_and_ia2_materialize(
 			)
 			assert roundtrip["ok"] is True
 			assert int(roundtrip["nodeId"]) == linkNodeId
+		finally:
+			bridge.close()
+
+
+def _render_ia2_demo_lookup(
+	bridge: Any,
+	sess: Any,
+	fixture: Path,
+	needles: tuple[str, ...] = (),
+) -> tuple[int, str, dict[str, int]]:
+	"""Render the IA2 demo and map each text needle to its control-field node."""
+	import ctypes
+
+	from linuxPlatform import vbufLib
+	from linuxPlatform.wine.vbuf import decodeStreamPayload
+
+	bridge.spawn(fixture)
+	fgSnap = bridge.pumpUntil(
+		lambda: next(
+			(
+				e
+				for e in reversed(bridge.a11yEvents)
+				if (e.get("snapshot") or {}).get("windowClassName") == "LindaBrowseIa2Demo"
+				or "Wine Browse IA2 Demo" in ((e.get("snapshot") or {}).get("name") or "")
+			),
+			None,
+		),
+	)
+	ia2Hwnd = int(fgSnap.get("hwnd") or fgSnap["snapshot"]["hwnd"])
+	res = sess.call("vbuf.render", {"hwnd": ia2Hwnd, "api": "ia2"}, timeout=10.0)
+	assert res["ok"] is True
+	dh = int(res["docHandle"])
+	stream = decodeStreamPayload(res)
+	ids: dict[str, int] = {}
+	handle = vbufLib.create()
+	assert handle
+	try:
+		vbufLib.build(handle, stream)
+		lib = vbufLib.lib()
+		fullText = vbufLib.VBuf_getTextInRange(handle, 0, lib.VBuf_getTextLength(handle), False) or ""
+		for needle in needles:
+			sOff = ctypes.c_int()
+			eOff = ctypes.c_int()
+			dhOut = ctypes.c_int()
+			idOut = ctypes.c_int()
+			nodeOut = ctypes.c_uint64()
+			assert lib.VBuf_locateControlFieldNodeAtOffset(
+				handle,
+				fullText.index(needle),
+				ctypes.byref(sOff),
+				ctypes.byref(eOff),
+				ctypes.byref(dhOut),
+				ctypes.byref(idOut),
+				ctypes.byref(nodeOut),
+			)
+			ids[needle] = int(idOut.value)
+	finally:
+		vbufLib.destroy(handle)
+	return dh, fullText, ids
+
+
+def test_wine_ia2_link_action_fallback(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""Gecko links fail accDoDefaultAction; activation must fall back to
+	IAccessibleAction::doAction."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			dh, _text, ids = _render_ia2_demo_lookup(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Action Link",)
+			)
+			actRes = sess.call(
+				"a11y.doAction",
+				{"id": f"vb:{dh}:{ids['IA2 Action Link']}"},
+				timeout=5.0,
+			)
+			assert actRes["ok"] is True
 		finally:
 			bridge.close()
 

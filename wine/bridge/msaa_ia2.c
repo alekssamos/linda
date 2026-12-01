@@ -100,6 +100,28 @@ typedef struct {
 	const LindaIAccessible2Vtbl *lpVtbl;
 } LindaIAccessible2;
 
+static const GUID LINDA_IID_IAccessibleAction = {
+	0xB70D9F59, 0x3B5A, 0x4DBA, {0xAB, 0x9E, 0x22, 0x01, 0x2F, 0x60, 0x7D, 0xF5}
+};
+
+typedef struct LindaIA2ActionVtbl {
+	HRESULT(STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppvObject);
+	ULONG(STDMETHODCALLTYPE *AddRef)(void *This);
+	ULONG(STDMETHODCALLTYPE *Release)(void *This);
+	HRESULT(STDMETHODCALLTYPE *nActions)(void *This, long *nActions);
+	HRESULT(STDMETHODCALLTYPE *doAction)(void *This, long actionIndex);
+	HRESULT(STDMETHODCALLTYPE *get_description)(void *This, long actionIndex, BSTR *description);
+	HRESULT(STDMETHODCALLTYPE *get_keyBinding)(
+		void *This, long actionIndex, long nMaxBinding, BSTR **keyBindings, long *nBindings
+	);
+	HRESULT(STDMETHODCALLTYPE *get_name)(void *This, long actionIndex, BSTR *name);
+	HRESULT(STDMETHODCALLTYPE *get_localizedName)(void *This, long actionIndex, BSTR *localizedName);
+} LindaIA2ActionVtbl;
+
+typedef struct {
+	const LindaIA2ActionVtbl *lpVtbl;
+} LindaIA2Action;
+
 #ifndef NAVDIR_FIRSTCHILD
 #define NAVDIR_FIRSTCHILD 7
 #endif
@@ -687,6 +709,35 @@ bool msaa_navigate(const bridge_cached_obj_t *obj, const char *direction, bridge
 	return win32_navigate(&obj_copy, direction, out_snap);
 }
 
+/* Some IA2 implementations (notably Wine-gecko) expose an element's action
+   only through IAccessibleAction and leave accDoDefaultAction unimplemented.
+   Try the IA2 action before giving up, mirroring the in-proc browse walker. */
+static bool msaa_do_ia2_action(bridge_cached_obj_t *obj, int32_t action_index) {
+	if (!obj || !obj->pacc || action_index < 0) {
+		return false;
+	}
+	LindaIA2Action *action = NULL;
+	IServiceProvider *psp = NULL;
+	if (obj->pacc->lpVtbl->QueryInterface(obj->pacc, &IID_IServiceProvider, (void **)&psp) == S_OK && psp) {
+		query_ia2_service(psp, &LINDA_IID_IAccessibleAction, (void **)&action);
+		psp->lpVtbl->Release(psp);
+	}
+	if (!action &&
+		FAILED(obj->pacc->lpVtbl->QueryInterface(obj->pacc, &LINDA_IID_IAccessibleAction, (void **)&action))) {
+		return false;
+	}
+	if (!action) {
+		return false;
+	}
+	bool ok = false;
+	long count = 0;
+	if (SUCCEEDED(action->lpVtbl->nActions(action, &count)) && count > action_index) {
+		ok = SUCCEEDED(action->lpVtbl->doAction(action, action_index));
+	}
+	action->lpVtbl->Release(action);
+	return ok;
+}
+
 bool msaa_do_action(const bridge_cached_obj_t *obj, int32_t action_index) {
 	if (!obj) {
 		return false;
@@ -704,6 +755,9 @@ bool msaa_do_action(const bridge_cached_obj_t *obj, int32_t action_index) {
 		if (hr == S_OK) {
 			return true;
 		}
+	}
+	if (msaa_do_ia2_action(&obj_copy, action_index)) {
+		return true;
 	}
 	return win32_do_action(&obj_copy, action_index, NULL);
 }
