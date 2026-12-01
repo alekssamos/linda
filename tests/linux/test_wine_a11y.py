@@ -3016,6 +3016,22 @@ try:
 	manager._onForegroundWindowEvent(fake_session, "a11y.foregroundWindow", fake_fg_params)
 	names = [n for n, _ in queued]
 	assert names == ["gainFocus", "foreground"], names
+	# A focus that arrives after the window was announced is settled by the retry the rejection
+	# itself arms, so the order of the two bridge events does not matter.
+	queued.clear()
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: False
+	arbitrator.isWineForeground = lambda: False
+	manager._onForegroundWindowEvent(fake_session, "a11y.foregroundWindow", fake_fg_params)
+	manager._onFocusEvent(fake_session, "a11y.focus", {"snapshot": fake_edit})
+	assert queued == [], queued
+	arbitrator.isWineForeground = lambda: True
+	with manager._lock:
+		state = manager._sessions[4242]
+		pendingAt = state.pendingFocusAt
+	assert manager._deliverPendingFocus(fake_session, state, pendingAt) is True
+	names = [n for n, _ in queued]
+	assert names == ["gainFocus"], names
+	assert queued[0][1] == fake_edit["id"], queued
 finally:
 	eventHandler.queueEvent = orig_queueEvent
 	core.callLater = orig_callLater
