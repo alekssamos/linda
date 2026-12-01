@@ -448,8 +448,12 @@ class Client:
 		# times out on a hung app, ATSPI_CACHE_INTERFACES stays unset and libatspi skips its own
 		# hung-process check while atspi_main_loop is NULL, blocking for 14 * TIMEOUT_MS (~4.2 s).
 		# Probing one predicate first populates the cache on success (making get_interfaces purely
-		# local) and raises AppHung after a single TIMEOUT_MS on failure.
-		call(node, Atspi.Accessible.is_action)
+		# local) and raises AppHung after a single TIMEOUT_MS on failure. The predicate itself is
+		# missing from older AT-SPI releases (Debian 12 has 2.46), where get_interfaces is all there
+		# is and the first call on a hung app pays the whole loop.
+		isAction = getattr(Atspi.Accessible, "is_action", None)
+		if isAction is not None:
+			call(node, isAction)
 		return frozenset(call(node, Atspi.Accessible.get_interfaces))
 
 	def processID(self, node: Node) -> int:

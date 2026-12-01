@@ -245,6 +245,24 @@ def test_interfacesProbesActionBeforeGetInterfaces(monkeypatch: pytest.MonkeyPat
 		atspiClient._lastSlowAnswerAt.pop(busName, None)
 
 
+def test_interfacesWithoutIsActionCallsGetInterfacesDirectly(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Debian 12's AT-SPI 2.46 has no is_action; get_interfaces alone still answers."""
+	busName = ":1.old-iface"
+	node = atspiClient.Node(busName, "/org/a11y/atspi/accessible/1", object())
+	calls: list[str] = []
+
+	monkeypatch.setattr(atspiClient, "_hasNoBus", False)
+	monkeypatch.delattr(atspiClient.Atspi.Accessible, "is_action", raising=False)
+	monkeypatch.setattr(
+		atspiClient.Atspi.Accessible,
+		"get_interfaces",
+		_FakeGiCallable(lambda ref: calls.append("get_interfaces") or ["Collection"]),
+	)
+	client = object.__new__(atspiClient.Client)
+	assert client.interfaces(node) == frozenset({"Collection"})
+	assert calls == ["get_interfaces"]
+
+
 def test_matchesWithStateUsesIsCollectionInsteadOfGetInterfaces(monkeypatch: pytest.MonkeyPatch) -> None:
 	busName = ":1.col"
 	node = atspiClient.Node(busName, "/org/a11y/atspi/accessible/1", object())
