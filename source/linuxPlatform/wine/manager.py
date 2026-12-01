@@ -672,6 +672,75 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+#: Delays, in milliseconds, at which a focus snapshot the foreground gate dropped is offered again.
+#: Wine reports a window's first element focus before, at, or just after the window becomes active,
+#: and the window manager's idea of the active window catches up asynchronously, so a single fixed
+#: delay is not enough: whichever of the two events arrives first, the other one may still find the
+#: gate shut.
+_PENDING_FOCUS_REPLAY_DELAYS = (120, 300, 700, 1500, 2500)
+#: A dropped focus snapshot older than this is stale: the user has moved on by then.
+_PENDING_FOCUS_MAX_AGE = 3.0
+
+
+def _deliverPendingFocus(session: WineSession, state: BridgeSessionState, pendingAt: float) -> bool:
+	"""Announce a dropped focus snapshot if its window has become foreground.
+
+	Returns True when the snapshot is settled — delivered, superseded or stale — and False when the
+	window is still not foreground and another attempt may succeed.
+	"""
+	from . import arbitrator
+
+	with _lock:
+		snap = state.pendingFocusSnapshot
+		storedAt = state.pendingFocusAt
+		deliveredAt = state.lastDeliveredFocusAt
+	if not isinstance(snap, dict) or storedAt != pendingAt:
+		return True
+	objId = snap.get("id")
+	if not isinstance(objId, str) or not objId:
+		return True
+	if time.monotonic() - pendingAt > _PENDING_FOCUS_MAX_AGE or deliveredAt >= pendingAt:
+		return True
+	if isSessionClosed(session.sessionId):
+		return True
+	if not isForegroundProcessOrWindow(session.sessionId, snap):
+		return False
+	if not arbitrator.isWineForeground():
+		return False
+	with _lock:
+		if state.pendingFocusSnapshot is not snap or state.lastDeliveredFocusAt >= pendingAt:
+			return True
+		state.pendingFocusSnapshot = None
+		state.initialFocusDelivered = True
+		state.lastDeliveredFocusAt = time.monotonic()
+	import eventHandler
+
+	obj = _makeWineObject(session.sessionId, objId, snap)
+	if obj is not None:
+		log.info(f"WineDebug: replayed dropped focus {objId}")
+		eventHandler.queueEvent("gainFocus", obj)
+	return True
+
+
+def _schedulePendingFocusReplay(
+	session: WineSession, state: BridgeSessionState, pendingAt: float, attempt: int = 0
+) -> None:
+	"""Try to deliver a dropped focus snapshot now and, while the gate stays shut, again later."""
+	if attempt >= len(_PENDING_FOCUS_REPLAY_DELAYS):
+		log.info("WineDebug: gave up replaying a dropped focus")
+		return
+	import core
+
+	def attemptDelivery() -> None:
+		if isSessionClosed(session.sessionId):
+			return
+		if _deliverPendingFocus(session, state, pendingAt):
+			return
+		_schedulePendingFocusReplay(session, state, pendingAt, attempt + 1)
+
+	core.callLater(_PENDING_FOCUS_REPLAY_DELAYS[attempt], attemptDelivery)
+
+
 def _scheduleDroppedFocusReplay(
 	session: WineSession, state: BridgeSessionState, params: dict[str, Any], *, afterSync: bool
 ) -> None:
@@ -682,46 +751,31 @@ def _scheduleDroppedFocusReplay(
 	again once the window is foreground, so without this replay the window title stays the last
 	thing spoken until the user clicks into the window.
 	"""
-	from . import arbitrator, controller
+	from . import controller
 
 	with _lock:
 		snap = state.pendingFocusSnapshot
 		pendingAt = state.pendingFocusAt
 		deliveredAt = state.lastDeliveredFocusAt
-		state.pendingFocusSnapshot = None
 	if not isinstance(snap, dict):
 		return
 	objId = snap.get("id")
 	if not isinstance(objId, str) or not objId:
 		return
-	if time.monotonic() - pendingAt > 2.0 or deliveredAt >= pendingAt:
+	if time.monotonic() - pendingAt > _PENDING_FOCUS_MAX_AGE or deliveredAt >= pendingAt:
 		return
 	fgSnapshot = params.get("snapshot")
 	if isinstance(fgSnapshot, dict) and fgSnapshot.get("id") == objId:
 		return
-	if not isForegroundProcessOrWindow(session.sessionId, snap):
-		return
-	if not arbitrator.isWineForeground():
-		return
 
-	def queueFocus() -> None:
-		if isSessionClosed(session.sessionId) or not arbitrator.isWineForeground():
+	def firstAttempt() -> None:
+		if _deliverPendingFocus(session, state, pendingAt):
 			return
-		with _lock:
-			if state.lastDeliveredFocusAt >= pendingAt:
-				return
-			state.lastDeliveredFocusAt = time.monotonic()
-		import eventHandler
+		_schedulePendingFocusReplay(session, state, pendingAt, 1)
 
-		obj = _makeWineObject(session.sessionId, objId, snap)
-		if obj is not None:
-			eventHandler.queueEvent("gainFocus", obj)
-
-	if afterSync and controller.runAfterSyncSsml(queueFocus):
+	if afterSync and controller.runAfterSyncSsml(firstAttempt):
 		return
-	import core
-
-	core.callLater(150, queueFocus)
+	_schedulePendingFocusReplay(session, state, pendingAt, 0)
 
 
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
@@ -742,12 +796,19 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 	if snap.get("windowClassName") == "#32769":
 		return
 	arbitrator.onWineFocus(session.sessionId, snap)
-	if not arbitrator.shouldAcceptWineFocus(session.sessionId, snap):
-		# Keep the snapshot: it reached us before the window manager activated the window,
-		# and Wine will not repeat it once the window is foreground.
+	accepted = arbitrator.shouldAcceptWineFocus(session.sessionId, snap)
+	log.info(
+		f"WineDebug: focus id={snap.get('id')} class={snap.get('windowClassName')} "
+		f"wineForeground={arbitrator.isWineForeground()} accepted={accepted}"
+	)
+	if not accepted:
+		# Keep the snapshot: it may have reached us before the window manager activated the window,
+		# and Wine does not repeat it once the window is foreground. Retry until the gate opens.
 		with _lock:
 			state.pendingFocusSnapshot = snap
 			state.pendingFocusAt = time.monotonic()
+			pendingAt = state.pendingFocusAt
+		_schedulePendingFocusReplay(session, state, pendingAt)
 		return
 
 	def queueFocus() -> None:
@@ -817,6 +878,11 @@ def _onForegroundWindowEvent(session: WineSession, method: str, params: dict[str
 	from . import arbitrator, controller
 
 	arbitrator.onWineForegroundWindow(session.sessionId, params)
+	log.info(
+		f"WineDebug: foreground hwnd={hwnd} active={active} "
+		f"snapshot={snap.get('id') if isinstance(snap, dict) else None} "
+		f"wineForeground={arbitrator.isWineForeground()}"
+	)
 	if active and snap is not None and arbitrator.isWineForeground():
 		if wasActive and isinstance(hwnd, int) and prevHwnd == hwnd:
 			try:
