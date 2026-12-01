@@ -82,6 +82,8 @@ class BridgeSessionState:
 	pendingFocusSnapshot: dict[str, Any] | None = None
 	pendingFocusAt: float = 0.0
 	lastDeliveredFocusAt: float = 0.0
+	focusProbeActive: bool = False
+	probeAnnouncedHwnd: int = 0
 	consecutiveTimeouts: int = 0
 	hungUntil: float = 0.0
 
@@ -778,6 +780,158 @@ def _scheduleDroppedFocusReplay(
 	_schedulePendingFocusReplay(session, state, pendingAt, 0)
 
 
+#: Delays, in milliseconds, at which a freshly connected bridge is asked for its focused object.
+#: Wine does not always emit a focus or foreground event for a window that opens without a click
+#: into it — the Windows-level foreground it reports can stay unset until the window is activated
+#: by the user — so the first snapshot may have to be asked for rather than waited for.
+_FOCUS_PROBE_DELAYS = (0, 300, 700, 1200, 2000, 3000)
+#: How long one probe RPC waits before the next attempt. A probe that times out must not mark the
+#: session hung for the speech path the way a regular RPC call does.
+_FOCUS_PROBE_RPC_TIMEOUT = 1.0
+
+
+#: The process whose session carries the accessibility bridge. The controller-client host shares
+#: the transport but has no accessibility state to ask about.
+_BRIDGE_EXE_NAMES = frozenset({"linda_wine_bridge64.exe"})
+
+
+def _onSessionConnected(session: WineSession) -> None:
+	"""Start asking a newly connected bridge for its focus, on the main thread."""
+	_ensureSession(session)
+	if session.exeName.strip().lower() not in _BRIDGE_EXE_NAMES:
+		return
+	import wx
+
+	wx.CallAfter(_startFocusProbeChain, session)
+
+
+def _startFocusProbeChain(session: WineSession) -> None:
+	"""Begin a bounded series of focus probes for *session*, unless one is already running."""
+	state = _ensureSession(session)
+	with _lock:
+		if state.focusProbeActive:
+			return
+		state.focusProbeActive = True
+	_probeInitialFocus(session, state, 0)
+
+
+def _probeInitialFocus(session: WineSession, state: BridgeSessionState, attempt: int) -> None:
+	if isSessionClosed(session.sessionId) or not state.focusProbeActive:
+		return
+	if attempt >= len(_FOCUS_PROBE_DELAYS):
+		with _lock:
+			state.focusProbeActive = False
+		log.info(f"WineDebug: focus probe gave up on session {session.sessionId}")
+		return
+	import core
+
+	core.callLater(
+		_FOCUS_PROBE_DELAYS[attempt],
+		_startFocusProbe,
+		session,
+		state,
+		attempt,
+	)
+
+
+def _probeSession(sessionId: int, method: str, params: dict[str, Any]) -> Any:
+	"""Ask a session for its state as a probe, without marking it hung on a slow answer."""
+	with _lock:
+		state = _sessions.get(sessionId)
+		if state is None or state.session.isClosed():
+			return None
+		session = state.session
+	try:
+		return session.call(method, params=params, timeout=_FOCUS_PROBE_RPC_TIMEOUT)
+	except (TimeoutError, ConnectionError, protocol.WineRpcError, OSError) as e:
+		log.debugWarning(f"Wine probe {method} failed on session {sessionId}: {e}")
+		return None
+
+
+def _startFocusProbe(session: WineSession, state: BridgeSessionState, attempt: int) -> None:
+	"""Ask the bridge off the main thread: its answer may take a moment the speech queue must not wait for."""
+	if isSessionClosed(session.sessionId) or not state.focusProbeActive:
+		return
+	sid = session.sessionId
+
+	def worker() -> None:
+		focusRes = _probeSession(sid, "a11y.getFocused", {})
+		rootRes = _probeSession(sid, "a11y.getRoot", {"hwnd": 0, "foreground": True})
+		import wx
+
+		wx.CallAfter(_deliverProbeResult, session, state, attempt, focusRes, rootRes)
+
+	threading.Thread(target=worker, name=f"lindaWineFocusProbe.{sid}", daemon=True).start()
+
+
+def _deliverProbeResult(
+	session: WineSession,
+	state: BridgeSessionState,
+	attempt: int,
+	focusRes: Any,
+	rootRes: Any,
+) -> None:
+	"""Announce what a probe found, or ask again later when it found nothing usable yet."""
+	if isSessionClosed(session.sessionId) or not state.focusProbeActive:
+		return
+	focusSnap = focusRes.get("snapshot") if isinstance(focusRes, dict) else None
+	if not isinstance(focusSnap, dict):
+		focusSnap = None
+	rootSnap = rootRes.get("snapshot") if isinstance(rootRes, dict) else None
+	if not isinstance(rootSnap, dict):
+		rootSnap = None
+	fgHwnd = focusRes.get("foregroundHwnd") if isinstance(focusRes, dict) else None
+	from . import arbitrator
+
+	wineForeground = arbitrator.isWineForeground()
+	with _lock:
+		announcedHwnd = state.probeAnnouncedHwnd
+		currentFocusId = state.focusedSnapshot.get("id") if isinstance(state.focusedSnapshot, dict) else None
+		focusDelivered = state.lastDeliveredFocusAt > 0
+	if focusSnap is not None and focusDelivered and focusSnap.get("id") == currentFocusId:
+		# The element is already the announced focus — a window showing in the background must not
+		# make the focused field speak again.
+		focusSnap = None
+	log.info(
+		f"WineDebug: focus probe {attempt} session={session.sessionId} foregroundHwnd={fgHwnd} "
+		f"focus={focusSnap.get('id') if focusSnap else None} "
+		f"root={rootSnap.get('id') if rootSnap else None} "
+		f"wineForeground={wineForeground} announcedHwnd={announcedHwnd}"
+	)
+	if focusSnap is None and rootSnap is None:
+		_probeInitialFocus(session, state, attempt + 1)
+		return
+	if not wineForeground:
+		# The bridge answered, but X does not consider a Wine window active: whatever it saw belongs
+		# to a window behind another one, and announcing it now would speak for the wrong window.
+		_probeInitialFocus(session, state, attempt + 1)
+		return
+	if rootSnap is not None and rootSnap.get("hwnd") != announcedHwnd:
+		_onForegroundWindowEvent(
+			session,
+			"a11y.foregroundWindow",
+			{
+				"hwnd": rootSnap.get("hwnd", 0),
+				"active": True,
+				"winPid": rootSnap.get("winPid", 0),
+				"linuxPid": rootSnap.get("linuxPid"),
+				"exeName": rootSnap.get("exeName", ""),
+				"arch": rootSnap.get("arch", ""),
+				"title": rootSnap.get("name") or "",
+				"snapshot": rootSnap,
+			},
+		)
+		with _lock:
+			state.probeAnnouncedHwnd = rootSnap.get("hwnd") or 0
+	# A focus is what the user is waiting for; a window title alone keeps the chain looking for it.
+	if focusSnap is not None:
+		_onFocusEvent(session, "a11y.focus", {"snapshot": focusSnap})
+		with _lock:
+			state.focusProbeActive = False
+		return
+	_probeInitialFocus(session, state, attempt + 1)
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -810,6 +964,9 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 			pendingAt = state.pendingFocusAt
 		_schedulePendingFocusReplay(session, state, pendingAt)
 		return
+	# A real event has just announced the focus the probe was looking for: stop asking.
+	with _lock:
+		state.focusProbeActive = False
 
 	def queueFocus() -> None:
 		if isSessionClosed(session.sessionId):
@@ -979,6 +1136,10 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 	objId = params.get("id") or (snap.get("id") if snap else None)
 	if not isinstance(objId, str) or not objId:
 		return
+	if kind == "show" and isinstance(snap, dict) and snap.get("isTopLevel"):
+		# A window opened without an event that says it is foreground: ask the bridge what it sees
+		# rather than wait for a click to make Wine report the window it already has.
+		_startFocusProbeChain(session)
 
 	if snap is not None:
 		live = _findLiveObject(session.sessionId, objId)
@@ -1065,6 +1226,7 @@ def initialize() -> None:
 			return
 		_initialized = True
 	wineServer.registerRequestHandler("vbuf.allocShm", _onVbufAllocShmRequest)
+	wineServer.registerSessionListener(_onSessionConnected)
 	wineServer.registerEventListener("a11y.focus", _onFocusEvent)
 	wineServer.registerEventListener("a11y.foregroundWindow", _onForegroundWindowEvent)
 	wineServer.registerEventListener("a11y.event", _onA11yEvent)
@@ -1075,6 +1237,7 @@ def initialize() -> None:
 def terminate() -> None:
 	global _initialized, _lastActiveSessionId
 	wineServer.unregisterRequestHandler("vbuf.allocShm")
+	wineServer.unregisterSessionListener(_onSessionConnected)
 	wineServer.unregisterEventListener("a11y.focus", _onFocusEvent)
 	wineServer.unregisterEventListener("a11y.foregroundWindow", _onForegroundWindowEvent)
 	wineServer.unregisterEventListener("a11y.event", _onA11yEvent)

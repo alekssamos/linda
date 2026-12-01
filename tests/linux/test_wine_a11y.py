@@ -3226,6 +3226,96 @@ finally:
 		manager._sessions.pop(4242, None)
 	manager._lastActiveSessionId = None
 
+# 4c. A freshly connected bridge is asked for its focus, and the answer is announced like an event
+fake_bridge_session = _FakeBridgeSession(4343, 5252)
+fake_bridge_session.exeName = "linda_wine_bridge64.exe"
+host_session = _FakeBridgeSession(4344, 5253)
+host_session.exeName = "linda_ncalrpc_host64.exe"
+probe_queued = []
+probe_scheduled = []
+orig_queueEvent3 = eventHandler.queueEvent
+orig_callLater3 = core.callLater
+orig_accept3 = arbitrator.shouldAcceptWineFocus
+orig_isWineForeground3 = arbitrator.isWineForeground
+import wx
+
+from linuxPlatform.wine import controller
+
+orig_runAfterSyncSsml = controller.runAfterSyncSsml
+origCallAfter = wx.CallAfter
+try:
+	eventHandler.queueEvent = lambda name, obj: probe_queued.append((name, getattr(obj, "objectId", None)))
+	core.callLater = lambda delay, fn, *args: probe_scheduled.append((delay, fn, args))
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: True
+	arbitrator.isWineForeground = lambda: True
+	# Speak the probe's focus at once rather than behind whatever the speech queue is saying.
+	controller.runAfterSyncSsml = lambda fn: False
+	# Connecting starts the probe for the bridge process only: the controller-client host carries no
+	# accessibility state to ask about.
+	wx.CallAfter = lambda fn, *args: probe_scheduled.append(("after", fn, args))
+	manager._onSessionConnected(fake_bridge_session)
+	assert len(probe_scheduled) == 1, probe_scheduled
+	assert probe_scheduled[0][1] is manager._startFocusProbeChain, probe_scheduled
+	manager._onSessionConnected(host_session)
+	assert len(probe_scheduled) == 1, probe_scheduled
+	probe_scheduled.clear()
+	with manager._lock:
+		state = manager._sessions[4343]
+		state.focusProbeActive = True
+	# The bridge answers with a focused field and its window: both are announced, title first.
+	manager._deliverProbeResult(
+		fake_bridge_session,
+		state,
+		0,
+		{"snapshot": fake_edit, "foregroundHwnd": 0x1A},
+		{"snapshot": fake_win},
+	)
+	names = [n for n, _ in probe_queued]
+	assert names == ["foreground", "gainFocus"], names
+	assert probe_queued[1][1] == fake_edit["id"], probe_queued
+	assert [e for e in probe_scheduled if e[0] != "after"] == [], probe_scheduled
+	# Delivering the focus ends the chain: the remaining attempts do not ask again.
+	probe_queued.clear()
+	manager._deliverProbeResult(
+		fake_bridge_session,
+		state,
+		1,
+		{"snapshot": fake_edit, "foregroundHwnd": 0x1A},
+		{"snapshot": fake_win},
+	)
+	assert probe_queued == [], probe_queued
+	assert [e for e in probe_scheduled if e[0] != "after"] == [], probe_scheduled
+	# A window X does not consider active is asked about again later, never announced.
+	with manager._lock:
+		state.focusProbeActive = True
+	arbitrator.isWineForeground = lambda: False
+	manager._deliverProbeResult(
+		fake_bridge_session,
+		state,
+		2,
+		{"snapshot": fake_edit, "foregroundHwnd": 0x1A},
+		{"snapshot": fake_win},
+	)
+	assert probe_queued == [], probe_queued
+	assert len([e for e in probe_scheduled if e[0] != "after"]) == 1, probe_scheduled
+	probe_scheduled.clear()
+	# An answer with neither a focus nor a window is asked about again later too.
+	manager._deliverProbeResult(fake_bridge_session, state, 3, {"snapshot": None}, {"snapshot": None})
+	assert probe_queued == [], probe_queued
+	assert len([e for e in probe_scheduled if e[0] != "after"]) == 1, probe_scheduled
+finally:
+	eventHandler.queueEvent = orig_queueEvent3
+	core.callLater = orig_callLater3
+	arbitrator.shouldAcceptWineFocus = orig_accept3
+	arbitrator.isWineForeground = orig_isWineForeground3
+	controller.runAfterSyncSsml = orig_runAfterSyncSsml
+	wx.CallAfter = origCallAfter
+	with manager._lock:
+		manager._sessions.pop(4343, None)
+		manager._sessions.pop(4344, None)
+	manager._lastActiveSessionId = None
+	manager._pruneClosedSessions()
+
 # 5. Live server: _pruneClosedSessions, flood coalescing, notepad.exe guard, arbitrator Mutter & X11 popup
 manager.initialize()
 wineServer.start()
