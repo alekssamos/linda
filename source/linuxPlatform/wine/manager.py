@@ -82,6 +82,7 @@ class BridgeSessionState:
 	pendingFocusSnapshot: dict[str, Any] | None = None
 	pendingFocusAt: float = 0.0
 	lastDeliveredFocusAt: float = 0.0
+	lastDeliveredFocusId: str | None = None
 	focusProbeActive: bool = False
 	probeAnnouncedHwnd: int = 0
 	consecutiveTimeouts: int = 0
@@ -681,6 +682,7 @@ def _deliverPendingFocus(session: WineSession, state: BridgeSessionState, pendin
 		state.pendingFocusSnapshot = None
 		state.initialFocusDelivered = True
 		state.lastDeliveredFocusAt = time.monotonic()
+		state.lastDeliveredFocusId = objId
 	import eventHandler
 
 	obj = _makeWineObject(session.sessionId, objId, snap)
@@ -898,6 +900,30 @@ def _deliverProbeResult(
 	_probeInitialFocus(session, state, attempt + 1)
 
 
+_ACTIVATION_ECHO_MAX_AGE = 2.0
+
+
+def _isActivationEcho(st: BridgeSessionState, snap: dict[str, Any], prevFocus: dict[str, Any] | None) -> bool:
+	"""Whether *snap*, a top-level window, only repeats the activation of a child that just took focus.
+
+	Wine reports the child control when a window is activated and, a moment later, the window itself
+	as focused. Delivering the window would move NVDA's focus off the control the user types into:
+	the next keys would not be echoed, and the title would be spoken twice. The child's own focus has
+	already announced the window, so the repeat is dropped.
+	"""
+	if not isinstance(prevFocus, dict) or prevFocus.get("isTopLevel"):
+		return False
+	if not snap.get("isTopLevel"):
+		return False
+	if snap.get("winPid") != prevFocus.get("winPid"):
+		return False
+	if prevFocus.get("id") != st.lastDeliveredFocusId:
+		return False
+	return (
+		st.lastDeliveredFocusAt > 0 and time.monotonic() - st.lastDeliveredFocusAt <= _ACTIVATION_ECHO_MAX_AGE
+	)
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -907,13 +933,21 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		return
 	with _lock:
 		st = _sessions.get(session.sessionId)
-		if st is not None:
+		prevFocus = st.focusedSnapshot if st is not None else None
+		activationEcho = st is not None and _isActivationEcho(st, snap, prevFocus)
+		if st is not None and not activationEcho:
 			st.focusedSnapshot = snap
 		_lastActiveSessionId = session.sessionId
 		isInitialAttach = not state.initialFocusDelivered
 	from . import arbitrator, controller
 
 	if snap.get("windowClassName") == "#32769":
+		return
+	if activationEcho:
+		log.info(
+			f"WineDebug: focus id={snap.get('id')} class={snap.get('windowClassName')} "
+			f"activationEcho=True ignored",
+		)
 		return
 	arbitrator.onWineFocus(session.sessionId, snap)
 	accepted = arbitrator.shouldAcceptWineFocus(session.sessionId, snap)
@@ -942,6 +976,7 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 			if state.pendingFocusSnapshot is snap:
 				state.pendingFocusSnapshot = None
 			state.lastDeliveredFocusAt = time.monotonic()
+			state.lastDeliveredFocusId = snap.get("id")
 		import api
 		import eventHandler
 		from NVDAObjects.Wine import WineObject
