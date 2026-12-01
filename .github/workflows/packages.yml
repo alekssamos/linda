@@ -205,15 +205,8 @@ jobs:
           env UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv-install.sh
 
       - name: Install nfpm
-        env:
-          NFPM_VERSION: 2.49.0
-          NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
         run: |
-          set -eu
-          curl -fsSL -o /tmp/nfpm.tar.gz \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          echo "${NFPM_SHA256}  /tmp/nfpm.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
           nfpm --version
 
       - uses: actions/checkout@v5
