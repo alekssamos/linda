@@ -79,6 +79,9 @@ class BridgeSessionState:
 	foregroundWinPid: int = 0
 	foregroundActive: bool = False
 	initialFocusDelivered: bool = False
+	pendingFocusSnapshot: dict[str, Any] | None = None
+	pendingFocusAt: float = 0.0
+	lastDeliveredFocusAt: float = 0.0
 	consecutiveTimeouts: int = 0
 	hungUntil: float = 0.0
 
@@ -635,6 +638,58 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+def _scheduleDroppedFocusReplay(
+	session: WineSession, state: BridgeSessionState, params: dict[str, Any], *, afterSync: bool
+) -> None:
+	"""Announce the element focus the foreground gate dropped while a window was still activating.
+
+	Wine reports a new window's first element focus before the window manager makes that window
+	active, so ``_onFocusEvent`` rejects it as background noise. Wine does not send that snapshot
+	again once the window is foreground, so without this replay the window title stays the last
+	thing spoken until the user clicks into the window.
+	"""
+	from . import arbitrator, controller
+
+	with _lock:
+		snap = state.pendingFocusSnapshot
+		pendingAt = state.pendingFocusAt
+		deliveredAt = state.lastDeliveredFocusAt
+		state.pendingFocusSnapshot = None
+	if not isinstance(snap, dict):
+		return
+	objId = snap.get("id")
+	if not isinstance(objId, str) or not objId:
+		return
+	if time.monotonic() - pendingAt > 2.0 or deliveredAt >= pendingAt:
+		return
+	fgSnapshot = params.get("snapshot")
+	if isinstance(fgSnapshot, dict) and fgSnapshot.get("id") == objId:
+		return
+	if not isForegroundProcessOrWindow(session.sessionId, snap):
+		return
+	if not arbitrator.isWineForeground():
+		return
+
+	def queueFocus() -> None:
+		if isSessionClosed(session.sessionId) or not arbitrator.isWineForeground():
+			return
+		with _lock:
+			if state.lastDeliveredFocusAt >= pendingAt:
+				return
+			state.lastDeliveredFocusAt = time.monotonic()
+		import eventHandler
+
+		obj = _makeWineObject(session.sessionId, objId, snap)
+		if obj is not None:
+			eventHandler.queueEvent("gainFocus", obj)
+
+	if afterSync and controller.runAfterSyncSsml(queueFocus):
+		return
+	import core
+
+	core.callLater(150, queueFocus)
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -654,6 +709,11 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		return
 	arbitrator.onWineFocus(session.sessionId, snap)
 	if not arbitrator.shouldAcceptWineFocus(session.sessionId, snap):
+		# Keep the snapshot: it reached us before the window manager activated the window,
+		# and Wine will not repeat it once the window is foreground.
+		with _lock:
+			state.pendingFocusSnapshot = snap
+			state.pendingFocusAt = time.monotonic()
 		return
 
 	def queueFocus() -> None:
@@ -661,6 +721,9 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 			return
 		with _lock:
 			state.initialFocusDelivered = True
+			if state.pendingFocusSnapshot is snap:
+				state.pendingFocusSnapshot = None
+			state.lastDeliveredFocusAt = time.monotonic()
 		import api
 		import eventHandler
 		from NVDAObjects.Wine import WineObject
@@ -748,8 +811,10 @@ def _onForegroundWindowEvent(session: WineSession, method: str, params: dict[str
 		with _lock:
 			isInitialAttach = not state.initialFocusDelivered
 		if isInitialAttach and controller.runAfterSyncSsml(queueForeground):
+			_scheduleDroppedFocusReplay(session, state, params, afterSync=True)
 			return
 		queueForeground()
+		_scheduleDroppedFocusReplay(session, state, params, afterSync=False)
 
 
 def isForegroundProcessOrWindow(sessionId: int, snap: dict[str, Any] | None) -> bool:

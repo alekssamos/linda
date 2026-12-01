@@ -2853,6 +2853,7 @@ import weakref
 
 import NVDAHelper  # noqa: F401
 import api
+import core
 import braille
 import speech
 import vision
@@ -2968,6 +2969,61 @@ dlg = WineDialog.__new__(WineDialog)
 dlg._snapshot = {"id": "dlg1", "winPid": 111, "description": "Explicit help"}
 dlg.description = "Explicit help"
 assert dlg.description == "Explicit help"
+
+# 4b. Focus dropped while a window is still activating is replayed once it becomes foreground
+class _FakeBridgeSession:
+	prefixId = ""
+	desktopNamespace = ""
+
+	def __init__(self, sid, pid):
+		self.sessionId = sid
+		self.winePid = pid
+		self.exeName = "notepad.exe"
+		self.arch = "x64"
+
+	def isClosed(self):
+		return False
+
+fake_session = _FakeBridgeSession(4242, 5151)
+fake_win = {"id": "w:1a:-4:0", "winPid": 5151, "hwnd": 0x1A, "windowClassName": "Notepad", "name": "Untitled - Notepad", "isTopLevel": True}
+fake_edit = {"id": "w:1b:-16:0", "winPid": 5151, "hwnd": 0x1B, "windowClassName": "Edit", "name": "Edit", "role": "editableText"}
+fake_fg_params = {
+	"hwnd": 0x1A, "active": True, "winPid": 5151, "linuxPid": None, "exeName": "notepad.exe", "arch": "x64",
+	"title": "Untitled - Notepad", "snapshot": fake_win,
+}
+queued = []
+orig_queueEvent = eventHandler.queueEvent
+orig_callLater = core.callLater
+orig_accept = arbitrator.shouldAcceptWineFocus
+orig_isWineForeground = arbitrator.isWineForeground
+try:
+	eventHandler.queueEvent = lambda name, obj: queued.append((name, getattr(obj, "objectId", None)))
+	core.callLater = lambda delay, fn: fn()
+	# Rejected while the window is not yet active: nothing is spoken, the snapshot is kept.
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: False
+	manager._onFocusEvent(fake_session, "a11y.focus", {"snapshot": fake_edit})
+	assert queued == [], queued
+	# The window becomes foreground: its title is spoken and the kept element focus follows it.
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: True
+	arbitrator.isWineForeground = lambda: True
+	manager._onForegroundWindowEvent(fake_session, "a11y.foregroundWindow", fake_fg_params)
+	names = [n for n, _ in queued]
+	assert names == ["foreground", "gainFocus"], names
+	assert queued[1][1] == fake_edit["id"], queued
+	# A focus that was delivered normally is not replayed a second time.
+	queued.clear()
+	manager._onFocusEvent(fake_session, "a11y.focus", {"snapshot": fake_edit})
+	manager._onForegroundWindowEvent(fake_session, "a11y.foregroundWindow", fake_fg_params)
+	names = [n for n, _ in queued]
+	assert names == ["gainFocus", "foreground"], names
+finally:
+	eventHandler.queueEvent = orig_queueEvent
+	core.callLater = orig_callLater
+	arbitrator.shouldAcceptWineFocus = orig_accept
+	arbitrator.isWineForeground = orig_isWineForeground
+	with manager._lock:
+		manager._sessions.pop(4242, None)
+	manager._lastActiveSessionId = None
 
 # 5. Live server: _pruneClosedSessions, flood coalescing, notepad.exe guard, arbitrator Mutter & X11 popup
 manager.initialize()
