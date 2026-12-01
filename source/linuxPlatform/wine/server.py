@@ -52,6 +52,7 @@ URGENT_EVENTS = frozenset(
 RespondCallback = Callable[[bool, Any, int, str], bool]
 RequestHandler = Callable[["WineSession", str, dict[str, Any], RespondCallback], None]
 EventListener = Callable[["WineSession", str, dict[str, Any]], None]
+SessionListener = Callable[["WineSession"], None]
 PumpCallback = Callable[[bool], None]
 
 
@@ -403,6 +404,7 @@ class WineSession:
 				f"Wine bridge connected: session={self.sessionId} arch={self.arch} "
 				f"pid={self.winePid} exe={self.exeName!r}"
 			)
+			self.server._notifySessionConnected(self)
 			while not self.isClosed():
 				try:
 					msg = protocol.readFrame(self._sock)
@@ -550,6 +552,7 @@ class WineBridgeServer:
 		self._handlersLock = threading.Lock()
 		self._requestHandlers: dict[str, RequestHandler] = {"ping": self._handlePing}
 		self._eventListeners: dict[str | None, list[EventListener]] = {}
+		self._sessionListeners: list[SessionListener] = []
 
 		self._eventLock = threading.Lock()
 		self._eventQueue: collections.deque[tuple[WineSession, str, dict[str, Any]]] = collections.deque(
@@ -884,6 +887,30 @@ class WineBridgeServer:
 			if listeners and listener in listeners:
 				listeners.remove(listener)
 
+	def registerSessionListener(self, listener: SessionListener) -> None:
+		with self._handlersLock:
+			if listener not in self._sessionListeners:
+				self._sessionListeners.append(listener)
+
+	def unregisterSessionListener(self, listener: SessionListener) -> None:
+		with self._handlersLock:
+			if listener in self._sessionListeners:
+				self._sessionListeners.remove(listener)
+
+	def _notifySessionConnected(self, session: WineSession) -> None:
+		"""Tell listeners that a session is registered and may be asked for its state.
+
+		Called on the session's reader thread once the hello handshake has been answered, so a
+		listener that wants the main thread must marshal its work there itself.
+		"""
+		with self._handlersLock:
+			listeners = list(self._sessionListeners)
+		for listener in listeners:
+			try:
+				listener(session)
+			except Exception as e:  # noqa: BLE001
+				log.debugWarning(f"Wine bridge session listener failed: {_safeStr(e)}")
+
 	def _handlePing(
 		self,
 		session: WineSession,
@@ -1040,6 +1067,7 @@ _moduleLock = threading.Lock()
 _server: WineBridgeServer | None = None
 _globalRequestHandlers: dict[str, RequestHandler] = {}
 _globalEventListeners: dict[str | None, list[EventListener]] = {}
+_globalSessionListeners: list[SessionListener] = []
 
 
 def _isSecureMode() -> bool:
@@ -1077,6 +1105,8 @@ def start() -> None:
 				for method, listeners in _globalEventListeners.items():
 					for listener in listeners:
 						srv.registerEventListener(method, listener)
+				for listener in _globalSessionListeners:
+					srv.registerSessionListener(listener)
 				srv.start()
 				_server = srv
 		except Exception:
@@ -1183,3 +1213,21 @@ def unregisterEventListener(method: str | None, listener: EventListener) -> None
 		srv = _server
 	if srv is not None:
 		srv.unregisterEventListener(method, listener)
+
+
+def registerSessionListener(listener: SessionListener) -> None:
+	with _moduleLock:
+		if listener not in _globalSessionListeners:
+			_globalSessionListeners.append(listener)
+		srv = _server
+	if srv is not None:
+		srv.registerSessionListener(listener)
+
+
+def unregisterSessionListener(listener: SessionListener) -> None:
+	with _moduleLock:
+		if listener in _globalSessionListeners:
+			_globalSessionListeners.remove(listener)
+		srv = _server
+	if srv is not None:
+		srv.unregisterSessionListener(listener)
