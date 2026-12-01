@@ -257,7 +257,10 @@ print("; ".join(missing))
   endif
 
   icu_major = icu.version().split('.')[0]
-  icu_lib_dir = get_option('icu_lib_dir')
+  # Named only by a build that brings its own ICU, and then the launcher puts it on the loader's
+  # search path, which is how libicuuc finds the data library beside it.
+  bundled_icu_dir = get_option('icu_lib_dir')
+  icu_lib_dir = bundled_icu_dir
   if icu_lib_dir == ''
     icu_lib_dir = icu.get_variable(pkgconfig: 'libdir')
   endif
@@ -320,7 +323,7 @@ print("; ".join(missing))
     configure_file(
       input: 'linux/launcher.in',
       output: name,
-      configuration: {'PYTHON': python.full_path(), 'APPDIR': appdir, 'ARGUMENTS': arguments},
+      configuration: {'PYTHON': python.full_path(), 'APPDIR': appdir, 'ARGUMENTS': arguments, 'ICU_LIB_DIR': bundled_icu_dir},
       install: true,
       install_dir: get_option('bindir'),
       install_mode: 'rwxr-xr-x',
