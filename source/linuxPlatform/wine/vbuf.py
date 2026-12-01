@@ -24,6 +24,7 @@ import queueHandler
 import speech
 import textInfos
 import treeInterceptorHandler
+import wx
 from controlTypes import IsCurrent, OutputReason, Role, State
 from logHandler import log
 from virtualBuffers import (
@@ -52,6 +53,11 @@ _FORM_FIELD_ROLES = (
 )
 
 _APPLICATION_ROLES = (Role.APPLICATION, Role.DIALOG)
+
+# Wine-gecko fills its accessibility tree after the document loads; an empty
+# first render is retried this many times, this far apart.
+_EMPTY_RENDER_RELOAD_ATTEMPTS = 20
+_EMPTY_RENDER_RELOAD_DELAY_MS = 500
 
 _SORT_STATES = {
 	"ascending": State.SORTED_ASCENDING,
@@ -360,6 +366,8 @@ class WineBuffer(VirtualBuffer):
 		self._appliedGeneration = 0
 		self._handleLock = threading.RLock()
 		self._objCache: dict[tuple[int, int], Any] = {}
+		self._emptyReloadAttempts = 0
+		self._emptyReloadCallLater: Any = None
 		snap = getattr(rootNVDAObject, "_snapshot", None)
 		if isinstance(snap, dict):
 			snap["vbufDocHandle"] = self._docHandle
@@ -497,8 +505,12 @@ class WineBuffer(VirtualBuffer):
 					handle = 0
 					queueHandler.queueFunction(queueHandler.eventQueue, self._loadBufferDone, success=False)
 					return
+				oldHandle = self.VBufHandle
 				self.VBufHandle = ctypes.c_void_p(handle)
 				handle = 0
+			if oldHandle:
+				# A reload replaces the buffer; the previous handle is ours to free.
+				vbufLib.destroy(oldHandle.value)
 		except Exception:  # noqa: BLE001
 			if handle:
 				try:
@@ -519,9 +531,48 @@ class WineBuffer(VirtualBuffer):
 				or not self.VBufHandle
 			):
 				success = False
+			handle = self.VBufHandle
 		super()._loadBufferDone(success=success)
-		if success and self.VBufHandle:
+		if success and handle:
 			self._adoptFocus()
+			self._scheduleEmptyReloadIfNeeded(handle)
+
+	def _scheduleEmptyReloadIfNeeded(self, handle: Any) -> None:
+		"""Retry rendering a document that came out empty.
+
+		Wine-gecko builds its accessibility tree asynchronously after the
+		document loads, so the first render of a help or IE document can
+		return just the root. Without a retry the buffer stays silent until
+		something else reloads it.
+		"""
+		if self._backend == "uia":
+			return
+		try:
+			textLength = int(vbufLib.lib().VBuf_getTextLength(getattr(handle, "value", handle)))
+		except Exception:  # noqa: BLE001
+			return
+		if textLength > 0:
+			self._emptyReloadAttempts = 0
+			return
+		if (
+			self._emptyReloadCallLater is not None
+			or self._emptyReloadAttempts >= _EMPTY_RENDER_RELOAD_ATTEMPTS
+		):
+			return
+		self._emptyReloadAttempts += 1
+		self._emptyReloadCallLater = wx.CallLater(_EMPTY_RENDER_RELOAD_DELAY_MS, self._retryEmptyReload)
+
+	def _retryEmptyReload(self) -> None:
+		self._emptyReloadCallLater = None
+		with self._getHandleLock():
+			if (
+				self._terminated
+				or getattr(self, "_unloaded", False)
+				or self._bridgeDestroyed
+				or not self.VBufHandle
+			):
+				return
+		self.loadBuffer()
 
 	def unloadBuffer(self) -> None:
 		with self._getHandleLock():
@@ -529,6 +580,13 @@ class WineBuffer(VirtualBuffer):
 			self._unloaded = True
 			handle = self.VBufHandle
 			self.VBufHandle = None
+		callLater = self._emptyReloadCallLater
+		self._emptyReloadCallLater = None
+		if callLater is not None:
+			try:
+				callLater.Stop()
+			except Exception:  # noqa: BLE001
+				log.debugWarning("Failed to cancel the WineBuffer empty-render retry", exc_info=True)
 		_unregisterBuffer(self._sessionId, self._docHandle, self)
 		self._objCache.clear()
 		if (

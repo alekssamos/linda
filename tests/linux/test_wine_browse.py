@@ -2914,6 +2914,146 @@ def test_wine_buffer_load_unload_terminate_concurrency_race(
 	assert len(destroyedHandles) == 1
 
 
+def test_wine_buffer_empty_render_retry(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""A first render that returns only the root is retried, so help and IE
+	documents become readable without clicking into them."""
+	_ensureSourceOnPath()
+	import base64
+	from types import SimpleNamespace
+
+	import api
+	import braille
+	import queueHandler
+	import wx
+	from linuxPlatform import vbufLib
+	from linuxPlatform.wine import manager as wineManager
+	from linuxPlatform.wine import vbuf as wineVbuf
+	from NVDAObjects.Wine import WineObject
+
+	monkeypatch.setattr(
+		braille,
+		"handler",
+		SimpleNamespace(
+			handleGainFocus=lambda *_a, **_kw: None,
+			handleCaretMove=lambda *_a, **_kw: None,
+		),
+	)
+
+	laterFns: list[Any] = []
+
+	class _FakeLater:
+		def __init__(self, delay: int, func: Any, *args: Any, **kwargs: Any) -> None:
+			self.delay = delay
+			self.func = func
+			self.stopped = False
+			laterFns.append(self)
+
+		def Stop(self) -> None:
+			self.stopped = True
+
+	monkeypatch.setattr(wx, "CallLater", _FakeLater)
+
+	queued: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+	monkeypatch.setattr(
+		queueHandler,
+		"queueFunction",
+		lambda _q, func, *args, **kwargs: queued.append((func, args, kwargs)),
+	)
+
+	def _drain() -> None:
+		while queued:
+			fn, args, kwargs = queued.pop(0)
+			fn(*args, **kwargs)
+
+	renders: list[dict[str, Any]] = []
+
+	def _callSessionVBuf(
+		_sid: int,
+		method: str,
+		params: dict[str, Any] | None = None,
+		timeout: float = 5.0,
+	) -> dict[str, Any]:
+		if method != "vbuf.render":
+			return {"ok": True}
+		renders.append(params or {})
+		dh = (params or {}).get("docHandle", 1)
+		body = f"C{dh},1,1,1;4:role2:52T0:0;E" if len(renders) == 1 else f"C{dh},1,1,1;4:role2:52T4:Body0;E"
+		return {
+			"ok": True,
+			"backend": "ia2",
+			"streamB64": base64.b64encode(body.encode("utf-16-le")).decode("ascii"),
+		}
+
+	monkeypatch.setattr(wineManager, "callSessionVBuf", _callSessionVBuf)
+	monkeypatch.setattr(wineManager, "hasSnapshotOrRoot", lambda s, _oid: s == 9905)
+	monkeypatch.setattr(wineManager, "isSessionClosed", lambda _s: False)
+	monkeypatch.setattr(wineManager, "sendEvent", lambda *_a, **_k: None)
+
+	destroyed: list[int] = []
+	origDestroy = vbufLib.destroy
+
+	def _spyDestroy(handle: Any) -> None:
+		destroyed.append(int(handle.value) if hasattr(handle, "value") else int(handle))
+		origDestroy(handle)
+
+	monkeypatch.setattr(vbufLib, "destroy", _spyDestroy)
+
+	rootObj = WineObject(
+		sessionId=9905,
+		objectId="w:00007777:-4:0",
+		snapshot={"id": "w:00007777:-4:0", "hwnd": 0x7777, "winPid": 9905, "role": "DOCUMENT"},
+	)
+	monkeypatch.setattr(api, "getFocusObject", lambda: rootObj)
+	monkeypatch.setattr(api, "getNavigatorObject", lambda: rootObj)
+	monkeypatch.setattr(api, "setNavigatorObject", lambda *_a, **_kw: True)
+	monkeypatch.setattr(api, "setReviewPosition", lambda *_a, **_kw: True)
+
+	buf = wineVbuf.WineBuffer(rootObj)
+
+	def _retryLaters() -> list[Any]:
+		return [
+			later
+			for later in laterFns
+			if getattr(getattr(later, "func", None), "__func__", None)
+			is wineVbuf.WineBuffer._retryEmptyReload
+		]
+
+	try:
+		buf.loadBuffer()
+		deadline = time.monotonic() + 5.0
+		while not _retryLaters():
+			_drain()
+			assert time.monotonic() < deadline, "empty render did not schedule a retry"
+			time.sleep(0.01)
+
+		firstHandle = buf.VBufHandle
+		assert firstHandle is not None
+		lib = vbufLib.lib()
+		assert int(lib.VBuf_getTextLength(firstHandle.value)) == 0
+		assert len(renders) == 1
+
+		_retryLaters()[0].func()
+
+		deadline = time.monotonic() + 5.0
+		while True:
+			_drain()
+			h = buf.VBufHandle
+			if len(renders) >= 2 and h is not None and int(lib.VBuf_getTextLength(h.value)) > 0:
+				break
+			assert time.monotonic() < deadline, "retry did not render the document"
+			time.sleep(0.01)
+
+		assert int(lib.VBuf_getTextLength(buf.VBufHandle.value)) > 0
+		assert firstHandle.value in destroyed
+		assert buf._emptyReloadAttempts == 0
+		assert len(_retryLaters()) == 1
+	finally:
+		buf.unloadBuffer()
+		_drain()
+
+
 def test_wine_buffer_sayall_anchor_at_text_length(
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:
