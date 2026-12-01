@@ -123,18 +123,43 @@ jobs:
     name: wine
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      actions: read
+    container:
+      image: ubuntu:26.04
+    defaults:
+      run:
+        shell: bash
     steps:
-      # Temporary, for a test package only: the Ubuntu 26.04 archive is unreachable from the
-      # runners right now, so the PE binaries are taken from the run that built them earlier.
-      # The Wine bridge sources are unchanged by the test branch.
-      - name: Reuse the PE binaries built by run 46655484140
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install the cross toolchain
         run: |
           set -eu
-          gh run download 46655484140 -R "$GITHUB_REPOSITORY" -n wine -D prebuilt-wine
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git make \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix
+          # Wine's IDL compiler, which the distributions ship under the release it came from.
+          for package in wine64-tools wine-tools; do
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$package" \
+              && break || true
+          done
+          widl="$(command -v widl || command -v widl-stable || true)"
+          [ -n "$widl" ] || widl="$(ls /usr/bin/widl* 2>/dev/null | head -n 1 || true)"
+          [ -n "$widl" ] || { echo "::error::the image has no widl"; exit 1; }
+          ln -sf "$widl" /usr/local/bin/widl
+          command -v widl
+
+      - uses: actions/checkout@v5
+
+      - name: Build the PE binaries
+        run: |
+          set -eu
+          # The IPC test client is a development binary that the package neither carries nor
+          # installs, and it is the one source mingw refuses outright: its C99 format strings make
+          # the Windows-printf format checker, under -Werror, fail the whole build. So the runtime
+          # targets are named one by one, and install, whose prerequisite is all, is told that all
+          # is done with rather than have it rebuild the test client.
+          make -C wine BUILD_DIR="$PWD/build/wine" libs controller browse bridge
+          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" -o all install
           ls -l prebuilt-wine/bin prebuilt-wine/bin64 prebuilt-wine/bin32
 
       - uses: actions/upload-artifact@v4
