@@ -1,0 +1,119 @@
+# Linda for Debian and Ubuntu, and for Fedora and its relatives, as nfpm packs it. The workflow
+# .github/workflows/packages.yml builds the program once, with a Python, an ICU and a liblouis of
+# its own, installs the result into LINDA_STAGING, and runs nfpm once for each format with these
+# set:
+#   LINDA_VERSION   Linda's version, as the release tag and source/buildVersion.py give it
+#   LINDA_STAGING   the Meson install's tree, with the carried Python, environment, eSpeak NG,
+#                   liblouis and ICU copied into /usr/lib/linda
+# The contents are that tree as it is, so the paths linuxPlatform/installPaths.py holds, and the
+# launcher's interpreter, are the ones the package installs.
+name: linda
+# Go nomenclature: nfpm writes amd64 for deb and x86_64 for rpm.
+arch: amd64
+platform: linux
+version: ${LINDA_VERSION}
+# Taken as written: the semver parser would move anything after a + into build metadata.
+version_schema: none
+release: "1"
+section: accessibility
+priority: optional
+maintainer: Alexey <alekssamos@users.noreply.github.com>
+description: Linda, NVDA's screen reader brought to the Linux desktop
+vendor: Linda
+homepage: https://github.com/Mudb0y/linda
+license: GPL-2.0-or-later
+
+contents:
+  - src: ${LINDA_STAGING}/
+    dst: /
+    type: tree
+    expand: true
+
+# The package carries the key capture helper and its systemd unit, so it also does what the
+# separate linda-keyd packages' own maintainer scripts do: makes the helper's user, loads the kernel
+# module and the SELinux module, reloads polkit, enables the unit. The scripts are one set for both
+# formats and stay silent on a system with no systemd.
+scripts:
+  postinstall: .github/packaging/scripts/postinstall.sh
+  preremove: .github/packaging/scripts/preremove.sh
+  postremove: .github/packaging/scripts/postremove.sh
+
+# zstd is the smallest of what nfpm offers here (xz's level is fixed, and gzip is far bigger), and
+# both dpkg and rpm have read it for years.
+deb:
+  compression: zstd:22
+rpm:
+  compression: zstd:19
+  packager: Linda <https://github.com/Mudb0y/linda>
+
+# Only what the package cannot bring with it: the desktop's GTK and typelibs, which AT-SPI and the
+# program's own windows go through, the PipeWire client, whose library must be the daemon's, and
+# the X11, Wayland and C++ runtimes the native libraries link. Python, wxPython, PyGObject,
+# eSpeak NG, liblouis, ICU and the image libraries whose soname a distribution may not have at the
+# build's version all travel inside.
+#
+# The alternatives are how one package serves several releases: these names gained a t64 suffix in
+# the time_t transition, and nothing would install on an older system without the plain name.
+overrides:
+  deb:
+    depends:
+      - libgtk-3-0t64 | libgtk-3-0
+      - libatspi2.0-0t64 | libatspi2.0-0
+      - gir1.2-atspi-2.0
+      - gir1.2-gtk-3.0
+      - libgirepository-1.0-1
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - libxkbcommon0
+      - libx11-6
+      - libwayland-client0
+      # wxGTK's GTK port links these: X session management, XTest, the XF86 video-mode
+      # extension, the notification daemon and SDL2's joystick support.
+      - libsm6
+      # XTest carries time_t in its ABI, so the time_t transition renamed it on the newer releases.
+      - libxtst6t64 | libxtst6
+      - libxxf86vm1
+      - libnotify4
+      - libsdl2-2.0-0
+      - libstdc++6
+      - libgcc-s1
+    # Braille needs BRLTTY's daemon, which must be the system's because it owns the display device;
+    # what the package carries is BrlAPI's client library and its Python binding. Without the daemon
+    # braille is simply absent, so the daemon is named — as a suggestion, not a dependency: the
+    # screen reader works without braille, and a display owner already has BRLTTY.
+    suggests:
+      - brltty
+    # Wayland sessions take their keys through linda-keyd, whose unit this package installs along
+    # with the helper. The separate linda-keyd package carries the same files, so the two cannot be
+    # installed together.
+    conflicts:
+      - linda-keyd
+    replaces:
+      - linda-keyd
+  rpm:
+    depends:
+      - gtk3
+      - at-spi2-core
+      # PyGObject, built here, links libgirepository-1.0, which Fedora keeps in this package.
+      - gobject-introspection
+      - pipewire-libs
+      - libxkbcommon
+      - libX11
+      - libwayland-client
+      # What wxGTK's GTK port links beyond GTK itself.
+      - libSM
+      - libXtst
+      - libXxf86vm
+      - libnotify
+      # Fedora 43 replaced SDL2 with sdl2-compat, which carries the same soname; the releases
+      # before it still have SDL2, so either satisfies the requirement.
+      - (sdl2-compat or SDL2)
+      - libstdc++
+      - glibc
+    # As in the deb above: the daemon is the system's, the client and its binding are the package's.
+    suggests:
+      - brltty
+    # nfpm writes a rpm's Obsoletes from replaces.
+    replaces:
+      - linda-keyd
+    conflicts:
+      - linda-keyd

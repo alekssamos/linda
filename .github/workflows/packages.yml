@@ -1,0 +1,344 @@
+# Linda's .deb and .rpm, built without Nix, on a Debian 12 base and with every version-sensitive
+# piece carried inside, then packed with nfpm. Pushing a tag builds them, installs them into clean
+# containers of several releases to prove they do, and puts them into that tag's release; running
+# the workflow by hand builds them and keeps them as artifacts, and release-on-main.yml calls it on
+# every push to main with the tag it made. The packaging itself is
+# .github/packaging/build-packages.sh, and .github/packaging/linda.yaml says what goes into the
+# packages.
+#
+# A tag is the NVDA the program is with a build number as a fourth part, v2026.3.1.1764446000: NV
+# Access does not tag Linda's releases, and a version of Linda's own (2026.3.2) would name an NVDA
+# that does not exist. The three parts stay as source/buildVersion.py has them, so the version still
+# says which NVDA it is built on, and the number is the tagged commit's time in Unix seconds, so a
+# later build always compares newer than the one before it, as a build number does in TestFlight.
+name: linda packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, without the leading v, as in 2026.3.1 or 2026.3.1.1764446000; empty takes source/buildVersion.py
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build, without the leading v, as in 2026.3.1.1764446000
+        required: true
+        type: string
+      tag:
+        description: The tag to put the release on, as in v2026.3.1.1764446000
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A release built twice at once could mix the two runs' files.
+concurrency:
+  group: linda-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The documentation build asks git for the last commit that touched each page.
+          fetch-depth: 0
+      - id: read
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          source_version="$(sed -n -E 's/^version_(year|major|minor) = ([0-9]+).*/\2/p' source/buildVersion.py | paste -sd.)"
+          if [ "$REF_TYPE" = tag ]; then
+            version="${REF_NAME#v}"
+          else
+            version="${INPUT_VERSION:-$source_version}"
+            version="${version#v}"
+          fi
+          # The first three parts are source/buildVersion.py's, the NVDA the program is; a fourth is
+          # the build number, the commit's time in Unix seconds, as in 2026.3.1.1764446000. A commit
+          # hash will not do: 2026.3.1.3dc6831 sorts before 2026.3.1.4a9e087 and a package would be
+          # offered as older than the one it replaced.
+          suffix=""
+          case "$version" in
+            "$source_version") ;;
+            "$source_version".*)
+              suffix="${version#"$source_version".}"
+              printf '%s' "$suffix" | grep -Eq '^[1-9][0-9]*$' || {
+                echo "::error::$version: what follows $source_version must be the build number, the commit's time in Unix seconds, as in $source_version.1764446000"
+                exit 1
+              }
+              ;;
+            *)
+              echo "::error::the version $version does not start with source/buildVersion.py's $source_version"
+              exit 1
+              ;;
+          esac
+          # A tag made by hand names its commit: the build number is that commit's own time, and a
+          # number of another commit would say it wrongly. release-on-main.yml may have to step past
+          # the previous build when the commit carries an older time, as a merge of upstream does,
+          # so a release it calls for is held to being higher only.
+          if [ "$REF_TYPE" = tag ] && [ -n "$suffix" ]; then
+            commit_time="$(git show -s --format=%ct HEAD)"
+            if [ "$suffix" != "$commit_time" ]; then
+              echo "::error::$version: the build number is the checked-out commit's time, $commit_time"
+              exit 1
+            fi
+          fi
+          # A release must compare newer than the one before it: the number is the order, and a
+          # lower one would leave the package it replaces installed.
+          if [ -n "$suffix" ]; then
+            prefix="v$source_version."
+            previous="$(
+              git tag --list "$prefix*" | grep -vxF -e "$REF_NAME" -e "$INPUT_TAG" \
+                | while read -r tag; do printf '%s\n' "${tag#"$prefix"}"; done \
+                | grep -E '^[1-9][0-9]*$' | sort -n | tail -n 1
+            )"
+            if [ -n "$previous" ] && [ "$suffix" -le "$previous" ]; then
+              echo "::error::$version: the build $source_version.$previous is already there, and the build number must be higher"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The Wine bridge's PE binaries are cross-compiled for Windows: what they are built with is the
+  # cross toolchain's headers and Wine's IDL compiler, not the glibc the package is built against.
+  # So they are built on the newest image, where those are new enough (Debian 12's mingw-w64 cannot
+  # even parse the UIA headers the walkers use), and handed to the oldest one, rather than forcing
+  # the package's glibc floor up to build them where the rest is built.
+  wine:
+    name: wine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ubuntu:26.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the cross toolchain
+        run: |
+          set -eu
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git make \
+            gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+            gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix
+          # Wine's IDL compiler, which the distributions ship under the release it came from.
+          for package in wine64-tools wine-tools; do
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$package" \
+              && break || true
+          done
+          widl="$(command -v widl || command -v widl-stable || true)"
+          [ -n "$widl" ] || widl="$(ls /usr/bin/widl* 2>/dev/null | head -n 1 || true)"
+          [ -n "$widl" ] || { echo "::error::the image has no widl"; exit 1; }
+          ln -sf "$widl" /usr/local/bin/widl
+          command -v widl
+
+      - uses: actions/checkout@v5
+
+      - name: Build the PE binaries
+        run: |
+          set -eu
+          # The IPC test client is a development binary that the package neither carries nor
+          # installs, and it is the one source mingw refuses outright: its C99 format strings make
+          # the Windows-printf format checker, under -Werror, fail the whole build. So the runtime
+          # targets are named one by one, and install, whose prerequisite is all, is told that all
+          # is done with rather than have it rebuild the test client.
+          make -C wine BUILD_DIR="$PWD/build/wine" libs controller browse bridge
+          make -C wine BUILD_DIR="$PWD/build/wine" PREFIX="$PWD/prebuilt-wine" -o all install
+          ls -l prebuilt-wine/bin prebuilt-wine/bin64 prebuilt-wine/bin32
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine
+          path: prebuilt-wine
+          if-no-files-found: error
+
+  build:
+    name: build
+    needs: [version, wine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    # The oldest release worth supporting: a library built against a newer glibc or GLib will not
+    # load on an older one. Debian 12 has glibc 2.36, which is also Ubuntu 24.04's floor and below.
+    container:
+      image: debian:12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the build dependencies
+        run: |
+          set -eu
+          apt-get update
+          # clang as well as libclang: the carried interpreter's sysconfig names clang as the C
+          # compiler and passes the flags its own build used, which gcc does not all know.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake ninja-build gettext patch m4 rpm \
+            patchelf gir1.2-atspi-2.0 gir1.2-gtk-3.0 libgirepository1.0-dev libcairo2-dev \
+            libglib2.0-dev libffi-dev libatspi2.0-dev libgtk-3-dev libpipewire-0.3-dev libicu-dev \
+            liblouis-dev liblouis-data libxkbcommon-dev libclang-dev clang
+          # Only for building wxPython 4.3.2; a failure here falls back to the distribution's wx,
+          # which is not what the package should carry, so the build says so and fails later.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libglu1-mesa-dev libjpeg-dev libpng-dev libtiff-dev libnotify-dev \
+            libsm-dev libxtst-dev libwebkit2gtk-4.1-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev liblzma-dev libexpat1-dev zlib1g-dev libsdl2-dev \
+            || echo "::warning::some wxPython build dependencies are missing; the distribution's wxPython would be used"
+          # From a file: a piped script may be left unread, and pipefail would read that as
+          # curl failing.
+          curl -fsSL -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
+          env UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv-install.sh
+
+      - name: Install nfpm
+        env:
+          NFPM_VERSION: 2.49.0
+          NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/nfpm.tar.gz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  /tmp/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm
+          nfpm --version
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # The Wine bridge, built on the newest image: the packaging installs these rather than
+      # building them, so this image needs no cross toolchain.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine
+          path: prebuilt-wine
+
+      # wxPython takes half an hour to build from source; uv keeps the wheel it built, and this
+      # keeps uv's cache between runs, so a change to the packaging does not rebuild it.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          # The interpreter release and wxPython's version: what changes the wheels' compatibility.
+          # The requirements' own hash does not, and changing one of them rebuilds only that wheel.
+          key: uv-cp313-20261124-wx4.3.2-${{ hashFiles('.github/packaging/requirements.txt') }}
+          restore-keys: uv-cp313-20261124-wx4.3.2-
+
+      - name: Build and pack
+        env:
+          LINDA_VERSION: ${{ needs.version.outputs.version }}
+          LINDA_PREBUILT_WINE: ${{ github.workspace }}/prebuilt-wine
+        run: bash .github/packaging/build-packages.sh all
+
+      # The checks travel with the packages so that the containers below need no checkout.
+      - name: Keep the installation checks beside the packages
+        run: cp .github/packaging/smoke.py .github/packaging/brlapi-check.py dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
+  # What the package is for: installing on a system that has none of the versions it was built
+  # with, without the person installing it having to resolve anything. Each image installs the
+  # package by path and then runs the program's own imports on its own interpreter.
+  verify:
+    name: verify ${{ matrix.image }}
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            format: deb
+          - image: ubuntu:24.04
+            format: deb
+          - image: ubuntu:26.04
+            format: deb
+          # Fedora's own Python has moved past 3.13, which is the point: the package carries its own.
+          - image: fedora:44
+            format: rpm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Install the package and check it
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          set -eu
+          ls -l dist
+          # BRLTTY's daemon, which is the system's part of braille and what the carried client talks
+          # to; the package carries the client and the Python binding only.
+          if [ "$FORMAT" = deb ]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y ./dist/*.deb brltty
+          else
+            dnf install -y ./dist/*.rpm brltty
+          fi
+          # The launcher puts the package's own libraries on the search path before it starts the
+          # program; the check does the same, so it sees what a user's start-up sees.
+          carried="$(
+            /usr/lib/linda/venv/bin/python3.13 -I -c 'import sys; sys.path.insert(0, "/usr/share/linda/source"); from linuxPlatform import installSettings; print(installSettings.get("LINDA_ICU_LIB_DIR") or "")'
+          )"
+          test -n "$carried"
+          grep -qF "$carried" /usr/bin/linda
+          LD_LIBRARY_PATH="$carried${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            /usr/lib/linda/venv/bin/python3.13 -I dist/smoke.py
+          # The carried BrlAPI client against the distribution's own daemon: the socket path, the
+          # handshake, the size it reports and a write of cells, none of which smoke.py can tell.
+          /usr/lib/linda/venv/bin/python3.13 -I dist/brlapi-check.py
+
+  release:
+    name: release
+    needs: [version, build, verify]
+    runs-on: ubuntu-24.04
+    if: github.ref_type == 'tag' || inputs.tag != ''
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Put the packages into the release
+        run: |
+          set -eu
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.deb dist/*.rpm --clobber
+          else
+            # A tag pushed by hand already exists; a tag release-on-main.yml made has not been
+            # created yet, and it belongs on the commit that was pushed, not on wherever the
+            # default branch is by the time this runs.
+            gh release create "$TAG" dist/*.deb dist/*.rpm \
+              --target "$GITHUB_SHA" \
+              --title "Linda ${TAG#v}" \
+              --generate-notes
+          fi
