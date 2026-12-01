@@ -650,6 +650,21 @@ void walk_ia2_node(
 		}
 	}
 
+	/* Gecko's MSAA bridge reports a hyperlink's target URL as the
+	   IAccessibleText of the link and of its text leaf, while accName holds
+	   the visible label. Prefer the label so browse mode reads the link text
+	   instead of the address; a link's URL is not something to speak as its
+	   value either. */
+	BrowseNode *anchor_parent = parent_id > 0 ? ctx.doc->find_node(parent_id) : nullptr;
+	bool is_link_text =
+		(role == NVDA_ROLE_LINK) || (anchor_parent && anchor_parent->role == NVDA_ROLE_LINK);
+	if (is_link_text && !name.empty()) {
+		if (!ia2_text_str.empty() && ia2_text_str != name) {
+			ia2_text_str = name;
+		}
+		value.clear();
+	}
+
 	uint32_t before_units = ctx.stream->unit_count();
 	int32_t prev_table_id = ctx.active_table_id;
 	ctx.active_table_id = next_table_id;

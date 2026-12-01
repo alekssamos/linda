@@ -531,6 +531,15 @@ bool actions_get_object(
 	BrowseNode *node = doc.find_node(node_id);
 	if (!node) return false;
 	refresh_live_node_props(*node);
+	/* Gecko exposes a hyperlink's target URL as accValue; like a native
+	   Windows link, it has no value to speak. */
+	BrowseNode *parentNode = node->parent_id > 0 ? doc.find_node(node->parent_id) : nullptr;
+	if (
+		!node->name.empty() &&
+		(node->role == NVDA_ROLE_LINK || (parentNode && parentNode->role == NVDA_ROLE_LINK))
+	) {
+		node->value.clear();
+	}
 	out_res->ok = 1;
 	out_res->doc_handle = doc.doc_handle;
 	out_res->node_id = node->id;

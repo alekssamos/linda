@@ -4108,6 +4108,38 @@ def _render_ia2_demo_lookup(
 	return dh, fullText, ids
 
 
+def test_wine_ia2_link_text_not_url(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""Gecko-style links expose their target URL as IAccessibleText and
+	accValue; browse mode must read the visible label instead."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			dh, fullText, _ids = _render_ia2_demo_lookup(bridge, sess, browseFixtures[("ia2", "x64")])
+			assert "IA2 Anchor" in fullText
+			assert "https://example.org/anchor" not in fullText
+
+			# The link itself no longer exposes the href as its value.
+			anchorLink = None
+			for nid in range(1, 64):
+				obj = sess.call("vbuf.getObject", {"docHandle": dh, "nodeId": nid}, timeout=5.0)
+				snap = obj.get("snapshot") or {}
+				if snap.get("role") == "LINK" and snap.get("name") == "IA2 Anchor":
+					anchorLink = snap
+					break
+			assert anchorLink is not None
+			assert not anchorLink.get("value")
+		finally:
+			bridge.close()
+
+
 def test_wine_ia2_link_action_fallback(
 	tmp_path: Path,
 	wineBrowsePrefix: Path,
