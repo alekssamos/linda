@@ -6,6 +6,7 @@
 """Helper module to ease communication to and from liblouis."""
 
 import os  # noqa: I001
+import sys
 from collections.abc import Generator, Sequence
 from ctypes import (
 	CFUNCTYPE,
@@ -248,8 +249,30 @@ def backTranslate(
 
 def getTableLanguage(table: str) -> str | None:
 	"""Get the language of a braille table, if specified in the table file."""
+	if sys.platform != "win32":
+		lang = _getTableInfoFromLibrary(table, "language")
+		return languageHandler.normalizeLanguage(lang) if lang else None
 	lang = louis.getTableInfo(table, "language")
 	return languageHandler.normalizeLanguage(lang) if lang else None
+
+
+if sys.platform != "win32":
+
+	def _getTableInfoFromLibrary(table: str, key: str) -> str | None:
+		"""Read one piece of a table's information, such as its language, from liblouis itself.
+
+		The liblouis Python bindings wrap translate and backTranslate but not lou_getTableInfo, which
+		NVDA's Windows build of the bindings exports as getTableInfo; the library the bindings loaded
+		has the function, so ask it, and it resolves the table as the bindings do.
+		"""
+		library = getattr(louis, "liblouis", None)
+		getTableInfo = getattr(library, "lou_getTableInfo", None) if library is not None else None
+		if getTableInfo is None or not table:
+			return None
+		getTableInfo.restype = c_char_p
+		getTableInfo.argtypes = [c_char_p, c_char_p]
+		value = getTableInfo(table.encode(louis.fileSystemEncoding), key.encode("ascii"))
+		return value.decode("utf-8") if value is not None else None
 
 
 def getLouisVersion() -> str:

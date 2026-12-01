@@ -97,7 +97,7 @@ mkdir -p ~/.config/nix
 echo "experimental-features = nix-command flakes" >> ~/.config/nix/nix.conf
 ```
 
-For braille, BRLTTY has to be running and driving your display, as your distribution's `brltty` package usually does once the display is plugged in, and you have to be in the `brlapi` group, which may use BRLTTY's BrlAPI. This adds you to the group; sign out and in afterwards.
+For braille, BRLTTY has to be running and driving your display, as your distribution's `brltty` package usually does once the display is plugged in, and you have to be in the `brlapi` group, which may use BRLTTY's BrlAPI. This adds you to the group; sign out and in afterwards. The deb and rpm packages that the workflow in this repository builds carry BrlAPI's client library and its Python binding themselves, so there only BRLTTY, its display drivers and the group are the system's.
 
 ```
 sudo usermod -aG brlapi $USER

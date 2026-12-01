@@ -266,7 +266,7 @@ def test_matchesWithStateUsesIsCollectionInsteadOfGetInterfaces(monkeypatch: pyt
 	monkeypatch.setattr(
 		client,
 		"_walkForState",
-		lambda target, state, limit: walked.append((target, state, limit)) or None,
+		lambda target, state, count, limit: walked.append((target, state, limit)) or [],
 	)
 	assert client.matchesWithState(node, "focused", 1, limit=25) == []
 	assert isCollectionCalls == [node.ref]

@@ -323,6 +323,41 @@ def forgetApplications() -> None:
 _toolkits: dict[str, str] = {}
 
 
+#: Whether the running libatspi refuses the None a match rule passes for every criterion it does not
+#: use. Its introspection data allows those from 2.53.1 on, and before that PyGObject raises for
+#: them. Once one is refused, no rule is tried again and the tree is walked instead.
+_matchRuleRefusesNulls = False
+
+
+def _matchRule(
+	states: Atspi.StateSet | None,
+	statematchtype: Atspi.CollectionMatchType,
+	roles: list[Atspi.Role] | None = None,
+	rolematchtype: Atspi.CollectionMatchType = Atspi.CollectionMatchType.NONE,
+) -> Atspi.MatchRule | None:
+	"""A rule for the criteria given and None for the others, or None if libatspi refuses those Nones."""
+	global _matchRuleRefusesNulls
+	if _matchRuleRefusesNulls:
+		return None
+	try:
+		return Atspi.MatchRule.new(
+			states,
+			statematchtype,
+			None,
+			Atspi.CollectionMatchType.NONE,
+			roles,
+			rolematchtype,
+			None,
+			Atspi.CollectionMatchType.NONE,
+			False,
+		)
+	except TypeError as error:
+		if "does not allow None" not in str(error):
+			raise
+		_matchRuleRefusesNulls = True
+		return None
+
+
 class Client:
 	"""Questions about nodes, each one round trip to the application in this implementation."""
 
@@ -634,17 +669,9 @@ class Client:
 		role = next(
 			r for r in (Atspi.Role(i) for i in range(Atspi.ROLE_COUNT)) if Atspi.role_get_name(r) == roleName
 		)
-		rule = Atspi.MatchRule.new(
-			None,
-			Atspi.CollectionMatchType.NONE,
-			None,
-			Atspi.CollectionMatchType.NONE,
-			[role],
-			Atspi.CollectionMatchType.ANY,
-			None,
-			Atspi.CollectionMatchType.NONE,
-			False,
-		)
+		rule = _matchRule(None, Atspi.CollectionMatchType.NONE, [role], Atspi.CollectionMatchType.ANY)
+		if rule is None:
+			return self._walkForRole(node, roleName)
 		return self._firstMatch(node, rule)
 
 	def firstMatchWithState(self, node: Node, state: str, limit: int = WALK_LIMIT) -> Node | None:
@@ -654,26 +681,18 @@ class Client:
 		return matches[0] if matches else None
 
 	def matchesWithState(self, node: Node, state: str, count: int, limit: int = WALK_LIMIT) -> list[Node]:
-		"""The first count descendants of node, in tree order, that have state and are showing; for GTK 4,
-		which has no Collection, only the first, found by a walk of at most limit accessibles."""
+		"""The first count descendants of node, in tree order, that have state and are showing: through
+		Collection, or for GTK 4, which has none, and for a libatspi that refuses the rule, by a walk of
+		at most limit accessibles."""
 		# Showing too: Qt leaves a closed combo box's current item focused.
 		if not call(node, Atspi.Accessible.is_collection):
-			found = self._walkForState(node, state, limit)
-			return [found] if found is not None else []
+			return self._walkForState(node, state, count, limit)
 		stateSet = Atspi.StateSet.new(
 			[getattr(Atspi.StateType, state.upper().replace("-", "_")), Atspi.StateType.SHOWING],
 		)
-		rule = Atspi.MatchRule.new(
-			stateSet,
-			Atspi.CollectionMatchType.ALL,
-			None,
-			Atspi.CollectionMatchType.NONE,
-			None,
-			Atspi.CollectionMatchType.NONE,
-			None,
-			Atspi.CollectionMatchType.NONE,
-			False,
-		)
+		rule = _matchRule(stateSet, Atspi.CollectionMatchType.ALL)
+		if rule is None:
+			return self._walkForState(node, state, count, limit)
 		matches = call(
 			node,
 			Atspi.Collection.get_matches,
@@ -684,10 +703,23 @@ class Client:
 		)
 		return [found for found in (self.node(match) for match in matches or []) if found is not None]
 
-	def _walkForState(self, node: Node, state: str, limit: int) -> Node | None:
-		stack = list(reversed(self.children(node)))
+	def _walk(
+		self,
+		node: Node,
+		matches: Callable[[Node, frozenset[str]], bool],
+		count: int,
+		limit: int,
+		showing: bool = False,
+	) -> list[Node]:
+		"""The first count descendants of node, in tree order, that matches accepts, within limit
+		accessibles: for a toolkit without Collection, or a libatspi that refuses the rule.
+
+		:param showing: Whether only nodes that are showing count, a hidden subtree skipped.
+		"""
+		found: list[Node] = []
 		visited = 0
-		while stack and visited < limit:
+		stack = list(reversed(self.children(node)))
+		while stack and visited < limit and len(found) < count:
 			current = stack.pop()
 			visited += 1
 			try:
@@ -696,22 +728,43 @@ class Client:
 				raise
 			except NodeGone:
 				continue
-			if "showing" not in states:
+			if showing and "showing" not in states:
 				continue
-			if state in states:
-				return current
-			if "manages-descendants" in states:
+			matched = matches(current, states)
+			if matched:
+				found.append(current)
+				if len(found) >= count:
+					break
+			# A match is looked inside, as Collection looks; the one that manages its descendants
+			# only when it matches, as its children may be made on demand.
+			if "manages-descendants" in states and not matched:
 				continue
 			try:
-				count = min(self.childCount(current), CHILDREN_LIMIT)
+				children = min(self.childCount(current), CHILDREN_LIMIT)
 				stack.extend(
-					c for c in (self.childAt(current, i) for i in reversed(range(count))) if c is not None
+					c for c in (self.childAt(current, i) for i in reversed(range(children))) if c is not None
 				)
 			except AppHung:
 				raise
 			except NodeGone:
 				continue
-		return None
+		return found
+
+	def _walkForState(self, node: Node, state: str, count: int, limit: int) -> list[Node]:
+		"""The first count descendants of node, in tree order, that have state and are showing."""
+		return self._walk(node, lambda current, states: state in states, count, limit, showing=True)
+
+	def _walkForRole(self, node: Node, roleName: str, limit: int = WALK_LIMIT) -> Node | None:
+		"""The first descendant of node, in tree order, with the role libatspi names roleName."""
+
+		def matches(current: Node, states: frozenset[str]) -> bool:
+			try:
+				return self.role(current) == roleName
+			except NodeGone:
+				return False
+
+		found = self._walk(node, matches, 1, limit)
+		return found[0] if found else None
 
 	def listen(self, eventTypes: list[str], callback: Callable[..., None]) -> None:
 		"""Call callback(type, node, detail1, detail2, anyData) for each event, on the main thread,
