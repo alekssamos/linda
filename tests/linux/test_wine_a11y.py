@@ -3322,6 +3322,55 @@ finally:
 	manager._lastActiveSessionId = None
 	manager._pruneClosedSessions()
 
+# 4d. A window activated right after its field is announced does not take the focus over
+echo_session = _FakeBridgeSession(4444, 5353)
+fresh_session = _FakeBridgeSession(4445, 5354)
+echo_queued = []
+orig_queueEvent4 = eventHandler.queueEvent
+orig_callLater4 = core.callLater
+orig_accept4 = arbitrator.shouldAcceptWineFocus
+orig_isWineForeground4 = arbitrator.isWineForeground
+orig_hasActiveSessions4 = manager.hasActiveSessions
+orig_runAfterSyncSsml4 = controller.runAfterSyncSsml
+try:
+	eventHandler.queueEvent = lambda name, obj: echo_queued.append((name, getattr(obj, "objectId", None)))
+	core.callLater = lambda delay, fn, *args: fn(*args)
+	manager.hasActiveSessions = lambda: False
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: True
+	arbitrator.isWineForeground = lambda: True
+	controller.runAfterSyncSsml = lambda fn: False
+	# The field is announced as the window opens.
+	manager._onFocusEvent(echo_session, "a11y.focus", {"snapshot": fake_edit})
+	assert [o for _, o in echo_queued] == [fake_edit["id"]], echo_queued
+	# Wine reports the window itself a moment later: it only repeats the activation of the field just
+	# announced, and taking it would leave the user typing into a control that is no longer the focus.
+	echo_queued.clear()
+	manager._onFocusEvent(echo_session, "a11y.focus", {"snapshot": fake_win})
+	assert echo_queued == [], echo_queued
+	with manager._lock:
+		assert manager._sessions[4444].focusedSnapshot.get("id") == fake_edit["id"]
+	# Long after the field was announced, a window focus is a real one and is spoken.
+	with manager._lock:
+		manager._sessions[4444].lastDeliveredFocusAt -= manager._ACTIVATION_ECHO_MAX_AGE + 0.5
+	manager._onFocusEvent(echo_session, "a11y.focus", {"snapshot": fake_win})
+	assert [o for _, o in echo_queued] == [fake_win["id"]], echo_queued
+	# A window that is the very first focus of its session is still announced.
+	echo_queued.clear()
+	manager._onFocusEvent(fresh_session, "a11y.focus", {"snapshot": fake_win})
+	assert [o for _, o in echo_queued] == [fake_win["id"]], echo_queued
+finally:
+	eventHandler.queueEvent = orig_queueEvent4
+	core.callLater = orig_callLater4
+	arbitrator.shouldAcceptWineFocus = orig_accept4
+	arbitrator.isWineForeground = orig_isWineForeground4
+	manager.hasActiveSessions = orig_hasActiveSessions4
+	controller.runAfterSyncSsml = orig_runAfterSyncSsml4
+	with manager._lock:
+		manager._sessions.pop(4444, None)
+		manager._sessions.pop(4445, None)
+	manager._lastActiveSessionId = None
+	manager._pruneClosedSessions()
+
 # 5. Live server: _pruneClosedSessions, flood coalescing, notepad.exe guard, arbitrator Mutter & X11 popup
 manager.initialize()
 wineServer.start()
