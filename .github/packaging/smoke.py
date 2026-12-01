@@ -12,6 +12,7 @@ than whether the desktop under it is up.
 """
 
 import argparse
+import ast
 import ctypes
 import importlib
 import os
@@ -55,6 +56,59 @@ def staged(root: str, path: str) -> str:
 	return os.path.join(root, path.lstrip("/")) if root else path
 
 
+def _atspiChain(node: ast.AST) -> list[str] | None:
+	"""The parts of an Atspi.X.Y access, or None if the node is not one."""
+	parts: list[str] = []
+	while isinstance(node, ast.Attribute):
+		parts.append(node.attr)
+		node = node.value
+	if not parts or not isinstance(node, ast.Name) or node.id != "Atspi":
+		return None
+	parts.reverse()
+	return parts
+
+
+def atspiNamesMissing(source: str, atspi) -> list[str]:
+	"""Atspi names the sources ask for that this system's typelib does not have.
+
+	The AT-SPI layer calls methods a newer libatspi added: atspi_accessible_is_collection, new in
+	2.54, is absent from the 2.52 an older distribution ships, and reaching for it raises only when
+	a focus event first arrives at that line. The sources are parsed here rather than imported for
+	this, so the check needs no bus and no desktop.
+	"""
+	missing: dict[str, str] = {}
+	problems: list[str] = []
+	for directory, _dirnames, filenames in os.walk(source):
+		for filename in filenames:
+			if not filename.endswith(".py"):
+				continue
+			path = os.path.join(directory, filename)
+			try:
+				with open(path, encoding="utf-8") as file:
+					tree = ast.parse(file.read(), filename=path)
+			except (OSError, SyntaxError) as error:
+				problems.append(f"{path} does not parse: {error}")
+				continue
+			for node in ast.walk(tree):
+				chain = _atspiChain(node)
+				if chain is None:
+					continue
+				name = "Atspi." + ".".join(chain)
+				if name in missing:
+					continue
+				target = atspi
+				for part in chain:
+					if not hasattr(target, part):
+						missing[name] = f"{path}:{node.lineno}"
+						break
+					target = getattr(target, part)
+	problems.extend(
+		f"{name}, asked for at {where}, is not in this system's AT-SPI"
+		for name, where in sorted(missing.items())
+	)
+	return problems
+
+
 def main() -> int:
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--source", default="/usr/share/linda/source")
@@ -70,8 +124,14 @@ def main() -> int:
 
 	for namespace, version in NAMESPACES:
 		gi.require_version(namespace, version)
-	importlib.import_module("gi.repository.Atspi")
+	atspi = importlib.import_module("gi.repository.Atspi")
 	importlib.import_module("gi.repository.Gtk")
+
+	# Every Atspi name the sources reach for, against the typelib installed here: a name a newer
+	# AT-SPI has and this system's lacks imports as an ordinary module and fails only when the screen
+	# reader first asks libatspi for it, so every other check here can pass on a package that crashes
+	# on a desktop of this release.
+	problems.extend(atspiNamesMissing(arguments.source, atspi))
 
 	for name in MODULES:
 		importlib.import_module(name)
