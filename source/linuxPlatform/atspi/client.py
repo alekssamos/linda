@@ -685,7 +685,14 @@ class Client:
 		Collection, or for GTK 4, which has none, and for a libatspi that refuses the rule, by a walk of
 		at most limit accessibles."""
 		# Showing too: Qt leaves a closed combo box's current item focused.
-		if not call(node, Atspi.Accessible.is_collection):
+		isCollection = getattr(Atspi.Accessible, "is_collection", None)
+		if isCollection is not None:
+			hasCollection = call(node, isCollection)
+		else:
+			# atspi_accessible_is_collection arrived in AT-SPI 2.54; an older libatspi answers
+			# through the interface list, and interfaces() primes the same cache.
+			hasCollection = "Collection" in self.interfaces(node)
+		if not hasCollection:
 			return self._walkForState(node, state, count, limit)
 		stateSet = Atspi.StateSet.new(
 			[getattr(Atspi.StateType, state.upper().replace("-", "_")), Atspi.StateType.SHOWING],

@@ -256,6 +256,7 @@ def test_matchesWithStateUsesIsCollectionInsteadOfGetInterfaces(monkeypatch: pyt
 		atspiClient.Atspi.Accessible,
 		"is_collection",
 		_FakeGiCallable(lambda ref: isCollectionCalls.append(ref) or False),
+		raising=False,
 	)
 	client = object.__new__(atspiClient.Client)
 	monkeypatch.setattr(
@@ -270,6 +271,31 @@ def test_matchesWithStateUsesIsCollectionInsteadOfGetInterfaces(monkeypatch: pyt
 	)
 	assert client.matchesWithState(node, "focused", 1, limit=25) == []
 	assert isCollectionCalls == [node.ref]
+	assert walked == [(node, "focused", 25)]
+
+
+def test_matchesWithStateFallsBackToInterfacesWithoutIsCollection(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""A libatspi older than 2.54 has no atspi_accessible_is_collection; the interface list answers."""
+	busName = ":1.old-col"
+	node = atspiClient.Node(busName, "/org/a11y/atspi/accessible/1", object())
+	interfaced: list[atspiClient.Node] = []
+	walked: list[tuple[atspiClient.Node, str, int]] = []
+
+	monkeypatch.setattr(atspiClient, "_hasNoBus", False)
+	monkeypatch.delattr(atspiClient.Atspi.Accessible, "is_collection", raising=False)
+	client = object.__new__(atspiClient.Client)
+	monkeypatch.setattr(
+		client,
+		"interfaces",
+		lambda target: interfaced.append(target) or frozenset(),
+	)
+	monkeypatch.setattr(
+		client,
+		"_walkForState",
+		lambda target, state, count, limit: walked.append((target, state, limit)) or [],
+	)
+	assert client.matchesWithState(node, "focused", 1, limit=25) == []
+	assert interfaced == [node]
 	assert walked == [(node, "focused", 25)]
 
 
