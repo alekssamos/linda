@@ -2996,9 +2996,14 @@ orig_queueEvent = eventHandler.queueEvent
 orig_callLater = core.callLater
 orig_accept = arbitrator.shouldAcceptWineFocus
 orig_isWineForeground = arbitrator.isWineForeground
+orig_hasActiveSessions = manager.hasActiveSessions
 try:
 	eventHandler.queueEvent = lambda name, obj: queued.append((name, getattr(obj, "objectId", None)))
 	core.callLater = lambda delay, fn: fn()
+	# The debug line in _onFocusEvent asks whether Wine is foreground, and a real answer goes through
+	# hasActiveSessions(), which prunes the sessions a live server does not know. Without a session
+	# there is none, so answer that before the debug line can take the fake one away.
+	manager.hasActiveSessions = lambda: False
 	# Rejected while the window is not yet active: nothing is spoken, the snapshot is kept.
 	arbitrator.shouldAcceptWineFocus = lambda sid, snap: False
 	manager._onFocusEvent(fake_session, "a11y.focus", {"snapshot": fake_edit})
@@ -3037,6 +3042,7 @@ finally:
 	core.callLater = orig_callLater
 	arbitrator.shouldAcceptWineFocus = orig_accept
 	arbitrator.isWineForeground = orig_isWineForeground
+	manager.hasActiveSessions = orig_hasActiveSessions
 	with manager._lock:
 		manager._sessions.pop(4242, None)
 	manager._lastActiveSessionId = None
