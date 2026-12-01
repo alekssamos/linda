@@ -156,8 +156,13 @@ fn main() -> Result<(), pw::Error> {
             }
             unsafe {
                 let d = &*(*(*b).buffer).datas;
-                // The graph time of the cycle that produced this data, or this cycle's.
+                // The graph time of the cycle that produced this data, or this cycle's. The
+                // field is only in the bindings when the headers are 1.6.5 or newer; older ones
+                // are what the package is built against.
+                #[cfg(linda_pw_buffer_time)]
                 let base = if (*b).time > 0 { (*b).time as i64 } else { now };
+                #[cfg(not(linda_pw_buffer_time))]
+                let base = now;
                 if !d.data.is_null() {
                     let size = (*d.chunk).size as usize;
                     let samples = std::slice::from_raw_parts(d.data as *const f32, size / 4);
