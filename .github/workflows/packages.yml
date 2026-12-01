@@ -204,6 +204,7 @@ jobs:
           curl -fsSL -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
           env UV_INSTALL_DIR=/usr/local/bin sh /tmp/uv-install.sh
 
+      - uses: actions/setup-go@v7
       - name: Install nfpm
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
