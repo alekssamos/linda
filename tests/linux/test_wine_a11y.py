@@ -3371,6 +3371,141 @@ finally:
 	manager._lastActiveSessionId = None
 	manager._pruneClosedSessions()
 
+# 4e. A page whose frame keeps the keyboard never speaks until a click: the document window inside
+# the frame is given the keyboard instead, which is what the click does.
+doc_session = _FakeBridgeSession(4555, 5454)
+doc_session.exeName = "hh.exe"
+doc_frame = {
+	"id": "w:3a:-4:0",
+	"winPid": 5454,
+	"hwnd": 0x3A,
+	"windowClassName": "HH Parent",
+	"name": "Test Help",
+	"role": "window",
+	"isTopLevel": True,
+}
+doc_host = {
+	"id": "w:3b:0:0",
+	"winPid": 5454,
+	"hwnd": 0x3B,
+	"windowClassName": "Internet Explorer_Server",
+	"isTopLevel": False,
+}
+doc_page = {
+	"id": "w:3b:-4:0",
+	"winPid": 5454,
+	"hwnd": 0x3B,
+	"windowClassName": "Internet Explorer_Server",
+	"role": "document",
+	"isTopLevel": False,
+}
+doc_queued = []
+doc_focus_calls = []
+orig_queueEvent5 = eventHandler.queueEvent
+orig_callLater5 = core.callLater
+orig_accept5 = arbitrator.shouldAcceptWineFocus
+orig_acceptEvent5 = arbitrator.shouldAcceptWineEvent
+orig_isWineForeground5 = arbitrator.isWineForeground
+orig_hasActiveSessions5 = manager.hasActiveSessions
+orig_runDocumentFocus5 = manager._runDocumentFocus
+origCallAfter5 = wx.CallAfter
+origThread5 = manager.threading.Thread
+
+
+class _InlineThread5:
+	# Run the handover inline so the assertions below need no timing window.
+
+	def __init__(self, target=None, args=(), **_kwargs):
+		self._target, self._args = target, args
+
+	def start(self):
+		self._target(*self._args)
+
+
+try:
+	eventHandler.queueEvent = lambda name, obj: doc_queued.append((name, getattr(obj, "objectId", None)))
+	core.callLater = lambda delay, fn, *args: fn(*args)
+	manager.threading.Thread = _InlineThread5
+	arbitrator.shouldAcceptWineFocus = lambda sid, snap: True
+	arbitrator.isWineForeground = lambda: True
+	manager.hasActiveSessions = lambda: False
+	# The show is only recorded here; whether it is announced is tested elsewhere.
+	arbitrator.shouldAcceptWineEvent = lambda sid, kind, snap: False
+	manager._runDocumentFocus = lambda *args: doc_focus_calls.append(args)
+	# Without a document window seen in the process, a frame taking focus changes nothing.
+	manager._onFocusEvent(doc_session, "a11y.focus", {"snapshot": doc_frame})
+	assert doc_focus_calls == [], doc_focus_calls
+	doc_queued.clear()
+	# The page's window is shown inside the frame while the frame holds the keyboard: the handover
+	# starts right there, without waiting for another focus event Wine never sends for it.
+	manager._onA11yEvent(
+		doc_session,
+		"a11y.event",
+		{"kind": "show", "hwnd": 0x3B, "winPid": 5454, "id": doc_host["id"], "snapshot": doc_host},
+	)
+	assert doc_focus_calls and all(call[2] == doc_host["id"] for call in doc_focus_calls), doc_focus_calls
+	# A frame focus event arriving straight after does not chase the same frame twice.
+	with manager._lock:
+		manager._sessions[4555].focusedSnapshot = None
+	doc_focus_calls.clear()
+	manager._onFocusEvent(doc_session, "a11y.focus", {"snapshot": doc_frame})
+	assert doc_focus_calls == [], doc_focus_calls
+	# The same frame focused again a while later, now that a page window is known, hands it over.
+	with manager._lock:
+		manager._sessions[4555].lastDocumentFocusAt = 0.0
+	manager._onFocusEvent(doc_session, "a11y.focus", {"snapshot": doc_frame})
+	assert doc_focus_calls and all(call[2] == doc_host["id"] for call in doc_focus_calls), doc_focus_calls
+	# Asking again straight away does not chase the same frame twice.
+	doc_focus_calls.clear()
+	manager._onFocusEvent(doc_session, "a11y.focus", {"snapshot": doc_frame})
+	assert doc_focus_calls == [], doc_focus_calls
+	# With focus inside the document already, there is nothing to hand over.
+	with manager._lock:
+		manager._sessions[4555].lastDocumentFocusAt = 0.0
+	manager._onFocusEvent(doc_session, "a11y.focus", {"snapshot": doc_page})
+	assert doc_focus_calls == [], doc_focus_calls
+	# The move itself: the document window is focused, and what the move made focus is announced,
+	# since Wine reports no focus event of its own for it.
+	doc_queued.clear()
+
+	class _DocFocusSession(_FakeBridgeSession):
+		def __init__(self, sid, pid):
+			super().__init__(sid, pid)
+			self.calls = []
+
+		def call(self, method, params=None, timeout=5.0):
+			self.calls.append((method, dict(params or {})))
+			if method == "a11y.getFocused":
+				return {"snapshot": doc_page, "foregroundHwnd": 0x3A}
+			return {"ok": True}
+
+	docCallSession = _DocFocusSession(4555, 5454)
+	with manager._lock:
+		docCallState = manager._sessions[4555]
+		docCallState.session = docCallSession
+		docCallState.focusedSnapshot = doc_frame
+	manager._runDocumentFocus = orig_runDocumentFocus5
+	wx.CallAfter = lambda fn, *args: fn(*args)
+	manager._runDocumentFocus(docCallSession, docCallState, doc_host["id"], doc_frame["id"], 0)
+	methods = [method for method, _ in docCallSession.calls]
+	assert methods == ["a11y.setFocus", "a11y.getFocused"], docCallSession.calls
+	assert docCallSession.calls[0][1]["id"] == doc_host["id"], docCallSession.calls
+	assert [o for _, o in doc_queued] == [doc_page["id"]], doc_queued
+finally:
+	eventHandler.queueEvent = orig_queueEvent5
+	core.callLater = orig_callLater5
+	arbitrator.shouldAcceptWineFocus = orig_accept5
+	arbitrator.shouldAcceptWineEvent = orig_acceptEvent5
+	arbitrator.isWineForeground = orig_isWineForeground5
+	manager.hasActiveSessions = orig_hasActiveSessions5
+	manager._runDocumentFocus = orig_runDocumentFocus5
+	manager.threading.Thread = origThread5
+	wx.CallAfter = origCallAfter5
+	with manager._lock:
+		manager._sessions.pop(4555, None)
+	manager._lastActiveSessionId = None
+	manager._pruneClosedSessions()
+
 # 5. Live server: _pruneClosedSessions, flood coalescing, notepad.exe guard, arbitrator Mutter & X11 popup
 manager.initialize()
 wineServer.start()
