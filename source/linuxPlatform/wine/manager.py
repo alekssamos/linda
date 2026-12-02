@@ -86,6 +86,7 @@ class BridgeSessionState:
 	focusProbeActive: bool = False
 	probeAnnouncedHwnd: int = 0
 	documentHosts: dict[int, tuple[str, int]] = field(default_factory=dict)
+	documentFocusTaken: set[int] = field(default_factory=set)
 	lastDocumentFocusAt: float = 0.0
 	consecutiveTimeouts: int = 0
 	hungUntil: float = 0.0
@@ -759,14 +760,24 @@ _FOCUS_PROBE_DELAYS = (0, 300, 700, 1200, 2000, 3000)
 #: session hung for the speech path the way a regular RPC call does.
 _FOCUS_PROBE_RPC_TIMEOUT = 1.0
 
-#: The window class Wine's HTML host (hh.exe, iexplore) puts a document into. The host leaves the
-#: keyboard on its frame window when a page opens and moves it into the document only on a click:
-#: until then the page neither speaks nor takes typing. Giving the document window the keyboard is
-#: what the click does, and it is what happens instead here.
+#: The window class Wine's HTML host (hh.exe, iexplore) puts a document into.
 _DOCUMENT_HOST_CLASS = "Internet Explorer_Server"
+#: The container windows Wine's HTML host (hh.exe, iexplore) keeps the keyboard on when a page
+#: opens. The keyboard moves into the page only on a click: until then the page neither speaks nor
+#: takes typing. Focusing what that click would land on is what happens instead.
+_HTML_CONTAINER_CLASSES = frozenset(
+	{
+		"HH Parent",
+		"HH Child",
+		"IEFrame",
+		"Shell Embedding",
+		"Shell DocObject View",
+		"Internet Explorer_Server",
+	}
+)
 #: Long enough for the document window and its content to exist after the frame takes focus.
-_DOCUMENT_FOCUS_DELAYS = (350, 800, 1500)
-#: Do not chase the same frame more often than this while the focus still sits on it.
+_DOCUMENT_FOCUS_DELAYS = (350, 900, 1800, 3000, 5000)
+#: Do not start chasing a page more often than this while the focus still sits on a container.
 _DOCUMENT_FOCUS_COOLDOWN = 2.0
 
 
@@ -946,42 +957,65 @@ def _documentHostForFrame(state: BridgeSessionState, snap: dict[str, Any]) -> st
 	return hosts[-1] if hosts else None
 
 
+def _isDocumentSnapshot(snap: Any) -> bool:
+	role = snap.get("role") if isinstance(snap, dict) else None
+	return isinstance(role, str) and role.lower() == "document"
+
+
 def _takeDocumentFocusLater(
 	session: WineSession,
 	state: BridgeSessionState,
 	snap: dict[str, Any],
 	respectCooldown: bool = True,
 ) -> None:
-	"""Move the keyboard into a document window whose frame took focus and kept it.
+	"""Move the keyboard into a page whose host window holds it instead.
 
-	Wine's HTML host (hh.exe, iexplore) reports the frame as focused when a page opens and only puts
-	the keyboard into the document on a click, so the page neither speaks nor takes typing. Focusing
-	the document window is what that click does.
+	Wine's HTML host (hh.exe, iexplore) reports one of its container windows as focused when a page
+	opens and puts the keyboard into the page only on a click, so the page neither speaks nor takes
+	typing. Focusing what that click would land on is what happens instead. A page that already had
+	the keyboard keeps it: tabbing out of its last link reports a container again, and moving the
+	keyboard back would interrupt speech.
 	"""
-	if not snap.get("isTopLevel"):
+	if not isinstance(snap, dict):
 		return
 	winPid = snap.get("winPid")
 	if not isinstance(winPid, int) or isinstance(winPid, bool) or winPid <= 0:
 		return
+	if _isDocumentSnapshot(snap):
+		hwnd = snap.get("hwnd")
+		if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd:
+			with _lock:
+				state.documentFocusTaken.add(hwnd)
+		return
+	if snap.get("windowClassName") not in _HTML_CONTAINER_CLASSES:
+		return
+	location = snap.get("location")
+	if not (
+		isinstance(location, list)
+		and len(location) == 4
+		and all(isinstance(v, int) and not isinstance(v, bool) for v in location)
+	):
+		location = None
 	with _lock:
-		hasHost = any(pid == winPid for _hwnd, (_hostId, pid) in state.documentHosts.items())
-		# Only a frame that has a document window to hand over to needs the brake; a frame with none
-		# yet gets its attempts scheduled freely so that one showing up later is still picked up.
-		if (
-			respectCooldown
-			and hasHost
-			and time.monotonic() - state.lastDocumentFocusAt < _DOCUMENT_FOCUS_COOLDOWN
-		):
+		if respectCooldown and time.monotonic() - state.lastDocumentFocusAt < _DOCUMENT_FOCUS_COOLDOWN:
 			return
-		if hasHost:
-			state.lastDocumentFocusAt = time.monotonic()
+		state.lastDocumentFocusAt = time.monotonic()
 	frameId = snap.get("id")
 	import core
 
-	# The document window may still be on its way when the frame takes focus, so each attempt
-	# looks for it again; an attempt after the document has focus finds the focus moved and stops.
+	# The page may still be on its way when the container takes focus, so each attempt looks for it
+	# again; an attempt after the page has focus finds it already taken and stops.
 	for attempt, delay in enumerate(_DOCUMENT_FOCUS_DELAYS):
-		core.callLater(delay, _takeDocumentFocusAttempt, session, state, frameId, winPid, attempt)
+		core.callLater(
+			delay,
+			_takeDocumentFocusAttempt,
+			session,
+			state,
+			frameId,
+			winPid,
+			attempt,
+			location,
+		)
 
 
 def _takeDocumentFocusAttempt(
@@ -990,49 +1024,88 @@ def _takeDocumentFocusAttempt(
 	frameId: str | None,
 	winPid: int,
 	attempt: int,
+	location: list[int] | None,
 ) -> None:
 	if isSessionClosed(session.sessionId):
 		return
 	with _lock:
 		current = state.focusedSnapshot
-	if isinstance(current, dict) and frameId and current.get("id") != frameId:
-		# Something inside the window has taken focus on its own; leave it where it is.
-		return
-	hostId = _documentHostForFrame(state, {"winPid": winPid})
-	if hostId is None:
-		return
+	if isinstance(current, dict):
+		if _isDocumentSnapshot(current):
+			# The page already has the keyboard; there is nothing to hand over.
+			return
+		if current.get("winPid") != winPid or current.get("windowClassName") not in _HTML_CONTAINER_CLASSES:
+			# Something the user works with has taken focus on its own; leave it where it is.
+			return
 
 	threading.Thread(
 		target=_runDocumentFocus,
-		args=(session, state, hostId, frameId, attempt),
+		args=(session, state, frameId, winPid, attempt, location),
 		name=f"lindaWineDocumentFocus.{session.sessionId}",
 		daemon=True,
 	).start()
 
 
+def _documentUnderPoint(
+	session: WineSession,
+	winPid: int,
+	location: list[int] | None,
+) -> dict[str, Any] | None:
+	"""The page object at the centre of *location*, as a click there would find it."""
+	if location is None:
+		return None
+	x = location[0] + location[2] // 2
+	y = location[1] + location[3] // 2
+	res = _probeSession(session.sessionId, "a11y.hitTest", {"x": x, "y": y})
+	snap = res.get("snapshot") if isinstance(res, dict) else None
+	if not isinstance(snap, dict) or snap.get("winPid") != winPid:
+		return None
+	return snap if _isDocumentSnapshot(snap) else None
+
+
 def _runDocumentFocus(
 	session: WineSession,
 	state: BridgeSessionState,
-	hostId: str,
 	frameId: str | None,
+	winPid: int,
 	attempt: int,
+	location: list[int] | None,
 ) -> None:
+	docSnap = _documentUnderPoint(session, winPid, location)
+	target: str | None
+	if docSnap is not None:
+		docHwnd = docSnap.get("hwnd")
+		if not isinstance(docHwnd, int) or isinstance(docHwnd, bool) or not docHwnd:
+			return
+		with _lock:
+			if docHwnd in state.documentFocusTaken:
+				return
+		target = f"w:{docHwnd:x}:0:0"
+	else:
+		# The page is not rendered yet; the window it is put into still takes the keyboard, and what
+		# that moves focus to is asked for below.
+		target = _documentHostForFrame(state, {"winPid": winPid})
+		if target is None:
+			return
 	try:
-		session.call("a11y.setFocus", params={"id": hostId}, timeout=_FOCUS_PROBE_RPC_TIMEOUT)
+		session.call("a11y.setFocus", params={"id": target}, timeout=_FOCUS_PROBE_RPC_TIMEOUT)
 	except (TimeoutError, ConnectionError, protocol.WineRpcError, OSError) as e:
-		log.debugWarning(f"Wine document focus {hostId} failed on session {session.sessionId}: {e}")
+		log.debugWarning(f"Wine document focus {target} failed on session {session.sessionId}: {e}")
 		return
-	# Wine sends no focus event for this move, so what the move made focus is asked for and announced
-	# from here: it is the page the person opened.
+	# Wine usually sends a focus event for this move, but not always; what the move made focus is
+	# asked for and announced from here either way.
 	focusRes = _probeSession(session.sessionId, "a11y.getFocused", {})
 	moved = focusRes.get("snapshot") if isinstance(focusRes, dict) else None
-	if not isinstance(moved, dict) or not moved.get("id"):
+	if not isinstance(moved, dict) or not moved.get("id") or not _isDocumentSnapshot(moved):
 		return
+	movedHwnd = moved.get("hwnd")
 	with _lock:
+		if isinstance(movedHwnd, int) and not isinstance(movedHwnd, bool) and movedHwnd:
+			state.documentFocusTaken.add(movedHwnd)
 		current = state.focusedSnapshot
 	if isinstance(current, dict) and current.get("id") == moved.get("id"):
 		return
-	log.info(f"WineDebug: took document focus {hostId} for frame {frameId} (attempt {attempt})")
+	log.info(f"WineDebug: took document focus {target} for frame {frameId} (attempt {attempt})")
 	import wx
 
 	wx.CallAfter(_onFocusEvent, session, "a11y.focus", {"snapshot": moved})
@@ -1240,6 +1313,7 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 				st = _sessions.get(session.sessionId)
 				if st is not None:
 					st.documentHosts.pop(hwnd, None)
+					st.documentFocusTaken.discard(hwnd)
 					if st.focusedSnapshot and st.focusedSnapshot.get("hwnd") == hwnd:
 						st.focusedSnapshot = None
 					if st.foregroundSnapshot and st.foregroundSnapshot.get("hwnd") == hwnd:
@@ -1268,7 +1342,10 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 				if (
 					isinstance(focused, dict)
 					and focused.get("winPid") == winPid
-					and focused.get("isTopLevel")
+					and (
+						_isDocumentSnapshot(focused)
+						or focused.get("windowClassName") in _HTML_CONTAINER_CLASSES
+					)
 					and arbitrator.isWineForeground()
 				):
 					_takeDocumentFocusLater(session, state, focused, respectCooldown=False)
