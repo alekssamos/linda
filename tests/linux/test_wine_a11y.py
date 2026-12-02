@@ -3386,9 +3386,9 @@ doc_shell = {
 	"location": [10, 60, 400, 280],
 }
 doc_host = {
-	"id": "w:3b:0:0",
+	"id": "w:3a:0:0",
 	"winPid": 5454,
-	"hwnd": 0x3B,
+	"hwnd": 0x3A,
 	"windowClassName": "Internet Explorer_Server",
 	"isTopLevel": False,
 }
@@ -3505,7 +3505,7 @@ try:
 	manager._onA11yEvent(
 		docCallSession,
 		"a11y.event",
-		{"kind": "show", "hwnd": 0x3B, "winPid": 5454, "id": doc_host["id"], "snapshot": doc_host},
+		{"kind": "show", "hwnd": 0x3A, "winPid": 5454, "id": doc_host["id"], "snapshot": doc_host},
 	)
 	assert _setFocusCalls(docCallSession) == [], docCallSession.calls
 	# When the page window goes away, the next page in the same frame is taken again.
@@ -3516,6 +3516,25 @@ try:
 	)
 	with manager._lock:
 		assert doc_page["hwnd"] not in docCallState.documentFocusTaken
+		docCallState.lastDocumentFocusAt = 0.0
+	# The hit-test can time out while the page loads and the move then lands on the host window
+	# without an answer coming back. Using that host again makes Wine report it as focused again and
+	# the two chase each other forever, so a host is used once.
+	docSavedFocus = docCallSession.focused
+	docCallSession.focused = None
+	docCallSession.calls.clear()
+	docCallSession.hitSnapshots(None, None, None, None, None)
+	manager._onFocusEvent(docCallSession, "a11y.focus", {"snapshot": doc_shell})
+	assert _setFocusCalls(docCallSession) == [f"w:{doc_host['hwnd']:x}:0:0"], docCallSession.calls
+	with manager._lock:
+		docCallState.lastDocumentFocusAt = 0.0
+	docCallSession.calls.clear()
+	docCallSession.hitSnapshots(None, None, None, None, None)
+	manager._onFocusEvent(docCallSession, "a11y.focus", {"snapshot": doc_shell})
+	assert _setFocusCalls(docCallSession) == [], docCallSession.calls
+	docCallSession.focused = docSavedFocus
+	# The next page in the same frame is found by hit-testing and taken again.
+	with manager._lock:
 		docCallState.lastDocumentFocusAt = 0.0
 	docCallSession.calls.clear()
 	docCallSession.hitSnapshots(doc_page, doc_page, doc_page, doc_page, doc_page)
