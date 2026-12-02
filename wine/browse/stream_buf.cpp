@@ -28,6 +28,7 @@ StreamBuffer::StreamBuffer() {
 
 void StreamBuffer::clear() {
 	buf_.clear();
+	text_units_ = 0;
 	emitted_ids_.clear();
 	depth_ = 0;
 	in_update_ = false;
@@ -156,6 +157,7 @@ void StreamBuffer::truncate(uint32_t unit_count) {
 		buf_.resize(unit_count);
 	}
 	if (unit_count == 0) {
+		text_units_ = 0;
 		emitted_ids_.clear();
 		depth_ = 0;
 		in_update_ = false;
@@ -206,6 +208,7 @@ void StreamBuffer::add_text(const std::wstring &text, const std::wstring &langua
 	if (depth_ == 0) return;
 	std::wstring clean = sanitize_text(text);
 	if (clean.empty()) return;
+	text_units_ += static_cast<uint32_t>(clean.size());
 
 	buf_.push_back(static_cast<uint16_t>('T'));
 	append_u32(static_cast<uint32_t>(clean.size()));

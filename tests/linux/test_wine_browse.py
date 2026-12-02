@@ -1641,10 +1641,49 @@ static DemoAcc *build_ia2_tree(void) {
 		L"IA2 Action Link", NULL, L"jump", 4
 	);
 
+	/* A link with a name but no IAccessibleText at all, holding a child that adds no text:
+	   the link's own name is the only text it has, and browse mode must read it. */
+	DemoAcc *barelnk = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"IA2 Bare Link", NULL, NULL, 0
+	);
+	add_child(barelnk, mk(ROLE_SYSTEM_STATICTEXT, ROLE_SYSTEM_STATICTEXT, 0, L"", NULL, NULL, 0));
+
+	/* Gecko's real shape: the text leaf under a link is an EDITABLETEXT node whose accName
+	   is the visible label while IAccessibleText is empty. It must read as that label. */
+	DemoAcc *leaflnk = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"IA2 Leaf Link", NULL, L"jump", 1
+	);
+	add_child(leaflnk, mk(ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, 0, L"IA2 Leaf Link", NULL, NULL, 0));
+
+	/* Gecko's real paragraph shape: the paragraph's own IAccessibleText holds the sentence
+	   with 0xFFFC where the link sits, and the plain text runs are listed as children too.
+	   The placeholder must reach the link, not the first text run. */
+	DemoAcc *para = mk(ROLE_SYSTEM_GROUPING, IA2_ROLE_SECTION, 0, NULL, L"tag:p;", NULL, 0);
+	DemoAcc *inline_lnk = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"IA2 Inline Link", NULL, L"jump", 1
+	);
+	add_child(inline_lnk, mk(ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, 0, L"IA2 Inline Link", NULL, NULL, 0));
+	add_child(para, mk(ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, 0, L"Before ", NULL, NULL, 0));
+	add_child(para, inline_lnk);
+	add_child(para, mk(ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, 0, L" after.", NULL, NULL, 0));
+	para->ia2_text = L"Before \uFFFC after.";
+
+	/* A paragraph with no embedded object keeps its text in a run child whose name is the
+	   text itself; that run must read as the paragraph's text. */
+	DemoAcc *plain_para = mk(ROLE_SYSTEM_GROUPING, IA2_ROLE_SECTION, 0, NULL, L"tag:p;", NULL, 0);
+	add_child(plain_para, mk(ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, 0, L"IA2 Plain paragraph.", NULL, NULL, 0));
+
 	add_child(doc, lst);
 	add_child(doc, tbl);
 	add_child(doc, anchor);
 	add_child(doc, actlnk);
+	add_child(doc, barelnk);
+	add_child(doc, leaflnk);
+	add_child(doc, para);
+	add_child(doc, plain_para);
 	return doc;
 }
 
@@ -4248,6 +4287,53 @@ def _render_ia2_demo_lookup(
 	return dh, fullText, ids
 
 
+def test_wine_ia2_link_without_text_reads_name(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""A link that carries a name but no text anywhere under it still reads as its name, not as an
+	empty line: real documents have links whose children add no text of their own."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			_dh, fullText, ids = _render_ia2_demo_lookup(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Bare Link",)
+			)
+			assert "IA2 Bare Link" in fullText
+			assert "IA2 Bare Link" in ids
+		finally:
+			bridge.close()
+
+
+def test_wine_ia2_link_leaf_without_text_reads_name(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""Gecko puts a link's visible label in the accName of its text leaf and leaves that
+	leaf's IAccessibleText empty. The leaf must read as the label instead of emitting
+	nothing and leaving an empty line inside the sentence."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			_dh, fullText, ids = _render_ia2_demo_lookup(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Leaf Link",)
+			)
+			assert "IA2 Leaf Link" in fullText
+			assert "IA2 Leaf Link" in ids
+		finally:
+			bridge.close()
+
+
 def test_wine_ia2_link_text_not_url(
 	tmp_path: Path,
 	wineBrowsePrefix: Path,
@@ -4276,6 +4362,53 @@ def test_wine_ia2_link_text_not_url(
 					break
 			assert anchorLink is not None
 			assert not anchorLink.get("value")
+		finally:
+			bridge.close()
+
+
+def test_wine_ia2_paragraph_embedded_object_keeps_its_place(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""Gecko gives a paragraph an IAccessibleText with 0xFFFC where a link sits and also lists
+	its plain text runs as children. The runs are already in that text; the placeholder must
+	still reach the link, so the sentence reads in order instead of the label trailing it."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			_dh, fullText, ids = _render_ia2_demo_lookup(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Inline Link",)
+			)
+			assert "Before IA2 Inline Link after." in fullText
+			assert "IA2 Inline Link" in ids
+		finally:
+			bridge.close()
+
+
+def test_wine_ia2_plain_paragraph_text_run_reads_text(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""A paragraph with no embedded object has no IAccessibleText of its own: its text lives
+	in a ROLE_SYSTEM_TEXT run child's name. Browse mode must read that run as the text."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			_dh, fullText, ids = _render_ia2_demo_lookup(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Plain paragraph.",)
+			)
+			assert "IA2 Plain paragraph." in fullText
+			assert "IA2 Plain paragraph." in ids
 		finally:
 			bridge.close()
 

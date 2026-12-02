@@ -198,6 +198,40 @@ void collect_children(IAccessible *pacc, std::vector<Ia2Child> &out_children) {
 	}
 }
 
+/* Gecko lists a run of plain text inside a container as a ROLE_SYSTEM_TEXT child that carries
+   the run in accName, has no text of its own and cannot be focused. The container's own
+   IAccessibleText already holds that text, so walking the run again duplicates it and, when the
+   container interleaves children at 0xFFFC, shifts every embedded object onto the wrong
+   placeholder. It is a run, not an object, only when its name is part of that text. */
+bool is_folded_text_run(Ia2Child &ch, const std::wstring &container_text) {
+	if (!ch.pacc || container_text.empty()) return false;
+	VARIANT vc;
+	VariantInit(&vc);
+	vc.vt = VT_I4;
+	vc.lVal = ch.child_id;
+	long raw_role = ROLE_SYSTEM_CLIENT;
+	VARIANT vrole;
+	VariantInit(&vrole);
+	if (ch.pacc->get_accRole(vc, &vrole) == S_OK && vrole.vt == VT_I4) raw_role = vrole.lVal;
+	VariantClear(&vrole);
+	int32_t role = map_ia2_role_to_nvda_role(raw_role);
+	if (role != NVDA_ROLE_EDITABLETEXT && role != NVDA_ROLE_STATICTEXT) return false;
+	VARIANT vst;
+	VariantInit(&vst);
+	uint64_t states = 0;
+	if (ch.pacc->get_accState(vc, &vst) == S_OK && vst.vt == VT_I4) states = map_msaa_state_bits(vst.lVal);
+	VariantClear(&vst);
+	if (states & NVDA_STATE_FOCUSABLE) return false;
+	BSTR bs = nullptr;
+	std::wstring name;
+	if (ch.pacc->get_accName(vc, &bs) == S_OK && bs) {
+		name.assign(bs, SysStringLen(bs));
+		SysFreeString(bs);
+	}
+	if (name.empty()) return false;
+	return container_text.find(name) != std::wstring::npos;
+}
+
 struct Ia2WalkCtx {
 	BrowseDoc *doc = nullptr;
 	StreamBuffer *stream = nullptr;
@@ -659,18 +693,35 @@ void walk_ia2_node(
 	bool is_link_text =
 		(role == NVDA_ROLE_LINK) || (anchor_parent && anchor_parent->role == NVDA_ROLE_LINK);
 	if (is_link_text && !name.empty()) {
-		if (!ia2_text_str.empty() && ia2_text_str != name) {
-			ia2_text_str = name;
-		}
+		/* Gecko's text leaf under a link often has no IAccessibleText at all; the visible
+		   label lives only in accName, and the URL that used to be here must not be read
+		   instead. The label is the text the leaf represents either way. */
+		ia2_text_str = name;
 		value.clear();
 	}
 
-	uint32_t before_units = ctx.stream->unit_count();
+	uint32_t before_units = ctx.stream->text_unit_count();
 	int32_t prev_table_id = ctx.active_table_id;
 	ctx.active_table_id = next_table_id;
 
+	/* A run of plain text carries no text of its own: its name is the text itself. Gecko
+	   reports one for every stretch of a container's text and leaves the stretch out of any
+	   IAccessibleText that node has. */
+	bool is_text_run =
+		(role == NVDA_ROLE_EDITABLETEXT || role == NVDA_ROLE_STATICTEXT) && ia2_text_str.empty() &&
+		value.empty() && !name.empty() && !(states & NVDA_STATE_FOCUSABLE);
+
 	if (!ia2_text_str.empty() && ia2_text_str.find(kEmbeddedObjChar) != std::wstring::npos) {
-		/* Interleave text spans and embedded child subtrees at 0xFFFC */
+		/* Interleave text spans and embedded child subtrees at 0xFFFC. Gecko also lists the
+		   plain text runs as children, and their text is already in those spans; walking
+		   them would duplicate it and give every placeholder the child one position early. */
+		std::vector<Ia2Child> embedded;
+		embedded.reserve(children.size());
+		for (auto &ch : children) {
+			if (!is_folded_text_run(ch, ia2_text_str)) {
+				embedded.push_back(ch);
+			}
+		}
 		size_t child_idx = 0;
 		std::wstring chunk;
 		for (wchar_t c : ia2_text_str) {
@@ -682,30 +733,37 @@ void walk_ia2_node(
 				ctx.stream->add_text(chunk);
 				chunk.clear();
 			}
-			if (child_idx < children.size()) {
-				walk_ia2_node(ctx, children[child_idx].pacc, children[child_idx].child_id, node_id, 0, depth + 1);
+			if (child_idx < embedded.size()) {
+				walk_ia2_node(ctx, embedded[child_idx].pacc, embedded[child_idx].child_id, node_id, 0, depth + 1);
 				child_idx++;
 			}
 		}
 		if (!chunk.empty()) {
 			ctx.stream->add_text(chunk);
 		}
-		while (child_idx < children.size()) {
-			walk_ia2_node(ctx, children[child_idx].pacc, children[child_idx].child_id, node_id, 0, depth + 1);
+		while (child_idx < embedded.size()) {
+			walk_ia2_node(ctx, embedded[child_idx].pacc, embedded[child_idx].child_id, node_id, 0, depth + 1);
 			child_idx++;
 		}
 	} else if (!children.empty()) {
 		for (auto &ch : children) {
 			walk_ia2_node(ctx, ch.pacc, ch.child_id, node_id, 0, depth + 1);
 		}
-		if (ctx.stream->unit_count() == before_units && !ia2_text_str.empty()) {
-			ctx.stream->add_text(ia2_text_str);
+		if (ctx.stream->text_unit_count() == before_units) {
+			/* A link whose children carry no text of their own: its own name is what it reads as. */
+			if (is_link_text && !name.empty()) {
+				ctx.stream->add_text(name);
+			} else if (!ia2_text_str.empty()) {
+				ctx.stream->add_text(ia2_text_str);
+			}
 		}
 	} else if (!ia2_text_str.empty()) {
 		if (states & NVDA_STATE_PROTECTED) {
 			ia2_text_str.assign(ia2_text_str.size(), L'*');
 		}
 		ctx.stream->add_text(ia2_text_str);
+	} else if (is_text_run) {
+		ctx.stream->add_text(name);
 	} else if (role == NVDA_ROLE_EDITABLETEXT || role == NVDA_ROLE_COMBOBOX ||
 			   role == NVDA_ROLE_SLIDER || role == NVDA_ROLE_SPINBUTTON) {
 		std::wstring shown = value;
@@ -731,7 +789,7 @@ void walk_ia2_node(
 		if (ch.pacc) ch.pacc->Release();
 	}
 
-	if (ctx.stream->unit_count() == before_units && needs_empty_space_text(role, name)) {
+	if (ctx.stream->text_unit_count() == before_units && needs_empty_space_text(role, name)) {
 		ctx.stream->add_text(L" ");
 	}
 

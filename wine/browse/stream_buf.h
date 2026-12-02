@@ -23,6 +23,9 @@ public:
 	void clear();
 	const uint16_t *data() const { return buf_.empty() ? nullptr : buf_.data(); }
 	uint32_t unit_count() const { return static_cast<uint32_t>(buf_.size()); }
+	/* Text units only: control markers do not count, so a walker can tell whether a subtree
+	   produced any readable text even when it emitted child controls. */
+	uint32_t text_unit_count() const { return text_units_; }
 	uint32_t byte_len() const { return static_cast<uint32_t>(buf_.size() * sizeof(uint16_t)); }
 
 	bool begin_update(int32_t doc_handle, int32_t target_id);
@@ -56,6 +59,7 @@ private:
 	void append_str(const std::wstring &s);
 
 	std::vector<uint16_t> buf_;
+	uint32_t text_units_ = 0;
 	std::unordered_set<uint64_t> emitted_ids_;
 	uint32_t depth_ = 0;
 	bool in_update_ = false;
