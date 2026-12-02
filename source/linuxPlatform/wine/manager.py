@@ -7,7 +7,7 @@ import os
 import threading
 import time
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from logHandler import log
@@ -85,6 +85,8 @@ class BridgeSessionState:
 	lastDeliveredFocusId: str | None = None
 	focusProbeActive: bool = False
 	probeAnnouncedHwnd: int = 0
+	documentHosts: dict[int, tuple[str, int]] = field(default_factory=dict)
+	lastDocumentFocusAt: float = 0.0
 	consecutiveTimeouts: int = 0
 	hungUntil: float = 0.0
 
@@ -757,6 +759,16 @@ _FOCUS_PROBE_DELAYS = (0, 300, 700, 1200, 2000, 3000)
 #: session hung for the speech path the way a regular RPC call does.
 _FOCUS_PROBE_RPC_TIMEOUT = 1.0
 
+#: The window class Wine's HTML host (hh.exe, iexplore) puts a document into. The host leaves the
+#: keyboard on its frame window when a page opens and moves it into the document only on a click:
+#: until then the page neither speaks nor takes typing. Giving the document window the keyboard is
+#: what the click does, and it is what happens instead here.
+_DOCUMENT_HOST_CLASS = "Internet Explorer_Server"
+#: Long enough for the document window and its content to exist after the frame takes focus.
+_DOCUMENT_FOCUS_DELAYS = (350, 800, 1500)
+#: Do not chase the same frame more often than this while the focus still sits on it.
+_DOCUMENT_FOCUS_COOLDOWN = 2.0
+
 
 #: The process whose session carries the accessibility bridge. The controller-client host shares
 #: the transport but has no accessibility state to ask about.
@@ -924,6 +936,108 @@ def _isActivationEcho(st: BridgeSessionState, snap: dict[str, Any], prevFocus: d
 	)
 
 
+def _documentHostForFrame(state: BridgeSessionState, snap: dict[str, Any]) -> str | None:
+	"""The document window seen inside the frame *snap*, if there is one."""
+	winPid = snap.get("winPid")
+	if not isinstance(winPid, int) or isinstance(winPid, bool) or winPid <= 0:
+		return None
+	with _lock:
+		hosts = [hostId for _hwnd, (hostId, pid) in state.documentHosts.items() if pid == winPid]
+	return hosts[-1] if hosts else None
+
+
+def _takeDocumentFocusLater(
+	session: WineSession,
+	state: BridgeSessionState,
+	snap: dict[str, Any],
+	respectCooldown: bool = True,
+) -> None:
+	"""Move the keyboard into a document window whose frame took focus and kept it.
+
+	Wine's HTML host (hh.exe, iexplore) reports the frame as focused when a page opens and only puts
+	the keyboard into the document on a click, so the page neither speaks nor takes typing. Focusing
+	the document window is what that click does.
+	"""
+	if not snap.get("isTopLevel"):
+		return
+	winPid = snap.get("winPid")
+	if not isinstance(winPid, int) or isinstance(winPid, bool) or winPid <= 0:
+		return
+	with _lock:
+		hasHost = any(pid == winPid for _hwnd, (_hostId, pid) in state.documentHosts.items())
+		# Only a frame that has a document window to hand over to needs the brake; a frame with none
+		# yet gets its attempts scheduled freely so that one showing up later is still picked up.
+		if (
+			respectCooldown
+			and hasHost
+			and time.monotonic() - state.lastDocumentFocusAt < _DOCUMENT_FOCUS_COOLDOWN
+		):
+			return
+		if hasHost:
+			state.lastDocumentFocusAt = time.monotonic()
+	frameId = snap.get("id")
+	import core
+
+	# The document window may still be on its way when the frame takes focus, so each attempt
+	# looks for it again; an attempt after the document has focus finds the focus moved and stops.
+	for attempt, delay in enumerate(_DOCUMENT_FOCUS_DELAYS):
+		core.callLater(delay, _takeDocumentFocusAttempt, session, state, frameId, winPid, attempt)
+
+
+def _takeDocumentFocusAttempt(
+	session: WineSession,
+	state: BridgeSessionState,
+	frameId: str | None,
+	winPid: int,
+	attempt: int,
+) -> None:
+	if isSessionClosed(session.sessionId):
+		return
+	with _lock:
+		current = state.focusedSnapshot
+	if isinstance(current, dict) and frameId and current.get("id") != frameId:
+		# Something inside the window has taken focus on its own; leave it where it is.
+		return
+	hostId = _documentHostForFrame(state, {"winPid": winPid})
+	if hostId is None:
+		return
+
+	threading.Thread(
+		target=_runDocumentFocus,
+		args=(session, state, hostId, frameId, attempt),
+		name=f"lindaWineDocumentFocus.{session.sessionId}",
+		daemon=True,
+	).start()
+
+
+def _runDocumentFocus(
+	session: WineSession,
+	state: BridgeSessionState,
+	hostId: str,
+	frameId: str | None,
+	attempt: int,
+) -> None:
+	try:
+		session.call("a11y.setFocus", params={"id": hostId}, timeout=_FOCUS_PROBE_RPC_TIMEOUT)
+	except (TimeoutError, ConnectionError, protocol.WineRpcError, OSError) as e:
+		log.debugWarning(f"Wine document focus {hostId} failed on session {session.sessionId}: {e}")
+		return
+	# Wine sends no focus event for this move, so what the move made focus is asked for and announced
+	# from here: it is the page the person opened.
+	focusRes = _probeSession(session.sessionId, "a11y.getFocused", {})
+	moved = focusRes.get("snapshot") if isinstance(focusRes, dict) else None
+	if not isinstance(moved, dict) or not moved.get("id"):
+		return
+	with _lock:
+		current = state.focusedSnapshot
+	if isinstance(current, dict) and current.get("id") == moved.get("id"):
+		return
+	log.info(f"WineDebug: took document focus {hostId} for frame {frameId} (attempt {attempt})")
+	import wx
+
+	wx.CallAfter(_onFocusEvent, session, "a11y.focus", {"snapshot": moved})
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -964,6 +1078,7 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 			pendingAt = state.pendingFocusAt
 		_schedulePendingFocusReplay(session, state, pendingAt)
 		return
+	_takeDocumentFocusLater(session, state, snap)
 	# A real event has just announced the focus the probe was looking for: stop asking.
 	with _lock:
 		state.focusProbeActive = False
@@ -1098,7 +1213,7 @@ def isForegroundProcessOrWindow(sessionId: int, snap: dict[str, Any] | None) -> 
 
 def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _batchTs, _batchArbVersion, _batchFgAccepted
-	_ensureSession(session)
+	state = _ensureSession(session)
 	kind = params.get("kind")
 	if not isinstance(kind, str):
 		return
@@ -1124,6 +1239,7 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 						_snapshots.pop(k, None)
 				st = _sessions.get(session.sessionId)
 				if st is not None:
+					st.documentHosts.pop(hwnd, None)
 					if st.focusedSnapshot and st.focusedSnapshot.get("hwnd") == hwnd:
 						st.focusedSnapshot = None
 					if st.foregroundSnapshot and st.foregroundSnapshot.get("hwnd") == hwnd:
@@ -1137,10 +1253,29 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 	objId = params.get("id") or (snap.get("id") if snap else None)
 	if not isinstance(objId, str) or not objId:
 		return
-	if kind == "show" and isinstance(snap, dict) and snap.get("isTopLevel"):
-		# A window opened without an event that says it is foreground: ask the bridge what it sees
-		# rather than wait for a click to make Wine report the window it already has.
-		_startFocusProbeChain(session)
+	if kind == "show" and isinstance(snap, dict):
+		if snap.get("windowClassName") == _DOCUMENT_HOST_CLASS:
+			hostHwnd = snap.get("hwnd")
+			winPid = snap.get("winPid")
+			if isinstance(hostHwnd, int) and hostHwnd and isinstance(winPid, int) and winPid > 0:
+				with _lock:
+					state.documentHosts[hostHwnd] = (objId, winPid)
+					focused = state.focusedSnapshot
+				# The frame may already hold focus while the document window only appears now; take it
+				# without waiting for another focus event, which Wine never sends for this window.
+				from . import arbitrator
+
+				if (
+					isinstance(focused, dict)
+					and focused.get("winPid") == winPid
+					and focused.get("isTopLevel")
+					and arbitrator.isWineForeground()
+				):
+					_takeDocumentFocusLater(session, state, focused, respectCooldown=False)
+		if snap.get("isTopLevel"):
+			# A window opened without an event that says it is foreground: ask the bridge what it sees
+			# rather than wait for a click to make Wine report the window it already has.
+			_startFocusProbeChain(session)
 
 	if snap is not None:
 		live = _findLiveObject(session.sessionId, objId)
