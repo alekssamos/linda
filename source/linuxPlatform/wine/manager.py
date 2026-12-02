@@ -86,7 +86,11 @@ class BridgeSessionState:
 	focusProbeActive: bool = False
 	probeAnnouncedHwnd: int = 0
 	documentHosts: dict[int, tuple[str, int]] = field(default_factory=dict)
-	documentFocusTaken: set[int] = field(default_factory=set)
+	#: Document window hwnd -> the process it belongs to, for pages that already have the keyboard.
+	documentFocusTaken: dict[int, int] = field(default_factory=dict)
+	#: Host window hwnds that were already used to move the keyboard into a page.
+	documentHostTaken: set[int] = field(default_factory=set)
+	documentFocusInFlight: bool = False
 	lastDocumentFocusAt: float = 0.0
 	consecutiveTimeouts: int = 0
 	hungUntil: float = 0.0
@@ -947,19 +951,25 @@ def _isActivationEcho(st: BridgeSessionState, snap: dict[str, Any], prevFocus: d
 	)
 
 
-def _documentHostForFrame(state: BridgeSessionState, snap: dict[str, Any]) -> str | None:
+def _documentHostForFrame(state: BridgeSessionState, snap: dict[str, Any]) -> tuple[int, str] | None:
 	"""The document window seen inside the frame *snap*, if there is one."""
 	winPid = snap.get("winPid")
 	if not isinstance(winPid, int) or isinstance(winPid, bool) or winPid <= 0:
 		return None
 	with _lock:
-		hosts = [hostId for _hwnd, (hostId, pid) in state.documentHosts.items() if pid == winPid]
+		hosts = [(hwnd, hostId) for hwnd, (hostId, pid) in state.documentHosts.items() if pid == winPid]
 	return hosts[-1] if hosts else None
 
 
 def _isDocumentSnapshot(snap: Any) -> bool:
 	role = snap.get("role") if isinstance(snap, dict) else None
 	return isinstance(role, str) and role.lower() == "document"
+
+
+def _documentFocusTakenForPid(state: BridgeSessionState, winPid: int) -> bool:
+	"""Whether a page of *winPid* has already been given the keyboard."""
+	with _lock:
+		return any(pid == winPid for pid in state.documentFocusTaken.values())
 
 
 def _takeDocumentFocusLater(
@@ -985,7 +995,7 @@ def _takeDocumentFocusLater(
 		hwnd = snap.get("hwnd")
 		if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd:
 			with _lock:
-				state.documentFocusTaken.add(hwnd)
+				state.documentFocusTaken[hwnd] = winPid
 		return
 	if snap.get("windowClassName") not in _HTML_CONTAINER_CLASSES:
 		return
@@ -1027,6 +1037,10 @@ def _takeDocumentFocusAttempt(
 	location: list[int] | None,
 ) -> None:
 	if isSessionClosed(session.sessionId):
+		return
+	if _documentFocusTakenForPid(state, winPid):
+		# A page of this process already has the keyboard. Wine keeps reporting its container as
+		# focused while it does, and moving the keyboard again would start a focus ping-pong.
 		return
 	with _lock:
 		current = state.focusedSnapshot
@@ -1071,8 +1085,28 @@ def _runDocumentFocus(
 	attempt: int,
 	location: list[int] | None,
 ) -> None:
+	with _lock:
+		if state.documentFocusInFlight:
+			return
+		state.documentFocusInFlight = True
+	try:
+		_runDocumentFocusOnce(session, state, frameId, winPid, attempt, location)
+	finally:
+		with _lock:
+			state.documentFocusInFlight = False
+
+
+def _runDocumentFocusOnce(
+	session: WineSession,
+	state: BridgeSessionState,
+	frameId: str | None,
+	winPid: int,
+	attempt: int,
+	location: list[int] | None,
+) -> None:
 	docSnap = _documentUnderPoint(session, winPid, location)
 	target: str | None
+	fallbackHostHwnd: int | None = None
 	if docSnap is not None:
 		docHwnd = docSnap.get("hwnd")
 		if not isinstance(docHwnd, int) or isinstance(docHwnd, bool) or not docHwnd:
@@ -1082,15 +1116,32 @@ def _runDocumentFocus(
 				return
 		target = f"w:{docHwnd:x}:0:0"
 	else:
-		# The page is not rendered yet; the window it is put into still takes the keyboard, and what
-		# that moves focus to is asked for below.
-		target = _documentHostForFrame(state, {"winPid": winPid})
-		if target is None:
+		if _documentFocusTakenForPid(state, winPid):
+			# The page is not found by hit-testing, but this process already has a page with the
+			# keyboard; focusing its host would move the keyboard and Wine would report the host as
+			# focused again, ad infinitum.
 			return
+		# The page is not rendered yet; the window it is put into still takes the keyboard, and what
+		# that moves focus to is asked for below. A host is used for this once: calling it again
+		# moves the keyboard again, Wine reports the host as focused again, and the two chase each
+		# other forever.
+		host = _documentHostForFrame(state, {"winPid": winPid})
+		if host is None:
+			return
+		fallbackHostHwnd, target = host
+		with _lock:
+			if fallbackHostHwnd in state.documentHostTaken:
+				return
+			state.documentHostTaken.add(fallbackHostHwnd)
 	try:
 		session.call("a11y.setFocus", params={"id": target}, timeout=_FOCUS_PROBE_RPC_TIMEOUT)
 	except (TimeoutError, ConnectionError, protocol.WineRpcError, OSError) as e:
 		log.debugWarning(f"Wine document focus {target} failed on session {session.sessionId}: {e}")
+		if fallbackHostHwnd is not None and not isinstance(e, TimeoutError):
+			# A timeout may have moved the keyboard even though the answer was lost, so the host
+			# stays used. A hard failure did not move anything: let a later attempt try it again.
+			with _lock:
+				state.documentHostTaken.discard(fallbackHostHwnd)
 		return
 	# Wine usually sends a focus event for this move, but not always; what the move made focus is
 	# asked for and announced from here either way.
@@ -1101,7 +1152,7 @@ def _runDocumentFocus(
 	movedHwnd = moved.get("hwnd")
 	with _lock:
 		if isinstance(movedHwnd, int) and not isinstance(movedHwnd, bool) and movedHwnd:
-			state.documentFocusTaken.add(movedHwnd)
+			state.documentFocusTaken[movedHwnd] = winPid
 		current = state.focusedSnapshot
 	if isinstance(current, dict) and current.get("id") == moved.get("id"):
 		return
@@ -1313,7 +1364,8 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 				st = _sessions.get(session.sessionId)
 				if st is not None:
 					st.documentHosts.pop(hwnd, None)
-					st.documentFocusTaken.discard(hwnd)
+					st.documentFocusTaken.pop(hwnd, None)
+					st.documentHostTaken.discard(hwnd)
 					if st.focusedSnapshot and st.focusedSnapshot.get("hwnd") == hwnd:
 						st.focusedSnapshot = None
 					if st.foregroundSnapshot and st.foregroundSnapshot.get("hwnd") == hwnd:
