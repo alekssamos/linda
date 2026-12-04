@@ -179,6 +179,11 @@ def test_loadSaysAllThenReadsByLineCharacterAndWord(desktop: DesktopSession, tmp
 def test_quickNavigationAndRefresh(desktop: DesktopSession, tmp_path: Path):
 	nvda = browse(desktop, tmp_path, "basic.html", "Basic page", "heading level 1 Basic page", "Write to us.")
 	step(desktop, "control+Home", "heading level 1 Basic page")
+	step(desktop, "p", "The first paragraph has link a link to the contact section on this page.")
+	step(desktop, "p", "main landmark An emoji  grinning face  sits in this sentence.")
+	step(desktop, "shift+p", "The first paragraph has link a link to the contact section on this page.")
+	step(desktop, "shift+p", "no previous text paragraph")
+	step(desktop, "control+Home", "heading level 1 Basic page")
 	step(desktop, "h", "main landmark Text heading level 2")
 	step(desktop, "shift+h", "Basic page heading level 1")
 	step(desktop, "2", "main landmark Text heading level 2")
@@ -208,6 +213,8 @@ def test_quickNavigationAndRefresh(desktop: DesktopSession, tmp_path: Path):
 	step(desktop, "o", "Embedded application application")
 	step(desktop, "h", "content info landmark Contact heading level 2")
 	step(desktop, "h", "no next heading")
+	step(desktop, "p", "Write to us.")
+	step(desktop, "p", "no next text paragraph")
 	step(desktop, "Insert+F5", "Refreshed")
 	# While the rest of a page is still to come, a failed search says so, until the rest arrives.
 	hook(desktop, "partial")
@@ -412,6 +419,46 @@ def test_dialogOverThePageIsReadInBrowseMode(desktop: DesktopSession):
 	# Answered, the dialog leaves the page, whose own buffer takes the focus.
 	step(desktop, "Return", "main landmark Video site heading level 1…")
 	step(desktop, "Down", "The videos would be here.")
+	quit(desktop, nvda)
+
+
+def test_unfocusedWebDialogDoesNotStealFocusOnLoadOrReload(desktop: DesktopSession, tmp_path: Path):
+	"""Firefox fires window:activate on an in-page ARIA <div role='dialog'> even when focus never
+	enters it (GitHub #119); focus must stay in the outer document on initial load and after reload."""
+	page = tmp_path / "unfocusedDialog.html"
+	page.write_text(
+		"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Unfocused dialog page</title></head>
+<body>
+<p>This webpage contains a dialog</p>
+<div role="dialog">
+	<h2>Inside dialog heading</h2>
+	<ul><li>First</li><li>Second</li></ul>
+</div>
+</body>
+</html>
+""",
+		encoding="utf-8",
+	)
+	nvda = startFirst(desktop)
+	webSession.startFirefox(desktop, str(page))
+	expect(desktop, "Unfocused dialog page", "This webpage contains a dialog", since=0, timeout=BUFFER_BOUND)
+	time.sleep(SETTLE)
+	assert not any("Inside dialog heading" in text for text in desktop.spokenSince(0)), desktop.spokenSince(0)
+	for _ in range(2):
+		mark = desktop.mark()
+		desktop.press("ctrl+r")
+		expect(
+			desktop,
+			"Unfocused dialog page",
+			"This webpage contains a dialog",
+			since=mark,
+			timeout=BUFFER_BOUND,
+		)
+		time.sleep(SETTLE)
+		spoken = desktop.spokenSince(mark)
+		assert not any("Inside dialog heading" in text for text in spoken), spoken
 	quit(desktop, nvda)
 
 

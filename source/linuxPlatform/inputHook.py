@@ -30,7 +30,17 @@ stickyKeysFlags: int = 0
 
 VK_CAPITAL = 0x14
 VK_NONE = 0xFF
+VK_LSHIFT = 0xA0
 VK_LCONTROL = 0xA2
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+#: Special whitespace/control characters outside keyMap.LAYOUT mapped to (vkKeyScan modifiers, vkCode).
+_SPECIAL_CHAR_KEYS: dict[str, tuple[int, int]] = {
+	" ": (0, 0x20),
+	"\t": (0, 0x09),
+	"\n": (0, 0x0D),
+	"\r": (0, 0x0D),
+}
 KEYEVENTF_EXTENDEDKEY = 0x1
 KEYEVENTF_KEYUP = 0x2
 #: Seconds between looks at the configuration's NVDA keys, at whether input help is on, and at
@@ -226,8 +236,11 @@ def _watch(source: KeySource) -> None:
 			_findBound()
 			_findLayerBound()
 			layerKeys = frozenset() if watchdog.isAttemptingRecovery else _layerBound[1]
+			keptKeys = (
+				_keptByFocus(focus) if (_captureBound and not watchdog.isAttemptingRecovery) else frozenset()
+			)
 			setBound = getattr(source, "setBoundKeys", None)
-			wantedBound = (_bound[1] if _captureBound else frozenset()) | layerKeys
+			wantedBound = (_bound[1] if _captureBound else frozenset()) | keptKeys | layerKeys
 			if wantedBound != bound and setBound is not None:
 				# Kept apart from a document's keys, whose grabs stay with its window while the focus is
 				# away: these follow the focus to every window.
@@ -368,6 +381,33 @@ def _gestureSignature(interceptor) -> tuple:
 		repr(manager.userGestureMap._map),
 		id(manager.localeGestureMap),
 	)
+
+
+#: The keys each class of focus object keeps from its application, with the signature of the gesture
+#: maps they were found under.
+_keptByClass: dict[type, tuple[object, frozenset[GestureKey]]] = {}
+
+
+def _keptByFocus(focus) -> frozenset[GestureKey]:
+	"""The keys of the focus object's own scripts, for an object that keeps them from its application
+	(keepsGesturesFromApplication), as a control whose own handling of a key goes wrong: like a global
+	plugin's, each waits for NVDA's answer and reaches the application only if NVDA passes it."""
+	if not getattr(focus, "keepsGesturesFromApplication", False):
+		return frozenset()
+	cls = type(focus)
+	known = _keptByClass.get(cls)
+	if known is not None and known[0] == _bound[0]:
+		return known[1]
+	from logHandler import log
+
+	try:
+		keys = _gesturesFor(focus)[0]
+	# An add-on's gesture map may raise anything; the keys are then left to the application.
+	except Exception:  # noqa: BLE001
+		log.debugWarning("Finding the keys the focus keeps from its application", exc_info=True)
+		keys = frozenset()
+	_keptByClass[cls] = (_bound[0], keys)
+	return keys
 
 
 def _findBound() -> None:
@@ -675,6 +715,124 @@ def releaseTypedKeys() -> None:
 	"""Release every key typeKey holds down."""
 	if _source is not None:
 		_source.releaseTypedKeys()
+
+
+def _modifiersForVkScan(mods: int) -> list[tuple[int, bool]]:
+	"""Return (vk, extended) modifier keys for a VkKeyScanEx modifier bitmask."""
+	if mods & 6 == 6:
+		result: list[tuple[int, bool]] = [(VK_RMENU, True)]
+		if mods & 1:
+			result.append((VK_LSHIFT, False))
+		return result
+	result = []
+	if mods & 1:
+		result.append((VK_LSHIFT, False))
+	if mods & 2:
+		result.append((VK_LCONTROL, False))
+	if mods & 4:
+		result.append((VK_LMENU, False))
+	return result
+
+
+def _injectChar(mods: int, vk: int, isAlpha: bool, capsLockOn: bool) -> None:
+	if isAlpha and capsLockOn:
+		mods ^= 1
+	modKeys = _modifiersForVkScan(mods)
+	for modVk, extended in modKeys:
+		keybdEvent(modVk, 0, KEYEVENTF_EXTENDEDKEY if extended else 0, 0)
+	keybdEvent(vk, 0, 0, 0)
+	keybdEvent(vk, 0, KEYEVENTF_KEYUP, 0)
+	for modVk, extended in reversed(modKeys):
+		keybdEvent(modVk, 0, (KEYEVENTF_EXTENDEDKEY if extended else 0) | KEYEVENTF_KEYUP, 0)
+
+
+def _insertViaAtSpi(text: str) -> bool:
+	"""Insert text at the focused object's caret via AT-SPI EditableText."""
+	import api
+
+	focus = api.getFocusObject()
+	node = getattr(focus, "node", None)
+	if node is None:
+		return False
+	interfaces = getattr(focus, "atspiInterfaces", None)
+	if interfaces is None or "EditableText" not in interfaces:
+		return False
+	from linuxPlatform.atspi.client import NodeGone
+	from linuxPlatform.atspi.handler import client
+
+	c = client()
+	try:
+		selections = c.selections(node) if "Text" in interfaces else []
+		if selections:
+			start, end = selections[0]
+			if end > start:
+				c.deleteText(node, start, end)
+				pos = start
+			else:
+				pos = c.caretOffset(node)
+		else:
+			pos = c.caretOffset(node) if "Text" in interfaces else 0
+		pos = max(pos, 0)
+		if not c.insertText(node, pos, text):
+			return False
+		if "Text" in interfaces and c.caretOffset(node) == pos:
+			c.setCaretOffset(node, pos + len(text))
+		return True
+	except NodeGone:
+		return False
+
+
+def sendChars(chars: str) -> bool:
+	"""Send unicode text to the focused application, for braille input and similar text entry.
+
+	Uses the active key source when every character can be typed on the current layout (working across
+	GTK, Qt, browsers, terminals, and Wine), and falls back to AT-SPI EditableText for characters not
+	on the current layout or when key injection is unavailable (such as Wayland without linda-keyd).
+
+	:return: True if text was sent to the focused application, False otherwise.
+	"""
+	if not chars:
+		return True
+	normalized = chars.replace("\r\n", "\n")
+	from linuxPlatform.atspi import typedChars
+
+	typedChars.noteSyntheticSend()
+	if _source is None or not getattr(_source, "canSend", True):
+		if _insertViaAtSpi(normalized):
+			return True
+		if _source is not None:
+			_canSend()
+		return False
+	keySequence: list[tuple[int, int, bool] | None] = []
+	hasUnmappable = False
+	for ch in normalized:
+		special = _SPECIAL_CHAR_KEYS.get(ch)
+		if special is not None:
+			keySequence.append((special[0], special[1], False))
+			continue
+		try:
+			mods, vk = _source.vkForChar(ch)
+		except LookupError:
+			keySequence.append(None)
+			hasUnmappable = True
+		else:
+			keySequence.append((mods, vk, ch.isalpha() and ch.lower() != ch.upper()))
+	if hasUnmappable and _insertViaAtSpi(normalized):
+		return True
+	try:
+		capsLockOn = bool(getKeyState(VK_CAPITAL) & 1)
+	except Exception:  # noqa: BLE001
+		capsLockOn = False
+	import keyboardHandler
+
+	sent = False
+	with keyboardHandler.ignoreInjection():
+		for item in keySequence:
+			if item is None:
+				continue
+			_injectChar(item[0], item[1], item[2], capsLockOn)
+			sent = True
+	return sent
 
 
 def vkKeyScan(char: str) -> tuple[int, int]:

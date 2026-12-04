@@ -430,6 +430,10 @@ class Client:
 			raise NodeGone(node.path)
 		return Atspi.role_get_name(role) or ""
 
+	def localizedRoleName(self, node: Node) -> str:
+		"""The toolkit's localized role name, carrying custom role descriptions on extended roles."""
+		return call(node, Atspi.Accessible.get_localized_role_name) or ""
+
 	def name(self, node: Node) -> str:
 		return call(node, Atspi.Accessible.get_name) or ""
 
@@ -607,11 +611,24 @@ class Client:
 		return (call(node, Atspi.Table.get_n_rows), call(node, Atspi.Table.get_n_columns))
 
 	def cellPosition(self, node: Node) -> tuple[int, int]:
+		if "TableCell" not in self.interfaces(node):
+			# ATK's own tables, Evolution's e-table among them, give their cells no TableCell; the table
+			# finds a cell's row and column from its index, as ATK's table interface does.
+			table = self.parent(node)
+			if table is not None and "Table" in self.interfaces(table):
+				index = self.indexInParent(node)
+				return (
+					call(table, Atspi.Table.get_row_at_index, index),
+					call(table, Atspi.Table.get_column_at_index, index),
+				)
 		_ok, row, column = call(node, Atspi.TableCell.get_position)
 		return (row, column)
 
 	def cellTable(self, node: Node) -> Node | None:
 		return self.node(call(node, Atspi.TableCell.get_table))
+
+	def selectedRows(self, table: Node) -> list[int]:
+		return list(call(table, Atspi.Table.get_selected_rows) or [])
 
 	def cellAt(self, table: Node, row: int, column: int) -> Node | None:
 		return self.node(call(table, Atspi.Table.get_accessible_at, row, column))
@@ -656,6 +673,14 @@ class Client:
 		}[unit]
 		r = call(node, Atspi.Text.get_string_at_offset, offset, granularity)
 		return (r.start_offset, r.end_offset, r.content or "")
+
+	def insertText(self, node: Node, position: int, text: str) -> bool:
+		"""Insert text at character offset position on an EditableText node."""
+		return bool(call(node, Atspi.EditableText.insert_text, position, text, len(text.encode("utf-8"))))
+
+	def deleteText(self, node: Node, start: int, end: int) -> bool:
+		"""Delete characters in [start, end) on an EditableText node."""
+		return bool(call(node, Atspi.EditableText.delete_text, start, end))
 
 	def _firstMatch(self, node: Node, rule) -> Node | None:
 		matches = call(

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import struct
 import subprocess
 import time
 from collections.abc import Iterator
@@ -2625,6 +2626,212 @@ def test_win32ControlsMenusTextPasswordAndAppModule(
 	harness.assertMarkerAbsent(secret, {"nvda.log": nvdaLog, "transcript": transcriptText})
 
 
+def test_typedCharacterEchoedOnceAndCaretSpeech(wineRig: _WineTestHarness) -> None:
+	"""Typing into a Wine edit speaks the character once, and an arrow speaks the one it reaches."""
+	wineRig.spawnWine(Path("notepad"))
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f.get("role") == "EDITABLETEXT")
+
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.typeText("Z")
+	wineRig.desktop.expect("Z", since=mark, timeout=5.0)
+	# The typed-character fallback waits 80 ms for an AT-SPI insert no Wine object sends; give it its
+	# window to echo a second time before counting what was spoken.
+	time.sleep(0.5)
+	spoken = wineRig.desktop.spokenSince(mark)
+	assert spoken.count("Z") == 1, f"typed character was spoken {spoken.count('Z')} times: {spoken!r}"
+
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.press("Left")
+	wineRig.desktop.expect("Z", since=mark, timeout=5.0)
+
+	wineRig.finishClean()
+
+
+def _stripOriginalFirstThunk(pePath: Path) -> int:
+	"""Zero out OriginalFirstThunk on every import descriptor of a PE image (like bass.dll, issue #112)."""
+	data = bytearray(pePath.read_bytes())
+	lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+	assert data[lfanew : lfanew + 4] == b"PE\x00\x00"
+	numSections = struct.unpack_from("<H", data, lfanew + 6)[0]
+	optSize = struct.unpack_from("<H", data, lfanew + 20)[0]
+	optOff = lfanew + 24
+	magic = struct.unpack_from("<H", data, optOff)[0]
+	assert magic in (0x10B, 0x20B)
+	thunkSize = 4 if magic == 0x10B else 8
+	ddOff = optOff + (96 if magic == 0x10B else 112)
+	impRva, _impSize = struct.unpack_from("<II", data, ddOff + 8)
+	assert impRva != 0
+
+	sections: list[tuple[int, int, int]] = []
+	secOff = optOff + optSize
+	for i in range(numSections):
+		vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, secOff + i * 40 + 8)
+		sections.append((vaddr, max(vsize, rsize), rptr))
+
+	def rvaToOff(rva: int) -> int:
+		for vaddr, span, rptr in sections:
+			if vaddr <= rva < vaddr + span:
+				return rptr + (rva - vaddr)
+		raise AssertionError(f"RVA {rva:#x} outside sections")
+
+	stripped = 0
+	off = rvaToOff(impRva)
+	while True:
+		oft, ts, fwd, nameRva, ft = struct.unpack_from("<IIIII", data, off)
+		if not (oft or ts or fwd or nameRva or ft):
+			break
+		if oft and ft:
+			src = rvaToOff(oft)
+			dst = rvaToOff(ft)
+			if src != dst:
+				pos = 0
+				while True:
+					entry = data[src + pos : src + pos + thunkSize]
+					data[dst + pos : dst + pos + thunkSize] = entry
+					if not any(entry):
+						break
+					pos += thunkSize
+			struct.pack_into("<I", data, off, 0)
+			stripped += 1
+		off += 20
+	assert stripped >= 1
+	pePath.write_bytes(data)
+	return stripped
+
+
+_ZERO_OFT_DLL_SRC = r"""
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+__declspec(dllexport) int WINAPI zero_oft_ping(void) {
+	HMODULE k32 = LoadLibraryA("kernel32.dll");
+	if (!k32) {
+		return 0;
+	}
+	FARPROC p = GetProcAddress(k32, "GetTickCount");
+	FreeLibrary(k32);
+	return p != NULL ? 1 : 0;
+}
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
+	(void)hinst;
+	(void)reason;
+	(void)reserved;
+	return TRUE;
+}
+"""
+
+_ZERO_OFT_HOST_SRC = r"""
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+typedef int (WINAPI *pfn_ping)(void);
+
+static HWND g_btn = NULL;
+static HMODULE g_early = NULL;
+static wchar_t g_late_path[MAX_PATH] = L"";
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	if (msg == WM_CREATE) {
+		g_btn = CreateWindowW(
+			L"BUTTON", L"Zero OFT Alive",
+			WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+			20, 20, 220, 36, hwnd, (HMENU)101, NULL, NULL
+		);
+		SetFocus(g_btn);
+		return 0;
+	}
+	if (msg == WM_COMMAND && LOWORD(wp) == 101) {
+		HMODULE late = LoadLibraryW(g_late_path);
+		int ok1 = 0, ok2 = 0;
+		if (g_early) {
+			pfn_ping p1 = (pfn_ping)(void *)GetProcAddress(g_early, "zero_oft_ping");
+			if (!p1) p1 = (pfn_ping)(void *)GetProcAddress(g_early, "zero_oft_ping@0");
+			if (p1) ok1 = p1();
+		}
+		if (late) {
+			pfn_ping p2 = (pfn_ping)(void *)GetProcAddress(late, "zero_oft_ping");
+			if (!p2) p2 = (pfn_ping)(void *)GetProcAddress(late, "zero_oft_ping@0");
+			if (p2) ok2 = p2();
+		}
+		SetWindowTextW(g_btn, (ok1 && ok2) ? L"Zero OFT Passed" : L"Zero OFT Failed");
+		return 0;
+	}
+	if (msg == WM_DESTROY) {
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, LPWSTR cmd, int show) {
+	(void)prev;
+	(void)cmd;
+	wchar_t dir[MAX_PATH];
+	GetModuleFileNameW(NULL, dir, MAX_PATH);
+	wchar_t *slash = wcsrchr(dir, L'\\');
+	if (slash) *(slash + 1) = L'\0';
+	wchar_t early_path[MAX_PATH];
+	lstrcpyW(early_path, dir);
+	lstrcatW(early_path, L"zero_oft32_early.dll");
+	lstrcpyW(g_late_path, dir);
+	lstrcatW(g_late_path, L"zero_oft32_late.dll");
+	g_early = LoadLibraryW(early_path);
+
+	WNDCLASSW wc;
+	ZeroMemory(&wc, sizeof(wc));
+	wc.lpfnWndProc = WndProc;
+	wc.hInstance = hinst;
+	wc.lpszClassName = L"LindaZeroOftHost";
+	RegisterClassW(&wc);
+
+	HWND hwnd = CreateWindowW(
+		L"LindaZeroOftHost", L"Zero OFT Host",
+		WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+		100, 100, 320, 140, NULL, NULL, hinst, NULL
+	);
+	ShowWindow(hwnd, show ? show : SW_SHOW);
+	UpdateWindow(hwnd);
+	MSG m;
+	while (GetMessageW(&m, NULL, 0, 0) > 0) {
+		TranslateMessage(&m);
+		DispatchMessageW(&m);
+	}
+	return 0;
+}
+"""
+
+
+def test_hookSurvivesDllWithoutOriginalFirstThunk(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+) -> None:
+	"""Hook IAT patching must not fault on DLLs whose OriginalFirstThunk is 0 (issue #112)."""
+	earlyDll = _compileFixture(_ZERO_OFT_DLL_SRC, tmp_path / "zero_oft32_early.dll", "x86", shared=True)
+	_stripOriginalFirstThunk(earlyDll)
+	lateDll = tmp_path / "zero_oft32_late.dll"
+	shutil.copy2(earlyDll, lateDll)
+	hostExe = _compileFixture(_ZERO_OFT_HOST_SRC, tmp_path / "zero_oft_host32.exe", "x86")
+
+	wineRig.spawnWine(hostExe)
+	wineRig.startBridge()
+	focus = wineRig.waitUntilFocus(
+		lambda f: f.get("isWine") and f.get("name") == "Zero OFT Alive",
+		timeout=20.0,
+	)
+	assert focus["role"] == "BUTTON"
+
+	# Pressing Space triggers LoadLibraryW on zero_oft32_late.dll (patched via My_LoadLibraryW)
+	# and verifies both zero-OFT DLLs run GetProcAddress/LoadLibraryA cleanly without crashing.
+	wineRig.desktop.press("space")
+	wineRig.waitUntilFocus(
+		lambda f: f.get("isWine") and f.get("name") == "Zero OFT Passed",
+		timeout=10.0,
+	)
+	wineRig.finishClean()
+
+
 @pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_customUiaProviderAndEvents(
 	wineRig: _WineTestHarness,
@@ -3024,14 +3231,65 @@ try:
 	orig_comp = displayServer.compositor
 	orig_x11 = arbitrator._x11ActiveWindowInfo
 	try:
+		# Arbitrator generic Wayland (mutter) deactivated native window vs active Wine
 		displayServer.kind = lambda: "wayland"
-		displayServer.compositor = lambda: "mutter"
+		displayServer.compositor = lambda: "gnome"
 		native_win = types.SimpleNamespace(busName=":1.99", path="/org/a11y/atspi/accessible/1")
 		atspiHandler._processIDs[native_win.busName] = 55555
 		atspiHandler._setForeground(native_win, active=True)
 		assert arbitrator.isWineForeground() is False
 		atspiHandler._setForeground(native_win, active=False)
 		assert arbitrator.isWineForeground() is True
+
+		# GNOME Wayland (XWayland): mutter-x11-frames titlebar frame must NOT block Wine foreground (issue #108)
+		mutter_frame = types.SimpleNamespace(
+			busName=":1.88",
+			path="/org/gtk/application/mutter_x11_frames/a11y/deadbeef",
+		)
+		atspiHandler._processIDs[mutter_frame.busName] = 44444
+		atspiHandler._applicationNames[mutter_frame.busName] = "mutter-x11-frames"
+		assert arbitrator.shouldSuppressAtspiNode(mutter_frame) is True
+		atspiHandler._setForeground(mutter_frame, active=True)
+		assert arbitrator.isWineForeground() is True
+		atspiHandler._setForeground(mutter_frame, active=False)
+
+		# Also match wrapped/renamed mutter-x11-frames binary via exe name even with generic AT-SPI path
+		orig_exe = arbitrator._procExeBasename
+		try:
+			arbitrator._procExeBasename = lambda p: ".mutter-x11-frames-wrapped" if p == 44445 else orig_exe(p)
+			wrapped_frame = types.SimpleNamespace(busName=":1.89", path="/org/a11y/atspi/accessible/2")
+			atspiHandler._processIDs[wrapped_frame.busName] = 44445
+			assert arbitrator.isXWaylandFrameHelperPid(44445) is True
+			assert arbitrator.shouldSuppressAtspiNode(wrapped_frame) is True
+			atspiHandler._setForeground(wrapped_frame, active=True)
+			assert arbitrator.isWineForeground() is True
+			arbitrator.onAtspiNativeWindowActivated(44445)
+			assert arbitrator.isWineForeground() is True
+			atspiHandler._setForeground(None)
+		finally:
+			arbitrator._procExeBasename = orig_exe
+
+		# Native window settling race on Wayland: Wine focus rejected while native window is still
+		# settling deactivation must trigger refocus once native deactivation completes (issue #108).
+		refocus_calls = {"n": 0}
+		orig_refocus = arbitrator.refocusWineIfActive
+		orig_sched = arbitrator._scheduleRefocusWine
+		try:
+			arbitrator.refocusWineIfActive = lambda: refocus_calls.__setitem__("n", refocus_calls["n"] + 1)
+			arbitrator._scheduleRefocusWine = lambda: None
+			atspiHandler._setForeground(native_win, active=True)
+			arbitrator.onAtspiNativeWindowActivated(55555)
+			assert arbitrator.isWineForeground() is False
+			arbitrator.onWineFocus(sid, {"id": "w:888:-4:0", "hwnd": 888, "linuxPid": 998877})
+			assert arbitrator.shouldAcceptWineFocus(sid, {}) is False
+			atspiHandler._setForeground(native_win, active=False)
+			arbitrator.onAtspiNativeWindowDeactivated(55555)
+			assert arbitrator.isWineForeground() is True
+			assert refocus_calls["n"] == 1
+		finally:
+			arbitrator.refocusWineIfActive = orig_refocus
+			arbitrator._scheduleRefocusWine = orig_sched
+			atspiHandler._setForeground(None)
 
 		# Arbitrator X11 ownGui override-redirect popup while _NET_ACTIVE_WINDOW on Wine
 		displayServer.kind = lambda: "x11"
@@ -3124,6 +3382,27 @@ try:
 		finally:
 			eventHandler.lastQueuedFocusObject = orig_last_queued
 			atspiHandler.client = orig_atspi_client
+
+		# Child control focus must not clobber top-level foreground HWND, so closing/deactivating the
+		# top-level Wine window clears Wine foreground cleanly (issue #112).
+		displayServer.kind = lambda: "x11"
+		displayServer.compositor = lambda: None
+		arbitrator._x11ActiveWindowInfo = lambda: None
+		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
+		arbitrator.onWineFocus(sid, {"id": "w:889:-4:0", "hwnd": 889, "isTopLevel": False, "linuxPid": 998877})
+		assert arbitrator.isWineForeground() is True
+		arbitrator.onWineWindowDestroyed(sid, 888)
+		assert arbitrator.isWineForeground() is False
+
+		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
+		arbitrator.onWineFocus(sid, {"id": "w:889:-4:0", "hwnd": 889, "isTopLevel": False, "linuxPid": 998877})
+		arbitrator.onWineForegroundWindow(sid, {"active": False, "hwnd": 888})
+		assert arbitrator.isWineForeground() is False
+
+		# EWMH _NET_ACTIVE_WINDOW == 0 reports no active window -> Wine is not foreground.
+		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
+		arbitrator._x11ActiveWindowInfo = lambda: (0, ())
+		assert arbitrator.isWineForeground() is False
 	finally:
 		displayServer.kind = orig_kind
 		displayServer.compositor = orig_comp

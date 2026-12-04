@@ -704,10 +704,12 @@ class BrowseModeTreeInterceptor(treeInterceptorHandler.TreeInterceptor):
 		from linuxPlatform import pointer
 
 		canClick = pointer.isAvailable()
+		desktop = api.getDesktopObject()
 		# A walk that reaches the root has had every action fail, and under a compositor no element has
-		# a location to climb out at, so without the pointer that is where it ends.
-		tried = obj and obj != self.rootNVDAObject
-		while obj and obj != self.rootNVDAObject:
+		# a location to climb out at, so without the pointer that is where it ends. Never climb onto the
+		# desktop object (e.g. when a dead AT-SPI node's parent falls back to the desktop).
+		tried = obj and obj != self.rootNVDAObject and obj != desktop
+		while obj and obj != self.rootNVDAObject and obj != desktop:
 			try:
 				obj.doAction()
 				break
@@ -2793,12 +2795,6 @@ class BrowseModeDocumentTreeInterceptor(
 		paragraph: textInfos.TextInfo,
 		direction: documentBase._Movement,
 	) -> bool:
-		from appModules.kindle import BookPageViewTreeInterceptor
-
-		if isinstance(paragraph._obj(), BookPageViewTreeInterceptor):
-			raise NotImplementedError(
-				"Kindle textInfo implementation is broken and doesn't support this - #16570",
-			)
 		oldParagraph = paragraph.copy()
 		if direction == documentBase._Movement.NEXT:
 			try:

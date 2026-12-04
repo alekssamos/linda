@@ -8,7 +8,7 @@ All Wine integration is implemented externally to Wine (zero Wine source patches
 
 - **32-bit and 64-bit Accessibility (MSAA / `IAccessible` / `IAccessible2` / UIA):** Focus tracking, Win32 standard control enrichment, menus, alerts, live regions, text navigation (`TextInfo` char/word/line/paragraph and caret/selection tracking), and per-executable `AppModule` / architecture identification.
 - **Browse Mode (`WineBuffer`):** Document and web-view navigation inside Windows applications (UIA `Document`/`TextPattern`, `MSHTML`, and `IAccessible2` documents), quick navigation keys, Elements List, forms/focus mode, and table navigation.
-- **NVDA Controller Client (v1–v3, 32-bit and 64-bit):** Full support for `nvdaController_testIfRunning`, `speakText`, `cancelSpeech`, `brailleMessage`, `speakSsml`, `setOnSsmlMarkReachedCallback`, `isSpeaking`, and `getProcessId`. Both application-bundled `nvdaControllerClient{32,64}.dll` (via in-prefix `ncalrpc` endpoint `NvdaCtlr.<session>.<desktop>`) and unbundled applications loading system-installed DLLs are supported.
+- **NVDA Controller Client (v1–v3, 32-bit and 64-bit):** Full support for `nvdaController_testIfRunning`, `speakText`, `cancelSpeech`, `brailleMessage`, `speakSsml`, `setOnSsmlMarkReachedCallback`, `isSpeaking`, and `getProcessId`. Both application-bundled `nvdaControllerClient{32,64}.dll` (via in-prefix `ncalrpc` endpoint `NvdaCtlr.<session>.<desktop>`) and unbundled applications loading system-installed DLLs are supported. While Linda is running, `linda_ncalrpc_host{64,32}.exe` also exposes NVDA's hidden `wxWindowClassNR` / `"NVDA"` window and sets `SPI_SETSCREENREADER` on the interactive desktop so screen-reader libraries such as Tolk detect Linda automatically.
 - **X11 and Wayland:** Works seamlessly on X11 and Wayland (using `linda-keyd` for keyboard input and compositor window tracking).
 
 ## Automatic Fresh-Prefix Activation (Zero Configuration)
@@ -74,8 +74,8 @@ linda --wine-exec %command%
 
 1. Exposes `$XDG_RUNTIME_DIR/linda` read-only inside the container via `PRESSURE_VESSEL_FILESYSTEMS_RO`.
 2. Sets `WINE_HOST_XDG_RUNTIME_DIR` so the Wine bridge locates the host's `wine-bridge.json` (and sets `WINELOADER` if `--wine-loader` is passed).
-3. Prepends `Z:<pe_bin_dir>` to `WINEPATH`.
-4. Mirrors the active `wine-bridge.json` (`LINDA_WINE_BRIDGE_INFO` first, then `$XDG_RUNTIME_DIR/linda/wine-bridge.json`) with mode `0600` into the target prefix's `drive_c/ProgramData/Linda/wine-bridge.json` so `SERVICE_AUTO_START` services honor `--wine-exec` even under `services.exe` env isolation.
+3. Stages Linda's Wine PE binaries (and `nvdaControllerClient` shims if the prefix is initialized) into `drive_c/Program Files/Linda/` (or `$XDG_CACHE_HOME/linda/wine-bin` on a brand-new prefix) without spawning Wine on the host, prepends them to `WINEPATH`, and sets `PROTON_REMOTE_DEBUG_CMD` (unless already set) so Proton launches `linda_wine_bridge64.exe --system --with-ncalrpc` (or `linda_ncalrpc_host32.exe --system` on `win32`) inside the container with its own Wine binary.
+4. Mirrors the active `wine-bridge.json` (`LINDA_WINE_BRIDGE_INFO` first, then `$XDG_RUNTIME_DIR/linda/wine-bridge.json`) with mode `0600` into the target prefix's `drive_c/ProgramData/Linda/wine-bridge.json` so both `PROTON_REMOTE_DEBUG_CMD` helpers and `SERVICE_AUTO_START` services connect cleanly inside isolated containers.
 
 ### Option B: Prefix Setup (`linda --setup-wine`)
 

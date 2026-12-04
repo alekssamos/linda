@@ -23,6 +23,7 @@ What works today in an X11 session:
 * GTK and Qt programs, the MATE desktop, terminals.
 * Firefox, Chromium and Electron programs such as Discord, in browse mode: single letter navigation, the elements list, find, tables, forms and focus mode, live regions, and in Firefox a change of voice when the page changes language.
 * NVDA's keyboard commands in the desktop and laptop layouts, with Insert, Caps Lock or both as the modifier key, which Linda calls the Linda key. Input help, object navigation and the review cursor are there.
+* Virtual Review (`Linda+Ctrl+W`) opens the focused window's accessible text in a read-only dialog. Use the arrow keys to read, Shift with the navigation keys to select, and Ctrl+C to copy. Press Escape or the same shortcut to close.
 * The add-on store. An add-on that keeps to NVDA's own interfaces works. One that calls Windows directly does not and cannot.
 * Scripts that speak through Orca keep working: while Linda runs it answers `PresentMessage` on `org.gnome.Orca.Service`.
 * `linda say`, which speaks one sentence from the command line and exits.
@@ -541,4 +542,4 @@ Linda is free software under the GNU General Public License, version 2 or later,
 Nearly all of Linda is NVDA. The credit for it belongs to NV Access and to the hundreds of people in [contributors.txt](./contributors.txt).
 NVDA is a registered trademark of NV Access Limited.
 
-Linda's built-in Resource Monitor feature (`Linda+Shift+E`) is a native Linux reimplementation inspired by and modelled after the [Resource Monitor add-on for NVDA](https://github.com/kefaslungu/resourceMonitor) (released under the GNU General Public License), by Alex Hall, Joseph Lee, Kefas Lungu, Beqa Gozalishvili, Tuukka Ojala, Ethin Probst, Kevin Derome, Wencong, Jonathan Rodriguez, and other NVDA contributors.
+Linda's Resource Monitor commands (`Linda+Shift+E`) follow the design of the [Resource Monitor add-on for NVDA](https://github.com/kefaslungu/resourceMonitor) by Alex Hall, Joseph Lee, Kefas Lungu, Beqa Gozalishvili, Tuukka Ojala, Ethin Probst, Kevin Derome, Wencong, Jonathan Rodriguez and other NVDA contributors, which is also under the GPL.

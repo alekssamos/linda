@@ -268,3 +268,58 @@ def test_pythonReplPromptImmediateAndOnFullScreen(desktop: DesktopSession):
 
 	desktop.press("ctrl+d")
 	assertExitedCleanly(desktop, nvda)
+
+
+def test_reviewMarkAndCopyInTerminal(desktop: DesktopSession):
+	"""NVDA+F9 / NVDA+F10 in MATE Terminal announces the selected text on the first press
+	and copies the marked text to the clipboard on the double press (issue #92)."""
+	import subprocess
+
+	nvda = startTerminal(desktop, SESSION_CONFIG)
+	run(desktop, "echo alpha beta gamma", "alpha beta gamma", "$")
+
+	# Move the review cursor onto "alpha beta gamma", mark the start, move onto "beta".
+	step(desktop, "KP_Home", "alpha beta gamma")
+	step(desktop, "Insert+F9", "Start marked")
+	step(desktop, "KP_Right", "beta")
+	# First NVDA+F10 selects in GTK 3 VTE and announces the selection rather than staying silent.
+	step(desktop, "Insert+F10", "alpha b selected")
+	# Pressing NVDA+F10 twice copies the marked range ("alpha b", start through current char) to the clipboard.
+	mark = desktop.mark()
+	desktop.press("Insert+F10", "Insert+F10", gap=0.05)
+	desktop.expect("Copied to clipboard: alpha b", since=mark)
+	clip = subprocess.run(
+		["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, check=True
+	)
+	assert clip.stdout == "alpha b", repr(clip.stdout)
+
+	assertExitedCleanly(desktop, nvda)
+
+
+def test_deleteAnnouncesNextCharacterPromptly(desktop: DesktopSession):
+	"""Delete at the shell prompt detects the changed text at the caret without stalling for
+	caretMoveTimeoutMs and announces the next character under the caret, then blank (issue #103)."""
+	nvda = startTerminal(desktop, SESSION_CONFIG)
+	mark = desktop.mark()
+	desktop.typeText("aabc")
+	desktop.expect("a", "a", "b", "c", since=mark)
+	time.sleep(SETTLE)
+
+	step(desktop, "Home", "a")
+	for expected in ("a", "b", "c", "blank"):
+		before = desktop.mark()
+		pressed = time.monotonic()
+		desktop.press("Delete", gap=0)
+		desktop.expect(expected, since=before)
+		records = harness.transcriptRecords().readRecords(nvda.directory / "transcript.jsonl")
+		spoke = next(
+			r["t"]
+			for r in records
+			if r["kind"] == "speak"
+			and r["t"] >= pressed
+			and harness.transcriptRecords().spokenText(r) == expected
+		)
+		assert spoke - pressed < 0.09, f"Delete stalled ({spoke - pressed:.3f}s) for {expected!r}"
+		time.sleep(SETTLE)
+
+	assertExitedCleanly(desktop, nvda)

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
 import api
+import braille
 import config
 import queueHandler
 import speech
@@ -896,6 +897,11 @@ class VteTerminal(EnhancedTermTypedCharSupport):
 		before = self._beforeKey()
 		if before is None or self._cursorIsDrawn():
 			return super()._hasCaretMoved(bookmark, retryInterval, timeout, origWord)
+		beforeText, beforeCaret = before
+		beforeRest: str | None = None
+		if origWord is not None:
+			lineEnd = beforeText.find("\n", beforeCaret)
+			beforeRest = beforeText[beforeCaret : None if lineEnd < 0 else lineEnd]
 		if timeout is None:
 			timeout = config.conf["editableText"]["caretMoveTimeoutMs"] / 1000
 		deadline = time.monotonic() + timeout
@@ -906,8 +912,19 @@ class VteTerminal(EnhancedTermTypedCharSupport):
 				info = self.makeTextInfo(textInfos.POSITION_CARET)
 			except (RuntimeError, NotImplementedError):
 				return (False, None)
-			if info._startOffset != before[1]:
+			if info._startOffset != beforeCaret:
 				return (True, info)
+			if origWord is not None:
+				wordInfo = info.copy()
+				wordInfo.expand(textInfos.UNIT_WORD)
+				if wordInfo.text != origWord:
+					return (True, info)
+				if beforeRest is not None:
+					lineInfo = info.copy()
+					lineInfo.expand(textInfos.UNIT_LINE)
+					lineInfo.setEndPoint(info, "startToStart")
+					if lineInfo.text.rstrip("\n") != beforeRest:
+						return (True, info)
 			if time.monotonic() >= deadline:
 				return (False, info)
 			api.processPendingEvents(processEventQueue=False)
@@ -1279,3 +1296,10 @@ class VteTerminal(EnhancedTermTypedCharSupport):
 			super()._deleteScriptHelper(unit, gesture)
 			return
 		gesture.send()
+
+	def reportSelectionChange(self, oldTextInfo) -> None:
+		api.processPendingEvents(processEventQueue=False)
+		newInfo = self.makeTextInfo(textInfos.POSITION_SELECTION)
+		self._updateSelectionAnchor(oldTextInfo, newInfo)
+		speech.speakSelectionChange(oldTextInfo, newInfo)
+		braille.handler.handleCaretMove(self)

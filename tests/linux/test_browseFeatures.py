@@ -73,6 +73,7 @@ def _openPage(
 	*,
 	workspaceKeysOff: bool = False,
 	config: Path = webSession.BROWSE_CONFIG,
+	env: dict[str, str] | None = None,
 ) -> Iterator[Session]:
 	webSession.requireBrowseLibraries()
 	directory = tmp_path_factory.mktemp(Path(page).stem)
@@ -80,7 +81,7 @@ def _openPage(
 	with DesktopSession(directory / "desktop", windowManager=not ownWindowManager) as desktop:
 		if ownWindowManager:
 			_startWindowManagerWithoutWorkspaceKeys(desktop)
-		nvda = desktop.startNVDA(config)
+		nvda = desktop.startNVDA(config, env=env)
 		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
 		mark = desktop.mark()
 		firefox = webSession.startFirefox(desktop, page)
@@ -158,6 +159,16 @@ class TestLiveRegions:
 		"""An alert that was on the page empty from the start is spoken when text is put into it."""
 		press(live, "Set error", "alert Password is too short")
 
+	def test_alertUnhidden(self, live: Session):
+		"""An alert that was on the page hidden from the start is spoken with its text as it is shown:
+		Firefox gives it the role notification, with xml-roles alert, and says only that it is showing."""
+		press(live, "Unhide alert", "alert Email is not valid")
+
+	def test_textUnhiddenInAnAlert(self, live: Session):
+		"""Text shown inside an alert is spoken, an alert being an assertive live region, though Firefox
+		gives the text no container-live attribute."""
+		press(live, "Unhide alert text", "alert Occupation is required")
+
 	def test_outputElement(self, live: Session):
 		press(live, "Set output", "5")
 
@@ -224,6 +235,34 @@ class TestLiveRegions:
 		time.sleep(2.0)
 		press(live, "Stop log")
 		assert not any(text.startswith("Log line") for text in spoken), spoken
+
+
+@pytest.fixture(scope="class")
+def liveAsNotifications(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
+	yield from _openPage(
+		tmp_path_factory,
+		"featureLive.html",
+		"heading level 1 Live regions",
+		env={"LINDA_ALERTS_AS_NOTIFICATIONS": "1"},
+	)
+
+
+class TestAlertsAsNotifications:
+	"""Firefox 161 gives an element with the alert role the role notification, its xml-roles attribute
+	still saying alert (fixtures/globalPlugins/alertsAsNotifications.py makes the rig's Firefox do so):
+	it is spoken with its text all the same, not as a bare alert."""
+
+	def test_alertAdded(self, liveAsNotifications: Session):
+		press(liveAsNotifications, "Show alert", "alert Name is required")
+
+	def test_textPutIntoAnAlert(self, liveAsNotifications: Session):
+		press(liveAsNotifications, "Set error", "alert Password is too short")
+
+	def test_alertUnhidden(self, liveAsNotifications: Session):
+		press(liveAsNotifications, "Unhide alert", "alert Email is not valid")
+
+	def test_textUnhiddenInAnAlert(self, liveAsNotifications: Session):
+		press(liveAsNotifications, "Unhide alert text", "alert Occupation is required")
 
 
 @pytest.fixture(scope="class")
@@ -295,6 +334,37 @@ class TestTables:
 		stepSaying(tables, "Down", "Player")
 		stepSaying(tables, "Control_L+Alt_L+Down", "Ann")
 		step(tables, "Control_L+Alt_L+Right", "Points column 2 7")
+
+
+@pytest.fixture(scope="class")
+def emptyRowTables(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
+	yield from _openPage(
+		tmp_path_factory,
+		"featureEmptyRowTable.html",
+		"heading level 1 Empty row table",
+		workspaceKeysOff=True,
+	)
+
+
+class TestEmptyRowTables:
+	def test_moveAcrossEmptyRowAndRowspan(self, emptyRowTables: Session):
+		"""Table navigation skips an empty <tr></tr> row instead of reporting 'Edge of table' (issue #102),
+		and moving forward by column into a cell spanned from an earlier row reaches that cell."""
+		requireTableKeys(emptyRowTables)
+		stepSaying(emptyRowTables, "Control_L+Home", "heading level 1 Empty row table")
+		stepSaying(emptyRowTables, "t", "table with 4 rows and 3 columns")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Down", "Alfreds Futterkiste")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Down", "Centro comercial Moctezuma")
+		step(emptyRowTables, "Control_L+Alt_L+Down", "Edge of table")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Up", "Alfreds Futterkiste")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Right", "Maria Anders")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Down", "Francisco Chang")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Up", "Maria Anders")
+		# Second table: moving right from Beta (row 3 col 1) must reach Shared (row 2..3 col 2).
+		stepSaying(emptyRowTables, "t", "table with 3 rows and 2 columns")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Down", "Alpha")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Down", "Beta")
+		stepSaying(emptyRowTables, "Control_L+Alt_L+Right", "Shared")
 
 
 def languagesOf(session: Session, mark: int, text: str) -> list[str | None]:

@@ -226,7 +226,8 @@ def _gtkRowTableColumns(node: Node, tableRole: str, states: frozenset[str]) -> i
 	try:
 		# Native GTK 3 GtkTreeView inherits from GtkWidgetAccessible and sets toolkit=gtk as an
 		# object attribute; custom ATK tables such as LibreOffice's AtkObjectWrapper do not.
-		if c.attributes(node).get("toolkit") != GTK3:
+		if c.attributes(node).get("toolkit") != GTK3 and not handler.isETable(node):
+			# Evolution's lists, its own e-table widget, are read as a GTK 3 tree view is.
 			return None
 		if _ancestorDocumentRole(node) is not None:
 			return None
@@ -238,6 +239,60 @@ def _gtkRowTableColumns(node: Node, tableRole: str, states: frozenset[str]) -> i
 	if columns > GTK_ROW_TABLE_COLUMN_LIMIT:
 		return None
 	return columns
+
+
+#: Controls looked through for the first one of an Evolution Preferences page; a page has a few dozen.
+PREFERENCES_PAGE_SEARCH_LIMIT = 400
+#: Containers that take the keyboard in GTK 3 but are no control to land on.
+_FOCUSABLE_CONTAINER_ROLES = frozenset({"scroll pane", "viewport", "panel", "filler", "scroll bar"})
+
+
+def _evolutionPreferencesPage(node: Node) -> Node | None:
+	"""For a section of the list on the left of Evolution's Preferences window, the page beside it.
+
+	The list item is in a list box in a viewport in a scroll pane, whose only sibling holds the pages.
+	"""
+	c = _client()
+	try:
+		listBox = c.parent(node)
+		if listBox is None or c.role(listBox) != "list box":
+			return None
+		viewport = c.parent(listBox)
+		scrollPane = c.parent(viewport) if viewport is not None else None
+		if scrollPane is None or c.role(scrollPane) != "scroll pane":
+			return None
+		container = c.parent(scrollPane)
+		if container is None or c.childCount(container) != 2:
+			return None
+		from linuxPlatform import processes
+
+		if processes.getAppName(handler.processIDOf(node)) != "evolution":
+			return None
+		page = next((child for child in childNodes(container) if child != scrollPane), None)
+		return page if page is not None and c.role(page) == "panel" else None
+	except NodeGone:
+		return None
+
+
+def _firstControlIn(node: Node) -> Node | None:
+	"""The first control in node, depth first, that takes the keyboard."""
+	c = _client()
+	seen = 0
+	stack = [node]
+	while stack and seen < PREFERENCES_PAGE_SEARCH_LIMIT:
+		current = stack.pop()
+		seen += 1
+		states = c.states(current)
+		if "showing" not in states:
+			continue
+		if (
+			current != node
+			and {"focusable", "sensitive"} <= states
+			and c.role(current) not in _FOCUSABLE_CONTAINER_ROLES
+		):
+			return current
+		stack.extend(reversed(childNodes(current, states)))
+	return None
 
 
 def _descendantText(node: Node) -> str:
@@ -353,6 +408,8 @@ class AtSpi(NVDAObject):
 			clsList.append(TableRowItem)
 		elif role == Role.LISTITEM and self.atspiRole == "icon":
 			clsList.append(IconItem)
+		elif role == Role.LISTITEM and self.atspiRole == "list item" and _evolutionPreferencesPage(self.node):
+			clsList.append(EvolutionPreferencesSection)
 		elif role == Role.TABLECELL:
 			if self._isSpreadsheetCell:
 				clsList.append(SpreadsheetCell)
@@ -669,6 +726,13 @@ class AtSpi(NVDAObject):
 		return (parent, tableRole, columns)
 
 	def _get_roleText(self) -> str | None:
+		if self.atspiRole == "extended":
+			try:
+				localized = _client().localizedRoleName(self.node).strip()
+			except NodeGone:
+				localized = ""
+			if localized and localized.lower() != "extended":
+				return localized
 		if self.role == Role.UNKNOWN and self.atspiRole not in ("unknown", "invalid"):
 			return self.atspiRole
 		return super().roleText
@@ -1151,8 +1215,8 @@ class AtSpi(NVDAObject):
 		try:
 			if not _client().doAction(self.node, index):
 				raise NotImplementedError
-		except NodeGone:
-			raise NotImplementedError from None
+		except NodeGone as exc:
+			raise NotImplementedError from exc
 
 	def _get_selectionContainer(self):
 		parent = self.atspiParentNode
@@ -1422,11 +1486,33 @@ class TableRowItem(AtSpi):
 		try:
 			if rowTable is None or rowTable[2] <= 1:
 				return self._cellText(self.node)
-			table, _tableRole, columns = rowTable
+			table, tableRole, columns = rowTable
 			row, column = _client().cellPosition(self.node)
+			if tableRole == "tree" and self.toolkit == QT and column > 0:
+				# A Qt tree that moves its current cell along the row, as TeamTalk's channel list does with
+				# the left and right arrows, focuses that cell: the row would read the same in every column.
+				return self._columnText(table, column)
 			return self._rowText(table, row, column, min(columns, ROW_COLUMN_LIMIT))
 		except NodeGone:
 			return ""
+
+	@staticmethod
+	def _reportColumnHeaders() -> bool:
+		import config
+		from config.configFlags import ReportTableHeaders
+
+		return config.conf["documentFormatting"]["reportTableHeaders"] in (
+			ReportTableHeaders.ROWS_AND_COLUMNS,
+			ReportTableHeaders.COLUMNS,
+		)
+
+	def _columnText(self, table: Node, column: int) -> str:
+		"""The focused cell's text, behind its column's header as _rowText gives it."""
+		text = self._cellText(self.node)
+		header = _client().columnHeader(table, column)
+		if text and header and self._reportColumnHeaders() and text != header:
+			return f"{header}: {text}"
+		return text
 
 	def _cellText(self, cell: Node) -> str:
 		c = _client()
@@ -1444,14 +1530,8 @@ class TableRowItem(AtSpi):
 		text stands in for its column's only when the table gives nothing there, and is added where no
 		column already holds it.
 		"""
-		import config
-		from config.configFlags import ReportTableHeaders
-
 		c = _client()
-		withHeaders = config.conf["documentFormatting"]["reportTableHeaders"] in (
-			ReportTableHeaders.ROWS_AND_COLUMNS,
-			ReportTableHeaders.COLUMNS,
-		)
+		withHeaders = self._reportColumnHeaders()
 		ownText = self._cellText(self.node)
 		cellTexts: list[str] = []
 		for column in range(columns):
@@ -1466,10 +1546,14 @@ class TableRowItem(AtSpi):
 		for column, text in enumerate(cellTexts):
 			if not text:
 				continue
+			header = c.columnHeader(table, column)
+			# An icon column may give its own header as its text whatever it shows, as Evolution's
+			# attachment and flag columns do on every message: that says nothing.
+			if text == header:
+				continue
 			# The first column with text names the row, as a Windows list view's first column does; a
 			# column of check boxes before it has none.
-			header = c.columnHeader(table, column) if withHeaders and texts else ""
-			texts.append(f"{header}: {text}" if header else text)
+			texts.append(f"{header}: {text}" if header and withHeaders and texts else text)
 		return "; ".join(texts)
 
 	def _get_positionInfo(self) -> dict[str, int]:
@@ -1485,6 +1569,12 @@ class TableRowItem(AtSpi):
 
 	def _get_states(self) -> set[State]:
 		states = super().states
+		rowTable = self._rowTable
+		if rowTable is not None and handler.isETable(rowTable[0]):
+			# Evolution's list never marks a row selected, the one its cursor is on included, though it
+			# calls every row selectable, so each would be said to be not selected.
+			states.discard(State.SELECTABLE)
+			return states
 		# GTK 3 says nothing of a row being selectable; it is, and NVDA leaves the selection of a
 		# selectable item unsaid.
 		states.add(State.SELECTABLE)
@@ -1728,3 +1818,27 @@ class Desktop(AtSpi):
 
 		width, height = wx.GetDisplaySize()
 		return RectLTWH(0, 0, width, height)
+
+
+class EvolutionPreferencesSection(AtSpi):
+	"""A section in the list on the left of Evolution's Preferences window.
+
+	GTK 3's list box moves Tab from row to row, and selecting a row switches the page, so tabbing walked
+	every section and always landed on the last one's page. Tab and Shift+Tab here go to the current
+	section's page instead, kept from Evolution as a global plugin's keys are.
+	"""
+
+	keepsGesturesFromApplication = True
+
+	def script_toPage(self, gesture) -> None:
+		c = _client()
+		try:
+			page = _evolutionPreferencesPage(self.node)
+			target = _firstControlIn(page) if page is not None else None
+			if target is not None and c.grabFocus(target):
+				return
+		except NodeGone:
+			pass
+		gesture.send()
+
+	__gestures: ClassVar[dict[str, str]] = {"kb:tab": "toPage", "kb:shift+tab": "toPage"}
