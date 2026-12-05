@@ -155,6 +155,9 @@ def waitForLog(nvda: harness.Launch, text: str, timeout: float = 10) -> None:
 def assertExitedCleanly(nvda: harness.Launch) -> None:
 	assert nvda.process.returncode == 0, nvda.describe()
 	nvda.assertClean(logNames=("nvda.log",))
+	# wxPython's deprecations are logged as warnings, which the clean check lets through: the Speech
+	# panel's speech modes list was set through a property wxPython has deprecated.
+	assert "wxPyDeprecationWarning" not in nvda.text("nvda.log"), nvda.text("nvda.log")[-4000:]
 	# The harness allows this report, which a person starting NVDA from a terminal used to see.
 	assert "AutoSettings.__del__" not in nvda.text("stderr.txt"), nvda.text("stderr.txt")
 
@@ -576,6 +579,23 @@ def test_symbolsScrolledIntoViewAreReadWithTheirPlaceInTheWholeList(desktop: Des
 	arrow("End", count)
 	arrow("Home", 1)
 	step(desktop, "Escape", *AT_START)
+	desktop.close()
+	assertExitedCleanly(nvda)
+
+
+def test_firstLetterNavigationIsTurnedOffInKeyboardSettings(desktop: DesktopSession, tmp_path: Path):
+	"""The Keyboard settings' check box for first-letter navigation in lists and trees (issue 130), on
+	by default, and saved as turned off."""
+	nvda = start(desktop, sessionConfig(tmp_path / "config"))
+	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
+	step(desktop, "Insert+control+k", "Linda Settings: Keyboard (normal configuration) dialog…")
+	time.sleep(SETTLE)
+	# A check box's mnemonic toggles it, as on Windows: on by default, it is now off.
+	step(desktop, "alt+f", "First-letter navigation in lists and trees check box not checked Alt plus F")
+	step(desktop, "Return", *AT_START)
+	step(desktop, "Insert+control+c", "Configuration saved")
+	saved = savedConfig(nvda)
+	assert "firstLetterNavigation = False" in saved, saved
 	desktop.close()
 	assertExitedCleanly(nvda)
 

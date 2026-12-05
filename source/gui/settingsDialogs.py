@@ -1719,9 +1719,9 @@ class VoiceSettingsPanel(AutoSettingsMixin, SettingsPanel):
 		)
 		self.bindHelpEvent("SpeechModesDisabling", self.speechModesList)
 		excludedModes = config.conf["speech"]["excludedSpeechModes"]
-		self.speechModesList.Checked = [
-			mIndex for mIndex in range(len(self._allSpeechModes)) if mIndex not in excludedModes
-		]
+		self.speechModesList.SetCheckedItems(
+			[mIndex for mIndex in range(len(self._allSpeechModes)) if mIndex not in excludedModes],
+		)
 		self.speechModesList.Bind(wx.EVT_CHECKLISTBOX, self._onSpeechModesListChange)
 		self.speechModesList.Select(0)
 
@@ -1917,6 +1917,15 @@ class KeyboardSettingsPanel(SettingsPanel):
 		self.bindHelpEvent("KeyboardSettingsSpeechInteruptForEnter", self.speechInterruptForEnterCheckBox)
 		self._controllerInterrupt = controllerSettings.ControllerInterruptControls(self, sHelper)
 
+		# Translators: This is the label for a checkbox in the keyboard settings panel. When checked, a
+		# letter typed on an item of a list, tree or icon view, as in a file manager, moves to the next
+		# item whose name it begins, as in Windows, instead of opening the program's own search box.
+		firstLetterNavigationText = _("&First-letter navigation in lists and trees")
+		self.firstLetterNavigationCheckBox = sHelper.addItem(
+			wx.CheckBox(self, label=firstLetterNavigationText),
+		)
+		self.firstLetterNavigationCheckBox.SetValue(config.conf["keyboard"]["firstLetterNavigation"])
+
 		# Translators: This is the label for a checkbox in the
 		# keyboard settings panel.
 		allowSkimReadingInSayAllText = _("Allow skim &reading in Say All")
@@ -2001,6 +2010,7 @@ class KeyboardSettingsPanel(SettingsPanel):
 		)
 		config.conf["keyboard"]["speechInterruptForEnter"] = self.speechInterruptForEnterCheckBox.IsChecked()
 		self._controllerInterrupt.save()
+		config.conf["keyboard"]["firstLetterNavigation"] = self.firstLetterNavigationCheckBox.IsChecked()
 		config.conf["keyboard"]["allowSkimReadingInSayAll"] = self.skimReadingInSayAllCheckBox.IsChecked()
 		config.conf["keyboard"]["beepForLowercaseWithCapslock"] = self.beepLowercaseCheckBox.IsChecked()
 		config.conf["keyboard"]["speakCommandKeys"] = self.commandKeysCheckBox.IsChecked()

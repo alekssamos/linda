@@ -92,7 +92,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 class Reader:
 	"""NVDA beside the applications of a desktop, given commands and listened to."""
 
-	def __init__(self, desktop: DesktopSession, directory: Path) -> None:
+	def __init__(self, desktop: DesktopSession, directory: Path, config: str = CONFIG) -> None:
 		self.desktop = desktop
 		hooks = directory / "hooks"
 		(hooks / "globalPlugins").mkdir(parents=True)
@@ -100,10 +100,10 @@ class Reader:
 		(hooks / "globalPlugins" / "objectsDriver.py").write_text(DRIVER_PLUGIN)
 		self.fifo = directory / "commands.fifo"
 		os.mkfifo(self.fifo)
-		config = directory / "nvda.ini"
-		config.write_text(CONFIG)
+		configPath = directory / "nvda.ini"
+		configPath.write_text(config)
 		self.launch = desktop.startNVDA(
-			config,
+			configPath,
 			env={
 				"LINDA_TEST_HOOKS_DIR": str(hooks),
 				"LINDA_OBJECTS_FIFO": str(self.fifo),
@@ -420,6 +420,18 @@ def test_gtk4StatusBarAndListItems(desktop: DesktopSession, tmp_path: Path):
 	nvda.step(_press(desktop, "Down"), "Item 1 1 of 5")
 	nvda.step(_press(desktop, "Down"), "Item 2 2 of 5")
 	nvda.step(lambda: nvda.gesture("NVDA+end"), "Ready")
+	nvda.exitCleanly()
+
+
+def test_gtkIconViewItemsAreNamedByTheirCaptions(desktop: DesktopSession, tmp_path: Path):
+	"""GTK's icon view leaves its items unnamed, with the caption each shows in its text."""
+	_startApp(desktop, "firstLetter", "First letter window")
+	nvda = Reader(desktop, tmp_path)
+	desktop.expect("Start button", since=0, timeout=STARTUP_TIMEOUT)
+	nvda.settle(0)
+	nvda.step(_press(desktop, "Tab"), "list", "Apples 1 of 7")
+	nvda.step(_press(desktop, "Tab"), "list", "Ant 1 of 4")
+	nvda.step(_press(desktop, "Right"), "Bee 2 of 4")
 	nvda.exitCleanly()
 
 
