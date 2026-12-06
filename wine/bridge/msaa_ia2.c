@@ -100,6 +100,28 @@ typedef struct {
 	const LindaIAccessible2Vtbl *lpVtbl;
 } LindaIAccessible2;
 
+static const GUID LINDA_IID_IAccessibleAction = {
+	0xB70D9F59, 0x3B5A, 0x4DBA, {0xAB, 0x9E, 0x22, 0x01, 0x2F, 0x60, 0x7D, 0xF5}
+};
+
+typedef struct LindaIA2ActionVtbl {
+	HRESULT(STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppvObject);
+	ULONG(STDMETHODCALLTYPE *AddRef)(void *This);
+	ULONG(STDMETHODCALLTYPE *Release)(void *This);
+	HRESULT(STDMETHODCALLTYPE *nActions)(void *This, long *nActions);
+	HRESULT(STDMETHODCALLTYPE *doAction)(void *This, long actionIndex);
+	HRESULT(STDMETHODCALLTYPE *get_description)(void *This, long actionIndex, BSTR *description);
+	HRESULT(STDMETHODCALLTYPE *get_keyBinding)(
+		void *This, long actionIndex, long nMaxBinding, BSTR **keyBindings, long *nBindings
+	);
+	HRESULT(STDMETHODCALLTYPE *get_name)(void *This, long actionIndex, BSTR *name);
+	HRESULT(STDMETHODCALLTYPE *get_localizedName)(void *This, long actionIndex, BSTR *localizedName);
+} LindaIA2ActionVtbl;
+
+typedef struct {
+	const LindaIA2ActionVtbl *lpVtbl;
+} LindaIA2Action;
+
 #ifndef NAVDIR_FIRSTCHILD
 #define NAVDIR_FIRSTCHILD 7
 #endif
@@ -274,6 +296,30 @@ static void query_ia2_service(IServiceProvider *psp, const IID *riid, void **out
 		}
 		raw->lpVtbl->Release(raw);
 	}
+}
+
+/* The IAccessibleAction an object implements, or NULL. Some IA2 providers (notably Wine-gecko)
+   publish it through the IServiceProvider only; others offer it from the accessible object. */
+static LindaIA2Action *acquire_ia2_action(IAccessible *pacc) {
+	LindaIA2Action *action = NULL;
+	if (!pacc) {
+		return NULL;
+	}
+	IServiceProvider *psp = NULL;
+	if (
+		SUCCEEDED(pacc->lpVtbl->QueryInterface(pacc, &IID_IServiceProvider, (void **)&psp)) &&
+		psp
+	) {
+		query_ia2_service(psp, &LINDA_IID_IAccessibleAction, (void **)&action);
+		psp->lpVtbl->Release(psp);
+	}
+	if (
+		!action &&
+		FAILED(pacc->lpVtbl->QueryInterface(pacc, &LINDA_IID_IAccessibleAction, (void **)&action))
+	) {
+		action = NULL;
+	}
+	return action;
 }
 
 static void query_ia2_services(
@@ -745,8 +791,26 @@ bool msaa_do_action(const bridge_cached_obj_t *obj, int32_t action_index) {
 		vc.vt = VT_I4;
 		vc.lVal = obj_copy.child_id;
 		HRESULT hr = pacc->lpVtbl->accDoDefaultAction(pacc, vc);
-		pacc->lpVtbl->Release(pacc);
 		if (hr == S_OK) {
+			pacc->lpVtbl->Release(pacc);
+			return true;
+		}
+		/* Gecko's links implement IAccessibleAction but leave accDoDefaultAction failing, so a
+		   link opened from object navigation used to fall through to a mouse click or fail. */
+		bool done = false;
+		LindaIA2Action *action = acquire_ia2_action(pacc);
+		if (action) {
+			long count = 0;
+			if (
+				SUCCEEDED(action->lpVtbl->nActions(action, &count)) &&
+				action_index >= 0 && action_index < count
+			) {
+				done = SUCCEEDED(action->lpVtbl->doAction(action, action_index));
+			}
+			action->lpVtbl->Release(action);
+		}
+		pacc->lpVtbl->Release(pacc);
+		if (done) {
 			return true;
 		}
 	}

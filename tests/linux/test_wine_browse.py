@@ -906,6 +906,8 @@ BROWSE_IA2_DEMO_C = r"""
 
 static const GUID MY_IID_IAccessible2 =
 	{0xE89F726E, 0xC4F4, 0x4c19, {0xBB, 0x19, 0xB6, 0x47, 0xD7, 0xFA, 0x84, 0x78}};
+static const GUID MY_IID_IAccessibleAction =
+	{0xB70D9F59, 0x3B5A, 0x4DBA, {0xAB, 0x9E, 0x22, 0x01, 0x2F, 0x60, 0x7D, 0xF5}};
 
 #ifndef IA2_ROLE_HEADING
 #define IA2_ROLE_HEADING 0x413
@@ -986,6 +988,22 @@ typedef struct {
 	HRESULT (STDMETHODCALLTYPE *get_attributes)(void *This, BSTR *attributes);
 } MyIA2Vtbl;
 
+typedef struct {
+	HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+	ULONG (STDMETHODCALLTYPE *AddRef)(void *This);
+	ULONG (STDMETHODCALLTYPE *Release)(void *This);
+	HRESULT (STDMETHODCALLTYPE *nActions)(void *This, long *nActions);
+	HRESULT (STDMETHODCALLTYPE *doAction)(void *This, long actionIndex);
+	HRESULT (STDMETHODCALLTYPE *get_description)(void *This, long actionIndex, BSTR *description);
+	HRESULT (STDMETHODCALLTYPE *get_keyBinding)(
+		void *This, long actionIndex, long nMaxBinding, BSTR **keyBindings, long *nBindings
+	);
+	HRESULT (STDMETHODCALLTYPE *get_name)(void *This, long actionIndex, BSTR *name);
+	HRESULT (STDMETHODCALLTYPE *get_localizedName)(
+		void *This, long actionIndex, BSTR *localizedName
+	);
+} MyIA2ActionVtbl;
+
 struct DemoAcc {
 	const MyIA2Vtbl *lpVtbl;
 	const MyServiceProviderVtbl *spVtbl;
@@ -998,7 +1016,10 @@ struct DemoAcc {
 	wchar_t value[256];
 	const wchar_t *attrs;
 	const wchar_t *def_action;
-	int action_kind; /* 1=status link, 2=toggle chk */
+	int action_kind; /* 1=status link, 2=toggle chk, 4=IA2 action only */
+	struct {
+		const MyIA2ActionVtbl *lpVtbl;
+	} action_if;
 	DemoAcc *parent;
 	DemoAcc *children[16];
 	int child_count;
@@ -1009,6 +1030,10 @@ static int g_node_count = 0;
 
 static DemoAcc *acc_from_sp(void *sp) {
 	return (DemoAcc *)((char *)sp - offsetof(DemoAcc, spVtbl));
+}
+
+static DemoAcc *acc_from_action(void *action) {
+	return (DemoAcc *)((char *)action - offsetof(DemoAcc, action_if));
 }
 
 static HRESULT STDMETHODCALLTYPE sp_qi(void *This, REFIID riid, void **ppv) {
@@ -1050,6 +1075,11 @@ static HRESULT STDMETHODCALLTYPE acc_qi(void *This, REFIID riid, void **ppv) {
 	}
 	if (IsEqualIID(riid, &IID_IServiceProvider)) {
 		*ppv = &d->spVtbl;
+		d->lpVtbl->AddRef(d);
+		return S_OK;
+	}
+	if (IsEqualIID(riid, &MY_IID_IAccessibleAction) && d->action_kind == 4) {
+		*ppv = &d->action_if;
 		d->lpVtbl->AddRef(d);
 		return S_OK;
 	}
@@ -1255,6 +1285,57 @@ static HRESULT STDMETHODCALLTYPE ia2_attrs(void *This, BSTR *pb) {
 	return S_OK;
 }
 
+/* IAccessibleAction: stands in for a gecko link, whose accDoDefaultAction fails while its
+   IAccessibleAction::doAction works. */
+static HRESULT STDMETHODCALLTYPE act_qi(void *This, REFIID riid, void **ppv) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->QueryInterface(d, riid, ppv);
+}
+static ULONG STDMETHODCALLTYPE act_addref(void *This) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->AddRef(d);
+}
+static ULONG STDMETHODCALLTYPE act_release(void *This) {
+	DemoAcc *d = acc_from_action(This);
+	return d->lpVtbl->Release(d);
+}
+static HRESULT STDMETHODCALLTYPE act_n(void *This, long *nActions) {
+	(void)This;
+	if (!nActions) return E_POINTER;
+	*nActions = 1;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE act_do(void *This, long actionIndex) {
+	DemoAcc *d = acc_from_action(This);
+	if (actionIndex != 0 || d->action_kind != 4) return S_FALSE;
+	wcsncpy(g_status, L"IA2 Action Done", 127);
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE act_desc(void *This, long i, BSTR *b) {
+	(void)This; (void)i;
+	if (b) *b = NULL;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE act_bind(void *This, long i, long m, BSTR **b, long *n) {
+	(void)This; (void)i; (void)m;
+	if (b) *b = NULL;
+	if (n) *n = 0;
+	return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE act_name(void *This, long i, BSTR *b) {
+	(void)This; (void)i;
+	if (!b) return E_POINTER;
+	*b = SysAllocString(L"click");
+	return *b ? S_OK : E_OUTOFMEMORY;
+}
+static HRESULT STDMETHODCALLTYPE act_lname(void *This, long i, BSTR *b) {
+	return act_name(This, i, b);
+}
+
+static const MyIA2ActionVtbl g_action_vtbl = {
+	act_qi, act_addref, act_release, act_n, act_do, act_desc, act_bind, act_name, act_lname
+};
+
 static const MyIA2Vtbl g_ia2_vtbl = {
 	acc_qi, acc_addref, acc_release, acc_gtic, acc_gti, acc_gidon, acc_invoke,
 	acc_parent, acc_child_count, acc_child, acc_name, acc_value, acc_desc, acc_role,
@@ -1287,6 +1368,7 @@ static DemoAcc *mk(
 	d->attrs = attrs;
 	d->def_action = def_act;
 	d->action_kind = action_kind;
+	d->action_if.lpVtbl = &g_action_vtbl;
 	g_nodes[g_node_count++] = d;
 	return d;
 }
@@ -1344,6 +1426,19 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(doc, btn);
 	add_child(doc, edt);
 	add_child(doc, chk);
+	/* accDoDefaultAction fails; only IAccessibleAction::doAction works. */
+	add_child(
+		doc,
+		mk(
+			ROLE_SYSTEM_LINK,
+			ROLE_SYSTEM_LINK,
+			STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+			L"IA2 Action Link",
+			NULL,
+			L"jump",
+			4
+		)
+	);
 	add_child(doc, lst);
 	add_child(doc, tbl);
 	return doc;
@@ -3813,6 +3908,90 @@ def test_wine_vbuf_get_node_id_and_ia2_materialize(
 			)
 			assert roundtrip["ok"] is True
 			assert int(roundtrip["nodeId"]) == linkNodeId
+		finally:
+			bridge.close()
+
+
+def _render_ia2_demo_and_locate(
+	bridge: Any,
+	sess: Any,
+	fixture: Path,
+	needles: tuple[str, ...] = (),
+) -> tuple[int, str, dict[str, int]]:
+	"""Render the IA2 demo and map each text needle to its control-field node."""
+	import ctypes
+
+	from linuxPlatform import vbufLib
+	from linuxPlatform.wine.vbuf import decodeStreamPayload
+
+	bridge.spawn(fixture)
+	fgSnap = bridge.pumpUntil(
+		lambda: next(
+			(
+				e
+				for e in reversed(bridge.a11yEvents)
+				if (e.get("snapshot") or {}).get("windowClassName") == "LindaBrowseIa2Demo"
+				or "Wine Browse IA2 Demo" in ((e.get("snapshot") or {}).get("name") or "")
+			),
+			None,
+		),
+	)
+	ia2Hwnd = int(fgSnap.get("hwnd") or fgSnap["snapshot"]["hwnd"])
+	res = sess.call("vbuf.render", {"hwnd": ia2Hwnd, "api": "ia2"}, timeout=10.0)
+	assert res["ok"] is True
+	dh = int(res["docHandle"])
+	stream = decodeStreamPayload(res)
+	ids: dict[str, int] = {}
+	handle = vbufLib.create()
+	assert handle
+	try:
+		vbufLib.build(handle, stream)
+		lib = vbufLib.lib()
+		fullText = vbufLib.VBuf_getTextInRange(handle, 0, lib.VBuf_getTextLength(handle), False) or ""
+		for needle in needles:
+			sOff = ctypes.c_int()
+			eOff = ctypes.c_int()
+			dhOut = ctypes.c_int()
+			idOut = ctypes.c_int()
+			nodeOut = ctypes.c_uint64()
+			assert lib.VBuf_locateControlFieldNodeAtOffset(
+				handle,
+				fullText.index(needle),
+				ctypes.byref(sOff),
+				ctypes.byref(eOff),
+				ctypes.byref(dhOut),
+				ctypes.byref(idOut),
+				ctypes.byref(nodeOut),
+			)
+			ids[needle] = int(idOut.value)
+	finally:
+		vbufLib.destroy(handle)
+	return dh, fullText, ids
+
+
+def test_wine_ia2_link_action_fallback(
+	tmp_path: Path,
+	wineBrowsePrefix: Path,
+	wineBrowseBuild: Path,
+	browseFixtures: dict[tuple[str, str], Path],
+) -> None:
+	"""A link whose accDoDefaultAction fails is activated through IAccessibleAction."""
+	_ensureSourceOnPath()
+
+	with _browseSession(tmp_path / "desktop"):
+		bridge = _DirectWineBridge(tmp_path, wineBrowsePrefix, wineBrowseBuild)
+		try:
+			sess = bridge.waitSession()
+			dh, text, ids = _render_ia2_demo_and_locate(
+				bridge, sess, browseFixtures[("ia2", "x64")], ("IA2 Action Link",)
+			)
+			assert "IA2 Action Link" in text
+			actRes = sess.call(
+				"a11y.doAction",
+				{"id": f"vb:{dh}:{ids['IA2 Action Link']}"},
+				timeout=5.0,
+			)
+			assert actRes["ok"] is True
 		finally:
 			bridge.close()
 
