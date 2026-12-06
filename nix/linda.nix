@@ -293,7 +293,9 @@ stdenv.mkDerivation {
         exit 1
       fi
       for name in ${lib.escapeShellArgs callerVariablesCleared}; do
-        if grep -qF "\"$name=" python.log; then
+        # The launcher names a directory of its own in LD_LIBRARY_PATH, so the variable reaches
+        # Python by design; what must not reach it is the caller's value, injected above.
+        if grep -qE "\"$name=[^\"]*/caller\"" python.log; then
           echo "error: $program hands Python the caller's $name"
           exit 1
         fi
