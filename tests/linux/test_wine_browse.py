@@ -45,6 +45,18 @@ WORKSPACE_KEYS_OFF = "[org/mate/marco/global-keybindings]\n" + "".join(
 )
 
 
+def _assert_spokenOnce(desktop: DesktopSession, mark: int, phrase: str) -> None:
+	"""Quick navigation must report an item once.
+
+	A control field whose name is its own content (a link, a button) is already read
+	through the field's text; carrying accName as the field's name attribute makes speech
+	speak it again on quick navigation and focus, right before the text.
+	"""
+	time.sleep(0.6)
+	joined = "\n".join(desktop.spokenSince(mark))
+	assert joined.count(phrase) == 1, f"NVDA spoke {phrase!r} {joined.count(phrase)} times: {joined!r}"
+
+
 def _step(desktop: DesktopSession, key: str, *expected: str, timeout: float = 8.0) -> int:
 	mark = desktop.mark()
 	desktop.press(key)
@@ -2467,8 +2479,10 @@ def test_wine_uia_browse_mode_full(
 
 		_step(desktop, "d", "Main Nav", "navigation")
 		_step(desktop, "Control_L+Home", "Main Heading")
-		_step(desktop, "k", "Example Link", "link")
-		_step(desktop, "k", "Visited Link")
+		mark = _step(desktop, "k", "Example Link", "link")
+		_assert_spokenOnce(desktop, mark, "Example Link")
+		mark = _step(desktop, "k", "Visited Link")
+		_assert_spokenOnce(desktop, mark, "Visited Link")
 		_step(desktop, "Shift+k", "Example Link")
 		_step(desktop, "Control_L+Home", "Main Heading")
 		_step(desktop, "u", "Example Link")
@@ -2593,8 +2607,10 @@ def test_wine_ia2_browse_mode_core(
 		_step(desktop, "Control_L+Home", "Title")
 		_step(desktop, "q", "Quote text.")
 		_step(desktop, "g", "Icon", "graphic")
-		_step(desktop, "k", "Link", "link")
-		_step(desktop, "b", "Button", "button")
+		mark = _step(desktop, "k", "Link", "link")
+		_assert_spokenOnce(desktop, mark, "Link")
+		mark = _step(desktop, "b", "Button", "button")
+		_assert_spokenOnce(desktop, mark, "Button")
 		_step(desktop, "e", "Input")
 		_step(desktop, "x", "Agree", "check box")
 		_step(desktop, "space", "checked")

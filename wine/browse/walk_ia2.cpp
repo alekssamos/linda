@@ -610,7 +610,11 @@ void walk_ia2_node(
 			role == NVDA_ROLE_SLIDER || role == NVDA_ROLE_SPINBUTTON) {
 			attrs.push_back({L"alwaysReportName", L"true"});
 		}
-	} else if (!name.empty() && (role == NVDA_ROLE_BUTTON || role == NVDA_ROLE_LINK || role == NVDA_ROLE_GRAPHIC)) {
+	} else if (!name.empty() && role == NVDA_ROLE_GRAPHIC) {
+		/* A graphic's name is the only text it has, but the Elements list labels it by the
+		   name attribute, so keep that one. A link or button is labelled by its content
+		   instead; carrying the name as well makes speech repeat it: control field names
+		   are spoken on focus and quick navigation, right before the field's own text. */
 		attrs.push_back({L"name", name});
 	}
 
