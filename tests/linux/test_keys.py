@@ -613,6 +613,42 @@ def test_nvdaChordJustAfterTheFocusMovesIsNVDAs(desktop: DesktopSession, keyboar
 	desktop.nvda.waitForExit(20)
 
 
+def test_theFocusMovingInAChordLeavesTheXServerUp(
+	desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path
+):
+	"""A key NVDA has no command for, typed with the NVDA key, is passed on, and every key of the
+	window is grabbed for as long as the NVDA key is held. The focus moving meanwhile, as to Pluma's
+	Find dialog, let go of the window's grabs of keys with given modifiers while that grab was still
+	there, and Xorg 21.1 crashed, ending the session (issue 145): DeletePassiveGrabFromList gives
+	CreateGrab a core event mask for an XI2 grab of any key with any modifier."""
+	app = tmp_path / "entry.py"
+	app.write_text(ENTRY_APP)
+	titles = ("Left entry", "Right entry")
+	for title in titles:
+		started = desktop.startApp([sys.executable, str(app), title], title=title)
+		assert started.stdout.readline().strip() == "ready"
+	config = tmp_path / "nvda.ini"
+	config.write_text(configText("desktop", 6))
+	desktop.startNVDA(config)
+	desktop.expect(titles[-1], since=0, timeout=STARTUP_TIMEOUT)
+	time.sleep(1)
+	keyboard.down("Insert")
+	# NVDA has no command on z: it is passed on, and the chord takes every key from here.
+	keyboard.press("z")
+	time.sleep(0.3)
+	subprocess.run(["wmctrl", "-F", "-a", titles[0]], check=True, capture_output=True)
+	time.sleep(1)
+	keyboard.up("Insert")
+	time.sleep(0.5)
+	# The X server is still there, and NVDA's keys with it.
+	subprocess.run(["xdotool", "getactivewindow"], check=True, capture_output=True, timeout=10)
+	mark = desktop.mark()
+	desktop.press("Insert+t")
+	desktop.expect(titles[0], since=mark)
+	desktop.nvda.process.terminate()
+	desktop.nvda.waitForExit(20)
+
+
 @pytest.mark.parametrize("layoutName", LAYOUTS)
 def test_numpadReviewKeyLeavesTheCaret(desktop: DesktopSession, tmp_path: Path, layoutName: str):
 	keys = KeySession(desktop, tmp_path, layoutName)
@@ -777,6 +813,96 @@ def test_polishAltGrLettersAreTyping(desktop: DesktopSession, tmp_path: Path):
 		assert "alt+a" not in log and "alt+l" not in log
 	finally:
 		subprocess.run(["setxkbmap", "us"], check=True)
+
+
+def test_deadKeysAreTyping(desktop: DesktopSession, tmp_path: Path):
+	"""A dead key, as the apostrophe of us(intl), types nothing itself but puts its accent into the next
+	character, and is masked in the log as typing, as that character is."""
+	subprocess.run(["setxkbmap", "us", "-variant", "intl"], check=True)
+	try:
+		keys = KeySession(desktop, tmp_path, "desktop")
+		desktop.press("dead_acute", "e", "dead_circumflex", "o")
+		time.sleep(0.3)
+		assert entryState()[0] == "éô"
+		launch = keys.quit()
+		launch.assertClean(logNames=("nvda.log",))
+		inputs = [line for line in launch.text("nvda.log").splitlines() if "Input: kb(" in line]
+		# Tab, which the session presses to reach the field, is a command and is named.
+		typed = [line for line in inputs if line.endswith("Input: kb(desktop):(typing key)")]
+		named = [line for line in inputs if line not in typed and not line.endswith(":tab")]
+		assert named == [] and len(typed) >= 4, inputs
+	finally:
+		subprocess.run(["setxkbmap", "us"], check=True)
+
+
+def _setRulesNames(value: bytes) -> bytes:
+	"""Set the root window's _XKB_RULES_NAMES, which setxkbmap sets, to value, and return what it was."""
+	connection = display.Display()
+	try:
+		root = connection.screen().root
+		atom = connection.intern_atom("_XKB_RULES_NAMES")
+		before = root.get_full_property(atom, 0)
+		root.change_property(atom, connection.intern_atom("STRING"), 8, value)
+		connection.sync()
+		return bytes(before.value) if before is not None else b""
+	finally:
+		connection.close()
+
+
+def test_aLayoutThatCannotBeReadLeavesTheKeysRead(desktop: DesktopSession, tmp_path: Path):
+	"""A layout the X server names that xkbcommon has no data for, as a custom one, leaves the keys read
+	in the layout before: NVDA's own keys go on working, and typing reaches the field."""
+	keys = KeySession(desktop, tmp_path, "desktop")
+	before = _setRulesNames(b"evdev\0pc105\0nosuchlayout\0\0\0")
+	try:
+		time.sleep(0.5)
+		mark = desktop.mark()
+		desktop.press(keys.chord("t"))
+		desktop.expect("Fixture window", since=mark)
+		desktop.press("a")
+		time.sleep(0.3)
+		assert entryState()[0] == "a"
+	finally:
+		_setRulesNames(before)
+	launch = keys.quit()
+	# libxkbcommon says on standard error why the layout could not be compiled.
+	launch.assertClean(ignoring=("stderr",), logNames=("nvda.log",))
+	assert "Keyboard layout nosuchlayout cannot be read; keeping the one before" in launch.text("nvda.log")
+
+
+#: Each layout key's code in layouts that put a punctuation key where the US layout has a letter.
+UNIQUE_CODES_CHILD = """
+import xkbcommon.xkb as xkb
+
+from linuxPlatform.keys import keyMap
+
+context = xkb.Context()
+result = {}
+for layout, variant in LAYOUTS:
+	keymap = context.keymap_new_from_names(rules="evdev", model="pc105", layout=layout, variant=variant)
+	t = keyMap.Translator(keymap, keymap.state_new())
+	codes = {evdev: t.translate(evdev + 8)[0] for evdev in keyMap.LAYOUT}
+	result[f"{layout}({variant})"] = {
+		"shared": len(codes) - len(set(codes.values())),
+		"typedOnAnother": [evdev for evdev, vk in codes.items() if t.keycodeFor(vk, False) != evdev + 8],
+		"comma": chr(t.mapVirtualKeyToChar(codes[50])) if layout == "fr" else None,
+		"commaCode": codes[50] if layout == "fr" else None,
+	}
+"""
+
+
+def test_noTwoKeysOfALayoutShareACode(tmp_path: Path):
+	"""On AZERTY the comma is where the US layout has M, and on Dvorak four punctuation keys are where it
+	has letters: each still has a code of its own, so that it is a gesture of its own and typing the
+	character it types does not type another key's."""
+	layouts = [("us", None), ("fr", None), ("us", "dvorak"), ("us", "colemak"), ("tr", None), ("fr", "bepo")]
+	layouts += [("de", None), ("pl", None)]
+	done = harness.runChild(tmp_path, f"LAYOUTS = {layouts!r}\n" + UNIQUE_CODES_CHILD, prepare="bootstrap")
+	done.assertClean()
+	for name, found in done.value.items():
+		assert found["shared"] == 0 and found["typedOnAnother"] == [], (name, found)
+	french = done.value["fr(None)"]
+	assert french["comma"] == "," and french["commaCode"] != ord("M"), french
 
 
 #: The key map fed into NVDA's KeyboardInputGesture, as the recorded names were made.
@@ -980,6 +1106,35 @@ def test_keySentBackKeepsItsModifiers(tmp_path: Path):
 	assert done.value == {"Shift_L first": [True], "Tab first": [True]}
 
 
+#: Both Shift keys down, then the left let go while the right is held, then the right let go.
+BOTH_SHIFTS_CHILD = r"""
+shift = x11.keyMap.VK["SHIFT"]
+makeWindow()
+states = {}
+kb.down("Shift_L")
+kb.down("Shift_R")
+time.sleep(0.2)
+states["both"] = bool(source.keyState(shift) & 0x8000)
+kb.up("Shift_L")
+time.sleep(0.2)
+states["right"] = bool(source.keyState(shift) & 0x8000)
+kb.up("Shift_R")
+time.sleep(0.2)
+states["none"] = bool(source.keyState(shift) & 0x8000)
+result = states
+source.stop()
+"""
+
+
+def test_shiftIsDownWhileEitherShiftIs(tmp_path: Path):
+	"""Shift as a whole is down while either Shift key is, as Windows has it: letting go of one while the
+	other is held leaves it down, for KeyboardInputGesture.send and whatever asks for the key's state."""
+	with DesktopSession(tmp_path / "desktop", windowManager=False):
+		done = harness.runChild(tmp_path, SOURCE_CHILD + BOTH_SHIFTS_CHILD, timeout=60)
+	assert done.error is None, done.error
+	assert done.value == {"both": True, "right": True, "none": False}, done.value
+
+
 #: List mode, as on an item of a list NVDA searches by first letter: whether each key reaches the window
 #: while NVDA keeps every captured key, and whether NVDA had it as captured. Then NVDA's focus leaves
 #: the list, and a letter goes to the window at once, though its grab is still there.
@@ -1019,6 +1174,11 @@ result = {
 	"space": tries("space", "space"),
 	"Down": tries("Down", "Down"),
 	"control+a": tries("control+a", "a", "Control_L"),
+	"slash": tries("slash", "slash"),
+	"period": tries("period", "period"),
+	"minus": tries("minus", "minus"),
+	"plus": tries("plus", "equal", "Shift_L"),
+	"equal": tries("equal", "equal"),
 }
 mode[0] = "off"
 result["a after the list"] = tries("a after the list", "a")
@@ -1040,6 +1200,13 @@ def test_listModeCapturesTheKeysThatTypeCharactersAlone(tmp_path: Path):
 		"space": True,
 		"Down": True,
 		"control+a": True,
+		# GTK's own keys in its lists: a tree view's to expand and collapse, a file chooser's for a
+		# location; "=" types a character the list is searched by.
+		"slash": True,
+		"period": True,
+		"minus": True,
+		"plus": True,
+		"equal": False,
 		"a after the list": True,
 	}
 	assert captured == {
@@ -1049,6 +1216,11 @@ def test_listModeCapturesTheKeysThatTypeCharactersAlone(tmp_path: Path):
 		"space": [False],
 		"Down": [False],
 		"control+a": [False],
+		"slash": [False],
+		"period": [False],
+		"minus": [False],
+		"plus": [False],
+		"equal": [True],
 		"a after the list": [False],
 	}
 

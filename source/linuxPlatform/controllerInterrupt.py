@@ -72,6 +72,12 @@ _interruptLock = threading.Lock()
 _lastInterruptAt = 0.0
 _syncLock = threading.Lock()
 _lastSynced: tuple[int, int, bool] | None = None
+#: Settings that failed to apply, and when they are tried again.
+_failedSync: tuple[int, int, bool] | None = None
+_retrySyncAt = 0.0
+#: Seconds before settings that failed to apply are tried again: syncConfiguration is called every
+#: inputHook.WATCH_INTERVAL.
+_SYNC_RETRY_S = 5.0
 _fallback: _FallbackWatcher | None = None
 
 
@@ -200,8 +206,10 @@ class _FallbackWatcher:
 		self._thread: threading.Thread | None = None
 
 	def start(self) -> None:
-		self._thread = threading.Thread(target=self._run, name="controllerFallbackWatch", daemon=True)
-		self._thread.start()
+		thread = threading.Thread(target=self._run, name="controllerFallbackWatch", daemon=True)
+		thread.start()
+		# Only once it runs, so that stop() after a start that failed has no thread to wait for.
+		self._thread = thread
 
 	def configure(self, mode: int, deadZone: int) -> None:
 		with self._lock:
@@ -210,20 +218,23 @@ class _FallbackWatcher:
 		self._wake()
 
 	def stop(self) -> None:
+		"""Stop the thread, which closes the devices and the wake pipe's read end as it ends: closed here
+		while it is still in a read, their numbers could be given to another file it would then read."""
 		with self._lock:
 			if self._stopping:
 				return
 			self._stopping = True
 		self._wake()
-		if self._thread is not None:
-			self._thread.join(1.0)
-			self._thread = None
-		self._closeAll()
-		for fd in (self._wakeRead, self._wakeWrite):
-			try:
-				os.close(fd)
-			except OSError:
-				pass
+		thread, self._thread = self._thread, None
+		if thread is None:
+			self._closeOwn()
+		else:
+			thread.join(1.0)
+		# Only this side writes to it, and the thread wakes at its closing as it does at a write.
+		try:
+			os.close(self._wakeWrite)
+		except OSError:
+			pass
 
 	def _wake(self) -> None:
 		try:
@@ -231,13 +242,18 @@ class _FallbackWatcher:
 		except OSError:
 			pass
 
-	def _closeAll(self) -> None:
+	def _closeOwn(self) -> None:
+		"""Close what the thread reads: the devices and the wake pipe's read end."""
 		for dev in self._devices.values():
 			try:
 				os.close(dev.fd)
 			except OSError:
 				pass
 		self._devices.clear()
+		try:
+			os.close(self._wakeRead)
+		except OSError:
+			pass
 
 	def _openDevice(self, nodeName: str) -> _OpenController | None:
 		path = f"{_DEV_INPUT}/{nodeName}"
@@ -321,6 +337,12 @@ class _FallbackWatcher:
 		return alive
 
 	def _run(self) -> None:
+		try:
+			self._watch()
+		finally:
+			self._closeOwn()
+
+	def _watch(self) -> None:
 		nextScan = 0.0
 		while True:
 			with self._lock:
@@ -402,33 +424,57 @@ def _configuredSettings() -> tuple[int, int]:
 
 def syncConfiguration(source: KeySource | None) -> None:
 	"""Sync controller speech-interruption settings to ``linda-keyd`` and the fallback watcher."""
-	global _fallback, _lastSynced
+	global _lastSynced, _failedSync, _retrySyncAt
 	mode, deadZone = _configuredSettings()
 	sourceWatching = bool(source is not None and getattr(source, "isWatchingControllers", False))
 	state = (mode, deadZone, sourceWatching)
 	with _syncLock:
 		if state == _lastSynced:
 			return
+		now = time.monotonic()
+		if state == _failedSync and now < _retrySyncAt:
+			return
+		# Kept once it is applied, so that settings that failed to apply, as when no descriptor was free
+		# for the fallback watcher, are tried again rather than taken for applied.
+		_lastSynced = None
+		try:
+			_applySettings(source, mode, deadZone, sourceWatching)
+		except (OSError, RuntimeError):
+			if state != _failedSync:
+				log.warning("Cannot apply the game controller settings; trying again", exc_info=True)
+			_failedSync = state
+			_retrySyncAt = now + _SYNC_RETRY_S
+			return
 		_lastSynced = state
-		if source is not None and (setCtrl := getattr(source, "setControllerInterrupt", None)) is not None:
-			setCtrl(mode, deadZone)
-		wantFallback = mode != keydClient.CONTROLLER_OFF and not sourceWatching
-		if wantFallback:
-			if _fallback is None:
-				_fallback = _FallbackWatcher(mode, deadZone)
-				_fallback.start()
-			else:
-				_fallback.configure(mode, deadZone)
-		elif _fallback is not None:
-			_fallback.stop()
-			_fallback = None
+		_failedSync = None
+
+
+def _applySettings(source: KeySource | None, mode: int, deadZone: int, sourceWatching: bool) -> None:
+	global _fallback
+	if source is not None and (setCtrl := getattr(source, "setControllerInterrupt", None)) is not None:
+		setCtrl(mode, deadZone)
+	wantFallback = mode != keydClient.CONTROLLER_OFF and not sourceWatching
+	if wantFallback:
+		if _fallback is None:
+			watcher = _FallbackWatcher(mode, deadZone)
+			try:
+				watcher.start()
+			except BaseException:
+				watcher.stop()
+				raise
+			_fallback = watcher
+		else:
+			_fallback.configure(mode, deadZone)
+	elif _fallback is not None:
+		_fallback.stop()
+		_fallback = None
 
 
 def stop() -> None:
 	"""Stop the fallback controller watcher when key input shuts down."""
-	global _fallback, _lastSynced
+	global _fallback, _lastSynced, _failedSync
 	with _syncLock:
-		_lastSynced = None
+		_lastSynced = _failedSync = None
 		if _fallback is not None:
 			_fallback.stop()
 			_fallback = None

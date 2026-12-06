@@ -30,8 +30,12 @@ extern "C" {
 #define LINDA_VBUF_SINK_WINDOW_CLASS L"LindaWineVbufSink"
 #define LINDA_HELPER32_WINDOW_CLASS L"LindaWineHelper32"
 
+/* Asks a hooked thread for a window's UIA root provider. It is sent to application windows, whose own
+ * window procedure receives it too, so it is a registered message rather than a WM_APP one, which an
+ * application may use for one of its own. */
+#define LINDA_GET_UIA_MESSAGE_NAME L"LindaWineGetUia"
+
 #define WM_LINDA_RPC (WM_APP + 100)
-#define WM_LINDA_GET_UIA (WM_APP + 101)
 #define WM_LINDA_UIA_REPLY (WM_APP + 102)
 #define WM_LINDA_HELPER32_READY (WM_APP + 103)
 #define WM_LINDA_HOOK_THREAD (WM_APP + 104)
@@ -41,6 +45,7 @@ extern "C" {
 #define WM_LINDA_VBUF_MATERIALIZE (WM_APP + 108)
 #define WM_LINDA_VBUF_DESTROY (WM_APP + 109)
 #define WM_LINDA_VBUF_RESOLVE_OBJ (WM_APP + 110)
+#define WM_LINDA_DISCARD_UIA_LRES (WM_APP + 112)
 
 #define LINDA_COPYDATA_MENU_EVENT 0x4C4D4E55u /* 'LMNU' */
 #define LINDA_COPYDATA_UIA_EVENT 0x4C554941u /* 'LUIA' */
@@ -312,6 +317,11 @@ bridge_cached_obj_t *obj_cache_upsert_msaa_lres(
 );
 bridge_cached_obj_t *obj_cache_upsert_uia(HWND hwnd, void *uia_ptr, bool is_provider, bool is_password);
 bridge_cached_obj_t *obj_cache_upsert_menu(const linda_hook_menu_msg_t *msg);
+/* A copy of a cache entry whose COM pointers it holds a reference on of its own. A call that may pump
+ * messages, as every cross-process COM call and SendMessage does, can run a WinEvent or RPC handler that
+ * replaces or frees the entry, releasing the pointers it held; a held copy outlives that. */
+void obj_cache_hold(bridge_cached_obj_t *copy, const bridge_cached_obj_t *entry);
+void obj_cache_drop(bridge_cached_obj_t *copy);
 void obj_cache_purge_hwnd(HWND hwnd);
 void obj_cache_purge_pid(uint32_t win_pid);
 uint64_t obj_cache_next_gen(void);
@@ -347,6 +357,8 @@ bool msaa_hit_test(HWND hwnd, int32_t x, int32_t y, bridge_snapshot_t *out_snap)
 bool msaa_snapshot_from_lres(HWND hwnd, int64_t provider_lres, int32_t child_id, bridge_snapshot_t *out_snap);
 void msaa_discard_lres(int64_t provider_lres);
 bool msaa_cached_unique_id_key(const bridge_cached_obj_t *cached, char *out_key, size_t cap);
+bool msaa_is_identity_id(const char *id);
+bool msaa_query_cached_snapshot(const bridge_cached_obj_t *cached, bridge_snapshot_t *out_snap);
 
 /* uia.cpp (F9) */
 void uia_init(void);

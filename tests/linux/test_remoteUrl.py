@@ -159,6 +159,9 @@ def test_openRemoteUrlFreshStartupWhenRemoteDisabled(launches, tmp_path: Path):
 		"nvdaremote://example.com?mode=master",
 		"nvdaremote://example.com?key=secret",
 		"nvdaremote://example.com?key=secret&mode=bogus",
+		"nvdaremote://[example.com?key=secret&mode=master",
+		"nvdaremote://[host]?key=secret&mode=master",
+		os.fsdecode(b"nvdaremote://caf\xe9.example?key=secret&mode=master"),
 	],
 )
 def test_invalidRemoteUrlsRejected(url: str):
@@ -179,3 +182,134 @@ def test_newlineAndConflictingOptionsRejected():
 	doneCheck = _runLauncher("--check-running", VALID_URL)
 	assert doneCheck.returncode == 1
 	assert "--check-running cannot be combined with a Remote Access URL" in doneCheck.stderr
+
+
+#: The running copy's answers to a Remote Access link and to an add-on sent over its control socket, out
+#: of and in secure mode, and what each queue takes in secure mode.
+SECURE_REQUESTS = """
+	import os
+	import socket
+	import sys
+
+	import globalVars
+	import wx
+	from linuxPlatform import controlSocket
+
+	called = []
+	wx.CallAfter = lambda func, *args: called.append(func.__name__)
+	URL = "nvdaremote://example.com?key=k&mode=slave"
+
+
+	def answer(request):
+		ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+		connection = controlSocket._Connection(ours)
+		connection._received = request
+		connection._answer()
+		connection.close()
+		with theirs:
+			return theirs.recv(16).decode()
+
+
+	requests = {
+		"remote": f"open-remote-url {URL}\\n".encode(),
+		"addon": b"install-addon " + os.fsencode(sys.executable) + b"\\n",
+	}
+	result = {}
+	for secure in (False, True):
+		globalVars.appArgs.secure = secure
+		called.clear()
+		for name, request in requests.items():
+			result[f"{name} secure={secure}"] = answer(request)
+		result[f"queued secure={secure}"] = list(called)
+	controlSocket.queueRemoteUrl(URL)
+	controlSocket.queueAddonInstall(sys.executable)
+	result["pending in secure mode"] = [controlSocket._pendingRemoteUrls, controlSocket._pendingAddons]
+	globalVars.appArgs.secure = False
+"""
+
+
+def test_secureCopyRefusesLinksAndAddons(tmp_path: Path):
+	"""A copy in secure mode opens no Remote Access link and installs no add-on sent to it, as upstream's
+	refuse both to a secure copy, whether they come over the control socket or from its own command line."""
+	done = harness.runChild(tmp_path, SECURE_REQUESTS, prepare="config", timeout=120)
+	done.assertClean()
+	assert done.value == {
+		"remote secure=False": "ok\n",
+		"addon secure=False": "ok\n",
+		"queued secure=False": ["queueRemoteUrl", "queueAddonInstall"],
+		"remote secure=True": "failed\n",
+		"addon secure=True": "failed\n",
+		"queued secure=True": [],
+		"pending in secure mode": [[], []],
+	}, done.value
+
+
+#: Two Remote Access links, the second coming while the first one's prompt is open, through the real
+#: RemoteClient.verifyAndConnect with a stand-in client and prompt. The prompt runs what the main loop
+#: was asked to meanwhile, as wx's modal loop does, and is answered no.
+LINKS_IN_TURN = """
+	import gui
+	import wx
+
+	import _remoteClient
+	from _remoteClient.client import RemoteClient
+	from linuxPlatform import controlSocket
+
+	later = []
+	wx.CallAfter = lambda func, *args, **kwargs: later.append((func, args, kwargs))
+
+
+	def runLater():
+		while later:
+			func, args, kwargs = later.pop(0)
+			func(*args, **kwargs)
+
+
+	happened = []
+
+
+	class Client:
+		verifyAndConnect = RemoteClient.verifyAndConnect
+		_connecting = False
+
+		def isConnected(self):
+			return False
+
+		@property
+		def isConnecting(self):
+			return self._connecting
+
+		def connect(self, conInfo):
+			happened.append(["connect", conInfo.hostname])
+
+
+	def messageBox(message, caption, *args, **kwargs):
+		host = "first" if "first.example" in message else "second" if "second.example" in message else None
+		happened.append(["asked", caption, host])
+		if host == "first":
+			controlSocket.queueRemoteUrl("nvdaremote://second.example?key=k&mode=slave")
+		runLater()
+		happened.append(["answered", caption, host])
+		return wx.NO
+
+
+	gui.messageBox = messageBox
+	_remoteClient._remoteClient = Client()
+	controlSocket.queueRemoteUrl("nvdaremote://first.example?key=k&mode=slave")
+	runLater()
+	result = happened
+"""
+
+
+def test_remoteLinksArePromptedInTurn(tmp_path: Path):
+	"""A Remote Access link that comes while another one's prompt is open waits for it to be answered,
+	and is then asked about itself, rather than being turned away as a session already in progress."""
+	done = harness.runChild(tmp_path, LINKS_IN_TURN, prepare="config", timeout=120)
+	done.assertClean()
+	request = "Remote Access Connection Request"
+	assert done.value == [
+		["asked", request, "first"],
+		["answered", request, "first"],
+		["asked", request, "second"],
+		["answered", request, "second"],
+	], done.value

@@ -728,6 +728,7 @@ impl Walk {
         let mut counts: HashMap<String, usize> = HashMap::with_capacity(entries.len() / 2);
         let mut taken: Vec<String> = Vec::with_capacity(entries.len());
         let mut filled: HashSet<String> = HashSet::with_capacity(entries.len());
+        let mut all_embedded: Vec<(String, i32)> = Vec::new();
         for e in entries {
             let (parent, key) = if let Some(o) = self.objs.get(&e.path) {
                 if !o.awaiting_tree {
@@ -779,12 +780,11 @@ impl Walk {
                     && Some(chars) == e.child_count
                     && o.name.encode_utf16().count() != chars as usize
                 {
-                    // Text that is all embedded objects, one for each child. Not when the name is as
-                    // long as the text: Chromium gives a link whose letters are each in a span of their
-                    // own a text leaf per letter, so its text is those letters, not embedded objects.
-                    o.text = Some("\u{fffc}".repeat(chars as usize));
-                    o.queued |= bit(Field::Text);
-                    o.done |= bit(Field::Text);
+                    // Text that is all embedded objects, one for each child, once its children show
+                    // none is a run of text, below. Not when the name is as long as the text: Chromium
+                    // gives a link whose letters are each in a span of their own a text leaf per
+                    // letter, so its text is those letters, not embedded objects.
+                    all_embedded.push((e.path.clone(), chars));
                 } else if chars >= 0
                     && e.child_count == Some(0)
                     && o.attr("explicit-name") != Some("true")
@@ -824,6 +824,27 @@ impl Walk {
             o.done |= given;
             taken.push(e.path);
         }
+        // Chromium puts a text leaf's characters in its parent's text, not an embedded object for
+        // it: an empty line of a Slate editor, as Discord's message box is, holds U+FEFF and a line
+        // break, two characters and two text leaves. Taken for embedded objects, its leaves were
+        // rendered as fields, each an edit field of its own inside the editor. Such text is asked for.
+        for (path, chars) in all_embedded {
+            let has_text_leaf = self.objs.get(&path).is_some_and(|o| {
+                o.children.iter().any(|c| {
+                    self.objs
+                        .get(c)
+                        .is_some_and(crate::chromium::may_be_text_leaf)
+                })
+            });
+            if has_text_leaf {
+                continue;
+            }
+            if let Some(o) = self.objs.get_mut(&path) {
+                o.text = Some("\u{fffc}".repeat(chars as usize));
+                o.queued |= bit(Field::Text);
+                o.done |= bit(Field::Text);
+            }
+        }
         for p in taken {
             self.queue_fields(&p, &[Field::Role, Field::States]);
         }
@@ -840,7 +861,14 @@ impl Walk {
         let (Some(c), Some(p)) = (objs.get(child), objs.get(parent)) else {
             return false;
         };
-        p.rendered && p.child_reuse && c.rendered && c.parent.as_deref() == Some(parent)
+        // A child whose changes are filed under its parent, as a selected item of a list that shows
+        // only that one or a table's row group, is never itself among the changed: kept, it would keep
+        // states and children that changed.
+        p.rendered
+            && p.child_reuse
+            && c.rendered
+            && !c.escalate
+            && c.parent.as_deref() == Some(parent)
     }
 
     fn parent_of(&self, path: &str) -> Option<String> {
@@ -1427,6 +1455,39 @@ mod tests {
     }
 
     #[test]
+    fn a_child_whose_changes_go_to_its_parent_is_walked_again_with_it() {
+        let harness = start_p2p(Duration::from_secs(1), |m| Action::Reply(err_unknown(m)));
+        let mut objs = HashMap::new();
+        objs.insert(
+            "/list".to_owned(),
+            Obj {
+                rendered: true,
+                child_reuse: true,
+                ..Obj::default()
+            },
+        );
+        for (path, escalate) in [("/plain", false), ("/selected", true)] {
+            objs.insert(
+                path.to_owned(),
+                Obj {
+                    rendered: true,
+                    escalate,
+                    parent: Some("/list".to_owned()),
+                    ..Obj::default()
+                },
+            );
+        }
+        let outer = Outer {
+            objs: Rc::new(RefCell::new(objs)),
+            dirty: ["/list".to_owned()].into_iter().collect(),
+            reuse: true,
+        };
+        let walk = Walk::new(harness.client.clone(), Some(outer), 100, Duration::from_secs(1));
+        assert!(walk.reusable("/plain", "/list"));
+        assert!(!walk.reusable("/selected", "/list"));
+    }
+
+    #[test]
     fn timed_out_request_queues_behind_normal_work_and_retries_once() {
         let harness = start_p2p(Duration::from_secs(1), |call| {
             Action::Reply(default_field_reply(call, &[]))
@@ -1830,5 +1891,72 @@ mod tests {
         assert_eq!(tree("/letters", "go"), None);
         // A paragraph holding two links: its text is two embedded objects.
         assert_eq!(tree("/links", ""), Some("\u{fffc}\u{fffc}".to_owned()));
+    }
+    #[test]
+    fn text_with_a_text_leaf_among_its_children_is_not_taken_for_embedded_objects() {
+        let harness = start_p2p(Duration::from_secs(1), |call| {
+            Action::Reply(default_field_reply(call, &[]))
+        });
+        let mut walk = Walk::new(harness.client.clone(), None, 1000, Duration::from_secs(10));
+        // The parent, then its two children, each a name, the tag it stands for if any, and its
+        // character count.
+        let mut tree = |path: &str, children: [(&str, Option<&str>, i32); 2]| {
+            let entry = |path: String,
+                         parent: Option<&str>,
+                         name: &str,
+                         tag: Option<&str>,
+                         count: i32,
+                         characters: i32| {
+                let mut props: HashMap<&str, Variant<'_>> = HashMap::new();
+                props.insert("Name", Variant::new(name.to_owned()));
+                props.insert("ChildCount", Variant::new(count));
+                props.insert("Text.CharacterCount", Variant::new(characters));
+                if let Some(parent) = parent {
+                    let parent = ObjectPath::try_from(parent.to_owned()).unwrap();
+                    props.insert("Parent", Variant::from((APP_BUS, parent)));
+                }
+                if let Some(tag) = tag {
+                    props.insert(
+                        "Attributes",
+                        Variant::new(HashMap::from([("tag", tag.to_owned())])),
+                    );
+                }
+                ((APP_BUS, ObjectPath::try_from(path).unwrap()), props)
+            };
+            let mut entries = vec![entry(path.to_owned(), None, "", Some("div"), 2, 2)];
+            for (i, (name, tag, characters)) in children.into_iter().enumerate() {
+                entries.push(entry(
+                    format!("{path}/{i}"),
+                    Some(path),
+                    name,
+                    tag,
+                    0,
+                    characters,
+                ));
+            }
+            let msg = Message::method_call(path, "GetTree")
+                .build(&entries)
+                .unwrap();
+            walk.objs.insert(
+                path.into(),
+                Obj {
+                    awaiting_tree: true,
+                    ..Obj::default()
+                },
+            );
+            walk.tree(path, Some(&msg));
+            walk.objs[path].text.clone()
+        };
+        // An empty line of a Slate editor in Chromium: U+FEFF and a line break, two text leaves, so
+        // its text is those two characters.
+        assert_eq!(
+            tree("/line", [("\u{feff}", None, 1), ("\n", None, 1)]),
+            None
+        );
+        // A paragraph holding two links, as Firefox gives it: two embedded objects.
+        assert_eq!(
+            tree("/links", [("one", Some("a"), 3), ("two", Some("a"), 3)]),
+            Some("\u{fffc}\u{fffc}".to_owned())
+        );
     }
 }

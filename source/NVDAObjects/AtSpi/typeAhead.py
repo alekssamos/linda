@@ -48,6 +48,8 @@ MOST_BLOCK = 512
 #: Children of an unnamed item whose names are read for its text, as Caja's list view keeps a file's name
 #: in a cell inside the cell of its name column.
 CHILDREN_READ = 8
+#: The role of GTK 3's list box rows, which its filter hides by unmapping them.
+HIDING_ROLE = "list item"
 
 
 def _client() -> atspiClient.Client:
@@ -68,15 +70,18 @@ def nextMatch(
 	count: int,
 	focused: int,
 	lastMatch: int | None,
-	textAt: Callable[[int], str],
+	textAt: Callable[[int], str | None],
 	deadline: float | None = None,
 ) -> int | None:
-	"""The index of the item the search for prefix lands on, among count items, or None.
+	"""The index of the item the search for prefix lands on, among count items, or None: also when an
+	item on the way could not be read in time, which is not passed over as one that says nothing, as the
+	item searched for may be it.
 
 	:param focused: The index of the item that has the focus, or -1 when none has.
 	:param lastMatch: Where the search's previous character landed, while the prefix grows; the focus
 		may not have reached it yet when the next character is typed.
-	:param textAt: The text of the item at an index, read only as the search reaches it.
+	:param textAt: The text of the item at an index, read only as the search reaches it; None when it
+		could not be read.
 	:param deadline: time.monotonic() after which the search gives up.
 	"""
 	pattern = _pattern(prefix)
@@ -97,7 +102,13 @@ def nextMatch(
 			log.debugWarning(f"First-letter navigation gave up after {offset} of {count} items")
 			return None
 		index = (start + offset) % count
-		if textAt(index).casefold().startswith(pattern):
+		text = textAt(index)
+		if text is None:
+			log.debugWarning(
+				f"First-letter navigation gave up at an item it could not read, {offset} of {count}"
+			)
+			return None
+		if text.casefold().startswith(pattern):
 			return index
 	return None
 
@@ -116,8 +127,8 @@ class Items(Protocol):
 	def text(self, index: int) -> str:
 		"""The text a search matches at the start of the item at index; "" for none."""
 
-	def texts(self, indices: list[int], timeout: float) -> dict[int, str]:
-		"""text for each of many items at once."""
+	def texts(self, indices: list[int], timeout: float) -> dict[int, str | None]:
+		"""text for each of many items at once; None for one that could not be read in time."""
 
 	def focus(self, index: int) -> bool:
 		"""Move the focus to the item at index, and select it as the arrow keys would."""
@@ -141,19 +152,27 @@ def itemText(node: Node) -> str:
 	return ""
 
 
-def batchedTexts(targets: list[tuple[str, str] | None], timeout: float) -> list[str]:
+def batchedTexts(targets: list, timeout: float) -> list[str | None]:
 	"""itemText for many items at once, by bus name and path, each step's calls for every item together;
-	"" for an item that is None or says nothing."""
+	"" for an item that is None or says nothing, and None for one that is batch.UNANSWERED or any of
+	whose calls got no answer in time."""
 	deadline = time.monotonic() + timeout
-	result = [""] * len(targets)
+	result: list[str | None] = [""] * len(targets)
 
 	def left() -> float:
 		return max(deadline - time.monotonic(), 0.0)
 
-	present = [index for index, target in enumerate(targets) if target is not None]
+	present = []
+	for index, target in enumerate(targets):
+		if target is batch.UNANSWERED:
+			result[index] = None
+		elif target is not None:
+			present.append(index)
 	unnamed = []
 	for index, name in zip(present, batch.names([targets[index] for index in present], left())):
-		if name and name.strip():
+		if name is batch.UNANSWERED:
+			result[index] = None
+		elif name and name.strip():
 			result[index] = name.strip()
 		else:
 			unnamed.append(index)
@@ -161,26 +180,36 @@ def batchedTexts(targets: list[tuple[str, str] | None], timeout: float) -> list[
 		return result
 	empty = []
 	for index, text in zip(unnamed, batch.texts([targets[index] for index in unnamed], left())):
-		if text and text.strip():
+		if text is batch.UNANSWERED:
+			result[index] = None
+		elif text and text.strip():
 			result[index] = text.strip()
 		else:
 			empty.append(index)
 	if not empty:
 		return result
-	inside = [
-		(index, child)
-		for index, found in zip(empty, batch.children([targets[index] for index in empty], left()))
-		for child in (found or [])[:CHILDREN_READ]
-	]
+	inside = []
+	for index, found in zip(empty, batch.children([targets[index] for index in empty], left())):
+		if found is batch.UNANSWERED:
+			result[index] = None
+			continue
+		inside.extend((index, child) for child in (found or [])[:CHILDREN_READ])
 	collected: dict[int, list[str]] = {}
+	unknown = set()
 	for (index, _child), name in zip(inside, batch.names([child for _index, child in inside], left())):
+		if name is batch.UNANSWERED:
+			unknown.add(index)
+			continue
 		name = (name or "").strip()
 		said = collected.setdefault(index, [])
 		# Caja's side pane repeats a place's name in two cells of its row.
 		if name and (not said or said[-1] != name):
 			said.append(name)
+	for index in unknown:
+		result[index] = None
 	for index, said in collected.items():
-		result[index] = " ".join(said)
+		if index not in unknown:
+			result[index] = " ".join(said)
 	return result
 
 
@@ -189,11 +218,12 @@ class TableRows:
 	first column with text where that one has none, as a column of check boxes has none."""
 
 	def __init__(self, table: Node, row: int, column: int, columns: int) -> None:
-		self.key = table.key
 		self._table = table
 		self._row = row
 		self._column = max(column, 0)
 		self._columns = columns
+		# Per column, whose texts a search matches: those kept of another column would find nothing.
+		self.key = (*table.key, self._column)
 
 	def count(self) -> int:
 		return _client().tableSize(self._table)[0]
@@ -218,16 +248,28 @@ class TableRows:
 				return text
 		return ""
 
-	def texts(self, indices: list[int], timeout: float) -> dict[int, str]:
+	def texts(self, indices: list[int], timeout: float) -> dict[int, str | None]:
 		if not batch.available():
 			return {index: self.text(index) for index in indices}
-		cells = batch.cells(self.key, [(index, self._column) for index in indices], timeout)
-		found = dict(zip(indices, batchedTexts(cells, timeout)))
-		for index, text in found.items():
-			if not text:
-				# A column of check boxes: the row's text is in another column.
-				found[index] = self.text(index)
+		from NVDAObjects.AtSpi import ROW_COLUMN_LIMIT
+
+		deadline = time.monotonic() + timeout
+		found = self._columnTexts(indices, self._column, timeout)
+		# A column of check boxes: the row's text is in another column, read for every such row at once,
+		# in the time left.
+		for column in range(min(self._columns, ROW_COLUMN_LIMIT)):
+			empty = [index for index, text in found.items() if text == ""]
+			if not empty:
+				break
+			if column == self._column:
+				continue
+			found.update(self._columnTexts(empty, column, max(deadline - time.monotonic(), 0.0)))
 		return found
+
+	def _columnTexts(self, indices: list[int], column: int, timeout: float) -> dict[int, str | None]:
+		deadline = time.monotonic() + timeout
+		cells = batch.cells(self._table.key, [(index, column) for index in indices], timeout)
+		return dict(zip(indices, batchedTexts(cells, max(deadline - time.monotonic(), 0.0))))
 
 	def focus(self, index: int) -> bool:
 		# GTK moves the cursor to the cell's row, selects it alone, and scrolls to it.
@@ -239,14 +281,16 @@ class ChildItems:
 	"""The children of a container of one role, such as the icons of GTK's and Caja's icon views or the
 	rows of GTK 3's list box: each item is focused, and then selected alone, as GTK moves the keyboard's
 	cursor without selecting when an item is focused for it. Any child of another role, as the field
-	Caja leaves in its icon view after a file is renamed, is no item."""
+	Caja leaves in its icon view after a file is renamed, is no item, nor is a list box's row that is
+	not showing, which its filter hides: GTK would put the keyboard's cursor on it all the same."""
 
 	def __init__(self, container: Node, role: str, index: int) -> None:
 		self.key = container.key
 		self._container = container
 		self._role = role
 		self._index = index
-		self._children: list[tuple[str, str]] | None = None
+		#: The container's children, read once a search; batch.UNANSWERED when that went unanswered.
+		self._children: list | object | None = None
 
 	def count(self) -> int:
 		return _client().childCount(self._container)
@@ -259,23 +303,54 @@ class ChildItems:
 		child = c.childAt(self._container, index)
 		if child is None or c.role(child) != self._role:
 			return ""
+		if self._role == HIDING_ROLE and "showing" not in c.states(child):
+			return ""
 		return itemText(child)
 
-	def texts(self, indices: list[int], timeout: float) -> dict[int, str]:
+	def texts(self, indices: list[int], timeout: float) -> dict[int, str | None]:
 		if not batch.available():
 			return {index: self.text(index) for index in indices}
+		deadline = time.monotonic() + timeout
 		if self._children is None:
-			(self._children,) = batch.children([self.key], timeout)
-			self._children = self._children or []
+			(found,) = batch.children([self.key], timeout)
+			if found is batch.UNANSWERED:
+				# Not asked again in this search, which a busy Caja would answer late for every block: the
+				# search gives up, and the next character asks again.
+				self._children = batch.UNANSWERED
+			elif found is None:
+				return {index: self.text(index) for index in indices}
+			else:
+				self._children = found
 		children = self._children
+		if children is batch.UNANSWERED:
+			return dict.fromkeys(indices)
 		targets = [children[index] if index < len(children) else None for index in indices]
+		asked = [target for target in targets if target is not None]
 		wanted = _roleNumber(self._role)
-		roles = batch.roles([target for target in targets if target is not None], timeout)
-		roleOf = dict(zip([target for target in targets if target is not None], roles))
+		roleOf = dict(zip(asked, batch.roles(asked, max(deadline - time.monotonic(), 0.0))))
 		targets = [
-			target if target is not None and roleOf.get(target) == wanted else None for target in targets
+			batch.UNANSWERED
+			if target is not None and roleOf.get(target) is batch.UNANSWERED
+			else target
+			if target is not None and roleOf.get(target) == wanted
+			else None
+			for target in targets
 		]
-		return dict(zip(indices, batchedTexts(targets, timeout)))
+		if self._role == HIDING_ROLE:
+			asked = [target for target in targets if target is not None and target is not batch.UNANSWERED]
+			stateOf = dict(zip(asked, batch.states(asked, max(deadline - time.monotonic(), 0.0))))
+			showing = 1 << _stateNumber("showing")
+			targets = [
+				target
+				if target is None or target is batch.UNANSWERED
+				else batch.UNANSWERED
+				if stateOf.get(target) is batch.UNANSWERED
+				else target
+				if isinstance(stateOf.get(target), int) and stateOf[target] & showing
+				else None
+				for target in targets
+			]
+		return dict(zip(indices, batchedTexts(targets, max(deadline - time.monotonic(), 0.0))))
 
 	def focus(self, index: int) -> bool:
 		c = _client()
@@ -287,6 +362,13 @@ class ChildItems:
 			c.clearSelection(self._container)
 			c.selectChild(self._container, index)
 		return True
+
+
+def _stateNumber(state: str) -> int:
+	"""AT-SPI's number for a state named as libatspi names it, "showing" for SHOWING."""
+	from gi.repository import Atspi
+
+	return int(getattr(Atspi.StateType, state.upper().replace(" ", "_")))
 
 
 def _roleNumber(role: str) -> int | None:
@@ -310,9 +392,18 @@ class _Search:
 		self.textsUsed = 0.0
 		self.block = FIRST_BLOCK
 		self.deadline = 0.0
+		#: The item the search moved the keyboard to last, while it goes on: NVDA's focus follows it only
+		#: once the application has said so, which a quick character comes before. Trusted while NVDA's
+		#: focus is on one of passed, the items the search went from and through; anywhere else, the
+		#: keyboard was moved some other way, as by an arrow key, and NVDA's focus is where it is.
+		self.keyboard: int | None = None
+		self.passed: set[int] = set()
+		#: The item the last character's search started from, the one the keyboard was on.
+		self.origin = -1
 
-	def textAt(self, items: Items, index: int) -> str:
-		"""The item's text, read with the items the search goes on to after it, as many as the block."""
+	def textAt(self, items: Items, index: int) -> str | None:
+		"""The item's text, read with the items the search goes on to after it, as many as the block; None
+		when it could not be read in time, which is not kept, so that the next search reads it again."""
 		text = self.texts.get(index)
 		if text is not None:
 			return text
@@ -322,19 +413,26 @@ class _Search:
 			for following in ((index + offset) % count for offset in range(min(self.block, count)))
 			if following not in self.texts
 		]
-		self.texts.update(items.texts(block, max(self.deadline - time.monotonic(), 0.0)))
+		read = items.texts(block, max(self.deadline - time.monotonic(), 0.0))
+		self.texts.update((following, text) for following, text in read.items() if text is not None)
 		self.block = min(self.block * 2, MOST_BLOCK)
 		watchdog.alive()
-		return self.texts.setdefault(index, "")
+		return self.texts.get(index)
 
 	def isGoingOn(self, items: Items, now: float) -> bool:
 		"""Whether a character typed now adds to the search last typed in these items."""
 		return items.key == self.key and now - self.lastInput <= TIMEOUT
 
 	def find(self, items: Items, character: str, now: float) -> int | None:
+		focused = items.focusedIndex()
 		if items.key != self.key or now - self.lastInput > TIMEOUT:
-			self.prefix = ""
-			self.lastMatch = None
+			self._restart()
+		elif self.keyboard is not None:
+			if focused in self.passed:
+				focused = self.keyboard
+			else:
+				# The keyboard was moved some other way, as by an arrow key: a new search goes on from there.
+				self._restart()
 		count = items.count()
 		if items.key != self.key or count != self.textsCount or now - self.textsUsed > CACHE_SECONDS:
 			self.texts = {}
@@ -345,7 +443,7 @@ class _Search:
 		self.lastInput = now
 		self.block = FIRST_BLOCK
 		deadline = self.deadline = time.monotonic() + SCAN_SECONDS
-		focused = items.focusedIndex()
+		self.origin = focused
 		match = nextMatch(
 			self.prefix,
 			count,
@@ -373,6 +471,17 @@ class _Search:
 			return None
 		self.lastMatch = match
 		return match
+
+	def _restart(self) -> None:
+		self.prefix = ""
+		self.lastMatch = None
+		self.keyboard = None
+		self.passed = set()
+
+	def movedTo(self, index: int) -> None:
+		"""The search has moved the keyboard to the item at index, from the one it started from."""
+		self.passed.update((self.origin, index))
+		self.keyboard = index
 
 
 _search = _Search()
@@ -422,7 +531,9 @@ class FirstLetterNavigation(NVDAObject):
 		character = typedCharacter(gesture)
 		if character is None:
 			return
-		now = time.monotonic()
+		# When the key went down rather than when NVDA came to it: the keys typed while a search took a
+		# second or more wait for it, and add to its prefix all the same.
+		now = gesture._linuxKeyEvent.time
 		try:
 			items = self._firstLetterItems()
 			if items is None:
@@ -434,9 +545,11 @@ class FirstLetterNavigation(NVDAObject):
 				gesture.send()
 				return
 			match = _search.find(items, character, now)
-			if match is None or match == items.focusedIndex():
+			if match is None or match == _search.origin:
 				return
-			if not items.focus(match):
+			if items.focus(match):
+				_search.movedTo(match)
+			else:
 				log.debugWarning(f"First-letter navigation could not focus item {match}")
 		except NodeGone:
 			return

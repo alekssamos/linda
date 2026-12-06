@@ -38,11 +38,12 @@ What does not work yet:
 * A Chromium or Electron program that was started before any screen reader was running stays silent until you restart it. Linda tells you which one a few seconds after it starts.
 * Steam's gamescope session, which has not been tested.
 * Screen lockers other than MATE's, such as those of Xfce and Cinnamon, light-locker and xscreensaver, which have not been tested.
-* Anything but 64-bit Intel and AMD machines, and any Unix but Linux.
+* Anything but 64-bit Intel, AMD and ARM machines, and any Unix but Linux.
+* Windows programs under Wine on ARM machines: Linda's Wine bridge is built for Intel and AMD machines alone.
 
 ## What you need
 
-* A 64-bit Intel or AMD machine running Linux.
+* A 64-bit Intel, AMD or ARM (aarch64) machine running Linux.
 * An X11 session, or one of the Wayland sessions under "Wayland sessions" with linda-keyd installed. MATE, Xfce and Cinnamon are X11 desktops. KDE Plasma has an X11 session on distributions that still ship it. GNOME has had none since GNOME 49.
 * PipeWire as the sound server.
 * The accessibility bus, which is the package `at-spi2-core` nearly everywhere and is usually installed already.
@@ -120,25 +121,57 @@ services.pipewire.pulse.enable = true;
 
 Keep the first of those lines on KDE Plasma too. NixOS's Plasma module turns the accessibility bus on only through Orca's option, `services.orca.enable`, which it sets by default, so with Orca turned off and without that line Linda has nothing to read.
 
-To have the `linda` command installed for good, add the flake as an input and its package to your system packages.
+To have the `linda` command installed for good, add Linda's flake to your system's configuration.
+For a Wayland session, also turn on linda-keyd, from the same flake. In an X11 session it is optional, and Linda takes its keys through it while it runs, unless "Take keys from" in the Advanced settings is set to the X display alone. Leave out the lines that name linda-keyd if you do not want it.
+How to add the flake depends on how your system is configured. Both ways need flakes turned on.
+
+If your system is configured by a flake, `/etc/nixos/flake.nix`, add Linda to its inputs, and to the modules of your system, here `myhost`:
 
 ```nix
-inputs.linda.url = "github:Mudb0y/linda";
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    linda.url = "github:Mudb0y/linda";
+  };
+
+  outputs = { nixpkgs, linda, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        linda.nixosModules.linda-keyd
+        ({ pkgs, ... }: {
+          environment.systemPackages = [ linda.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+          services.linda-keyd.enable = true;
+        })
+      ];
+    };
+  };
+}
 ```
+
+Then `sudo nixos-rebuild switch` builds it, and `nix flake update linda` in `/etc/nixos`, followed by a rebuild, updates Linda later.
+
+If your system is configured by `/etc/nixos/configuration.nix` alone, put this in a file of its own, `/etc/nixos/linda.nix`:
 
 ```nix
-environment.systemPackages = [ inputs.linda.packages.x86_64-linux.default ];
+{ pkgs, ... }:
+let
+  linda = builtins.getFlake "github:Mudb0y/linda";
+in
+{
+  imports = [ linda.nixosModules.linda-keyd ];
+  environment.systemPackages = [ linda.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+  services.linda-keyd.enable = true;
+}
 ```
 
-For a Wayland session, add linda-keyd from the same flake: import its module and turn the service on. In an X11 session it is optional, and Linda takes its keys through it while it runs, unless "Take keys from" in the Advanced settings is set to the X display alone.
+and add it to the `imports` list near the top of `configuration.nix`, next to `./hardware-configuration.nix`:
 
 ```nix
-imports = [ inputs.linda.nixosModules.linda-keyd ];
+imports = [ ./hardware-configuration.nix ./linda.nix ];
 ```
 
-```nix
-services.linda-keyd.enable = true;
-```
+Then `sudo nixos-rebuild switch` builds it, and `sudo nixos-rebuild switch --refresh` updates Linda later.
 
 After the rebuild, this prints `active` when the helper runs.
 
@@ -238,9 +271,10 @@ Then make sure of the three things under "On every distribution", and start Lind
 
 ### linda-keyd on other distributions
 
-Nix cannot install a system service outside NixOS, so there linda-keyd comes as a package of your distribution's own kind, for Debian and Ubuntu, Fedora, and Arch Linux, on 64-bit Intel and AMD processors.
+Nix cannot install a system service outside NixOS, so there linda-keyd comes as a package of your distribution's own kind, for Debian and Ubuntu, Fedora, and Arch Linux, on 64-bit Intel and AMD processors and on 64-bit ARM processors.
+The commands below name the Intel and AMD packages. On an ARM machine, use `linda-keyd_arm64.deb`, `linda-keyd.aarch64.rpm` or `linda-keyd-aarch64.pkg.tar.zst` instead.
 The helper in it is linked statically, so it needs none of your distribution's libraries, and the service it installs is the one the NixOS module runs.
-Each package is installed and removed in a container of its distribution whenever it is built, but none has yet been tried on a real machine, so please say how it went.
+Each package but the ARM one for Arch Linux, for which Arch Linux publishes no image, is installed and removed in a container of its distribution whenever it is built, but none has yet been tried on a real machine, so please say how it went.
 
 On Debian and Ubuntu, this downloads the package into the folder you are in, since apt cannot install from a web address.
 

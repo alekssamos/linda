@@ -250,16 +250,22 @@ _SELECTING_SWITCHERS = frozenset({"gnome-shell"})
 
 
 def _applicationName(busName: str) -> str:
+	"""The name busName's application gives the bus; "" for a bus no application is listed on. One that
+	is listed but does not answer, or is gone, is "" for now and asked again the next time: GNOME Shell
+	first looked up while hung would otherwise never be known for the switcher it is."""
 	name = _applicationNames.get(busName)
-	if name is None:
-		c = client()
-		for app in applications():
-			try:
-				_applicationNames[app.busName] = c.name(app)
-			except NodeGone:
-				continue
-		name = _applicationNames.setdefault(busName, "")
-	return name
+	if name is not None:
+		return name
+	c = client()
+	unanswered = False
+	for app in applications():
+		try:
+			_applicationNames[app.busName] = c.name(app)
+		except NodeGone:
+			unanswered = unanswered or app.busName == busName
+	if unanswered:
+		return ""
+	return _applicationNames.setdefault(busName, "")
 
 
 def roleOfVanished(node: Node) -> str | None:
@@ -282,11 +288,11 @@ def _keyboardTaken() -> bool:
 
 	if inputHook.holdsKeyboard():
 		return True
-	try:
-		return bool(winUser.getKeyState(winUser.VK_MENU) & 0x8000)
-	# Without a key source, as before the keyboard is read or after it is let go, no key is known held.
-	except Exception:  # noqa: BLE001
+	# Without a key source, as before the keyboard is read or after it is let go, no key is known held;
+	# asking for the state of one then would only raise NoLinuxImplementation.
+	if not inputHook.hasKeySource():
 		return False
+	return bool(winUser.getKeyState(winUser.VK_MENU) & 0x8000)
 
 
 def _awaitKeyboard(now: float) -> None:
@@ -863,7 +869,11 @@ def _isEvolution(node: Node) -> bool:
 	if known is None:
 		from linuxPlatform import processes
 
-		known = processes.getAppName(processIDOf(node)) == "evolution"
+		processID = processIDOf(node)
+		known = processes.getAppName(processID) == "evolution"
+		if not processID:
+			# Not known yet, which is no answer: asked again next time.
+			return known
 		if len(_evolutionBuses) > MAX_QUEUED:
 			_evolutionBuses.clear()
 		_evolutionBuses[node.busName] = known
@@ -1299,6 +1309,7 @@ def terminate() -> None:
 	_activationWhileHung.clear()
 	_switcherEventsWhileHung.clear()
 	_switcherHandedBack.clear()
+	_focusHandedBack.clear()
 	_javaSubmenus.clear()
 	_javaSelectedMenus.clear()
 	_rescansExtended = False
@@ -1683,7 +1694,7 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 			if len(_retryCounts) > MAX_QUEUED:
 				_retryCounts.clear()
 			_retryCounts[retryKey] = attempt + 1
-			_retries.append((time.monotonic() + RETRY_DELAYS_SECONDS[attempt], event))
+			_retryAt(time.monotonic() + RETRY_DELAYS_SECONDS[attempt], event)
 		else:
 			_retryCounts.pop(retryKey, None)
 		log.debug(f"AT-SPI focus: {event[0]} on {source} could not be read")
@@ -1726,7 +1737,7 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 		if mayRetry and prevAttempt < len(RETRY_DELAYS_SECONDS) and _foreground is not None:
 			again = ("window:activate", _foreground, 0, 0, None)
 			_retryCounts[(again[0], again[1].key)] = len(RETRY_DELAYS_SECONDS)
-			_retries.append((time.monotonic() + INVALID_RETRY_SECONDS, again))
+			_retryAt(time.monotonic() + INVALID_RETRY_SECONDS, again)
 		return False
 	_focusWhileHung.clear()
 	_activationWhileHung.clear()
@@ -1738,9 +1749,21 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 	return True
 
 
+def _retryAt(at: float, event) -> None:
+	"""Try event again at at, with a pump asked for, which looks again until it is due: one queued as
+	the last event of a batch would otherwise wait for the next key or event of any kind."""
+	import core
+
+	_retries.append((at, event))
+	core.requestPump()
+
+
 #: The newest focus event from each application that stopped answering while it was handled, with when,
 #: handled again once the application answers.
 _focusWhileHung: dict[str, tuple[tuple, float]] = {}
+#: Since when each application whose waiting focus event is tried again in this pump had been waited
+#: for: one that answers the probe but not the next call waits from then, or it would never be given up.
+_focusHandedBack: dict[str, float] = {}
 #: In a Wayland session, a window:activate from such an application that came while the focus event of
 #: an object waited, handled after it: Plasma's lock screen, slow to answer as it started, activated
 #: its frame after its password field took the focus, and the frame cannot say the field is in it.
@@ -1768,7 +1791,8 @@ def _deferWhileHung(event) -> None:
 		_activationWhileHung[busName] = event
 	else:
 		_activationWhileHung.pop(busName, None)
-		_focusWhileHung[busName] = (event, waiting[1] if waiting else time.monotonic())
+		since = waiting[1] if waiting else _focusHandedBack.get(busName, time.monotonic())
+		_focusWhileHung[busName] = (event, since)
 	core.requestPump()
 
 
@@ -2535,12 +2559,14 @@ def pumpAll() -> None:
 				_javaSelectedMenus.discard(source.key)
 	found = _probeShown(events, now) if _probesShown else []
 	resumed = []
+	_focusHandedBack.clear()
 	for busName, (event, since) in list(_focusWhileHung.items()):
 		if now - since > HUNG_FOCUS_SECONDS:
 			del _focusWhileHung[busName]
 			_activationWhileHung.pop(busName, None)
 		elif not client().isHung(busName):
 			del _focusWhileHung[busName]
+			_focusHandedBack[busName] = since
 			log.debug(f"AT-SPI focus: trying {event[0]} on {event[1]} again")
 			resumed.append((event, since))
 	if _retries or _rescans or _focusWhileHung or _switcherEventsWhileHung:
@@ -2571,6 +2597,8 @@ def pumpAll() -> None:
 	# Active descendants are remembered whatever else happens to the events.
 	for eventType, source, _d1, _d2, anyData in events:
 		if eventType == "object:active-descendant-changed" and isinstance(anyData, Node):
+			if len(_activeDescendants) > MAX_QUEUED and source.key not in _activeDescendants:
+				_activeDescendants.clear()
 			_activeDescendants[source.key] = anyData
 		elif eventType == "object:property-change:accessible-role":
 			liveObjects.pop(source.key, None)

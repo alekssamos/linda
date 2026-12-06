@@ -499,6 +499,7 @@ GUARDS = """
 	BUS = ":1.42"
 	application = Node(BUS, ROOT_PATH, None)
 	parents = {}
+	roles = {application.key: "application"}
 
 
 	class Client:
@@ -508,21 +509,29 @@ GUARDS = """
 		def states(self, node):
 			return frozenset({"active", "showing", "visible"})
 
+		def role(self, node):
+			return roles[node.key]
+
 
 	atspiClient._client = Client()
 
 
-	def node(path, parent):
+	def node(path, parent, role):
 		made = Node(BUS, path, None)
 		parents[made.key] = parent
+		roles[made.key] = role
 		return made
 
 
-	parent = node("/parent", application)
-	dialog = node("/dialog", application)
-	inDialog = node("/dialog/button", dialog)
-	inParent = node("/parent/button", parent)
-	other = node("/other", application)
+	parent = node("/parent", application, "frame")
+	dialog = node("/dialog", application, "dialog")
+	inDialog = node("/dialog/button", dialog, "push button")
+	inParent = node("/parent/button", parent, "push button")
+	other = node("/other", application, "frame")
+	# A native GTK dialog under an application object beside the root, as Electron keeps its own.
+	secondary = node("/secondary", None, "application")
+	nativeDialog = node("/nativeDialog", secondary, "dialog")
+	inNativeDialog = node("/nativeDialog/button", nativeDialog, "push button")
 	T = 1000.0
 
 
@@ -570,6 +579,11 @@ GUARDS = """
 	# The focus is already inside it, with no foreground known.
 	begin((parent, T), focus=inParent)
 	result["focusInside"] = {"taken": found(T + 0.1), "left": len(handler._shownProbes)}
+	# A native dialog is a top-level of its own, read as one, and left alone with the focus inside it.
+	begin((nativeDialog, T), foreground=other, activatedAt=T - 5, focus=other)
+	result["nativeDialog"] = {"taken": found(T + 0.1), "foreground": handler._foreground.path}
+	begin((nativeDialog, T), focus=inNativeDialog)
+	result["focusInNativeDialog"] = {"taken": found(T + 0.1), "left": len(handler._shownProbes)}
 """
 
 
@@ -581,6 +595,8 @@ def test_shownWindowsLeaveTheFocusWhereItBelongs(tmp_path: Path) -> None:
 		"announcedBefore": {"taken": ["/parent"], "foreground": "/parent"},
 		"foreground": {"taken": [], "left": 0},
 		"focusInside": {"taken": [], "left": 0},
+		"nativeDialog": {"taken": ["/nativeDialog"], "foreground": "/nativeDialog"},
+		"focusInNativeDialog": {"taken": [], "left": 0},
 	}, done.value
 
 
@@ -628,6 +644,42 @@ SHELL_COMMON = """
 		parents[made.key] = DESKTOP
 		return made
 """
+
+#: Whether the keyboard is taken from the windows, with no key source, with one that has Alt up and one
+#: that has it down, and while NVDA holds the keyboard itself.
+KEYBOARD_TAKEN = """
+	import winUser
+	from linuxPlatform import inputHook
+	from linuxPlatform.atspi import handler
+
+
+	class Source:
+		def __init__(self, down):
+			self.down = down
+
+		def keyState(self, vkCode):
+			return 0x8000 if vkCode in self.down else 0
+
+
+	result = {"none": handler._keyboardTaken()}
+	inputHook._source = Source(set())
+	result["altUp"] = handler._keyboardTaken()
+	inputHook._source = Source({winUser.VK_MENU})
+	result["altDown"] = handler._keyboardTaken()
+	inputHook._source = None
+	inputHook._holding = True
+	result["holding"] = handler._keyboardTaken()
+	inputHook._holding = False
+"""
+
+
+def test_keyboardTakenWithoutAKeySource(tmp_path: Path) -> None:
+	"""With no key source no key is known held, and no NoLinuxImplementation is raised asking; with one,
+	Alt held takes the keyboard, as NVDA holding it does."""
+	done = harness.runChild(tmp_path, KEYBOARD_TAKEN, prepare="config", timeout=120)
+	done.assertClean()
+	assert done.value == {"none": False, "altUp": False, "altDown": True, "holding": True}, done.value
+
 
 #: A rescan while GNOME Shell's stage is active and a program's window is the foreground, not active.
 SWITCHER_RESCAN = (
@@ -692,8 +744,8 @@ def test_switcherRescanTakesTheShellOnlyInX(tmp_path: Path, session: str) -> Non
 	assert done.value == expected[session], done.value
 
 
-#: GNOME Shell's switcher choice, queued while the shell answers nothing; from ANSWERS_FROM on it
-#: answers. Each pump is half a second on the stand-in clock.
+#: GNOME Shell's switcher choice, queued while the shell answers nothing, which it named itself before;
+#: from ANSWERS_FROM on it answers. Each pump is half a second on the stand-in clock.
 HELD_SWITCHER = (
 	SHELL_COMMON
 	+ """
@@ -701,6 +753,7 @@ HELD_SWITCHER = (
 	stage = node(":1.10", "/stage", shell, "active")
 	item = node(":1.10", "/item", stage, "selected")
 	hungSince = [None]
+	answering = [True]
 
 
 	class Client:
@@ -710,7 +763,17 @@ HELD_SWITCHER = (
 		def desktop(self):
 			return DESKTOP
 
+		def _call(self, n):
+			if answering[0] or clock[0] >= ANSWERS_FROM:
+				return
+			# As client.call does for an application that keeps timing out: refused at once while marked,
+			# and the probe after PROBE_AFTER_SECONDS times out again and marks it anew.
+			if hungSince[0] is None or clock[0] - hungSince[0] >= 2.0:
+				hungSince[0] = clock[0]
+			raise AppHung(n.busName)
+
 		def name(self, n):
+			self._call(n)
 			return names.get(n.key, "")
 
 		def children(self, n):
@@ -723,13 +786,8 @@ HELD_SWITCHER = (
 			return parents.get(n.key)
 
 		def role(self, n):
-			if clock[0] >= ANSWERS_FROM:
-				return "list item"
-			# As client.call does for an application that keeps timing out: refused at once while marked,
-			# and the probe after PROBE_AFTER_SECONDS times out again and marks it anew.
-			if hungSince[0] is None or clock[0] - hungSince[0] >= 2.0:
-				hungSince[0] = clock[0]
-			raise AppHung(n.busName)
+			self._call(n)
+			return "list item"
 
 		def isHung(self, busName):
 			if clock[0] >= ANSWERS_FROM:
@@ -738,6 +796,8 @@ HELD_SWITCHER = (
 
 
 	atspiClient._client = Client()
+	handler._applicationName(shell.busName)
+	answering[0] = False
 	accepted = []
 	handler._shouldAccept = lambda nvdaEvent, n: accepted.append((nvdaEvent, n.path)) and False
 	handler._waylandRules = True
@@ -771,7 +831,7 @@ def test_heldSwitcherChoice(tmp_path: Path, answers: str) -> None:
 
 
 #: A renaming from GNOME Shell and one from another program, each while its program is hung, with
-#: the label's role already known.
+#: the label's role already known and each program named before it hung.
 NAME_CHANGE_HUNG = (
 	SHELL_COMMON
 	+ """
@@ -779,6 +839,7 @@ NAME_CHANGE_HUNG = (
 	shellLabel = node(":1.10", "/label", shell)
 	editor = app(":1.20", "kate")
 	editorLabel = node(":1.20", "/label", editor)
+	hung = set()
 
 
 	class Client:
@@ -786,6 +847,8 @@ NAME_CHANGE_HUNG = (
 			return [shell, editor]
 
 		def name(self, n):
+			if n.busName in hung:
+				raise AppHung(n.busName)
 			return names.get(n.key, "")
 
 		def role(self, n):
@@ -793,6 +856,8 @@ NAME_CHANGE_HUNG = (
 
 
 	atspiClient._client = Client()
+	handler._applicationName(shell.busName)
+	hung.update({shell.busName, editor.busName})
 	handler._waylandRules = True
 	handler._roles[shellLabel.key] = "label"
 	handler._roles[editorLabel.key] = "label"
@@ -814,8 +879,121 @@ def test_hungProgramsRenamingWaitsOnlyForTheShell(tmp_path: Path) -> None:
 	assert done.value == {"shell": "AppHung", "editor": ["nameChange"]}, done.value
 
 
+#: A program's focus event while the program answers each probe and times out on the next call, pumped
+#: every half second of the stand-in clock; then a focus event whose object cannot be read yet, which is
+#: tried again shortly.
+HUNG_FOCUS = (
+	SHELL_COMMON
+	+ """
+	editor = app(":1.20", "pluma")
+	field = node(":1.20", "/field", editor, "focused")
+	fresh = node(":1.20", "/fresh", editor, "focused")
+
+
+	class Client:
+		def applications(self):
+			return [editor]
+
+		def name(self, n):
+			return names.get(n.key, "")
+
+		def isHung(self, busName):
+			return False
+
+
+	atspiClient._client = Client()
+
+
+	def hung(source):
+		raise AppHung(source.busName)
+
+
+	handler._ownsActiveWindow = hung
+	handler._deferWhileHung(("object:state-changed:focused", field, 1, 0, None))
+	waiting = []
+	for _step in range(30):
+		handler.pumpAll()
+		waiting.append(len(handler._focusWhileHung))
+		clock[0] += 0.5
+	result = {"atFirst": waiting[0], "after9s": waiting[17], "after12s": waiting[24]}
+
+
+	def gone(source):
+		raise atspiClient.NodeGone(source.path)
+
+
+	pumps = []
+	core.requestPump = lambda *args, **kwargs: pumps.append(clock[0])
+	handler._ownsActiveWindow = gone
+	handler._firstSeen[fresh.key] = clock[0]
+	handler._processFocus(("object:state-changed:focused", fresh, 1, 0, None), mayRetry=True)
+	result["retries"] = len(handler._retries)
+	result["pumpsAsked"] = len(pumps)
+"""
+)
+
+
+def test_aHungProgramsFocusIsGivenUpAndARetryIsPumped(tmp_path: Path) -> None:
+	"""A focus event of a program that answers each probe and not the call after it is given up after
+	handler.HUNG_FOCUS_SECONDS from when it first came, rather than waited for again from each try; and a
+	focus event tried again later has a pump asked for, which nothing else in its batch may ask for."""
+	done = harness.runChild(tmp_path, HUNG_FOCUS, prepare="config", timeout=120)
+	done.assertClean()
+	assert done.value == {"atFirst": 1, "after9s": 1, "after12s": 0, "retries": 1, "pumpsAsked": 1}, (
+		done.value
+	)
+
+
+#: The names of GNOME Shell's and another program's applications, first asked for while the shell is
+#: hung, then once it answers; and that of a bus no application is listed on.
+APPLICATION_NAMES = (
+	SHELL_COMMON
+	+ """
+	shell = app(":1.10", "gnome-shell")
+	editor = app(":1.20", "pluma")
+	hung = {shell.busName}
+
+
+	class Client:
+		def applications(self):
+			return [shell, editor]
+
+		def name(self, n):
+			if n.busName in hung:
+				raise AppHung(n.busName)
+			return names.get(n.key, "")
+
+
+	atspiClient._client = Client()
+	result = {"shellHung": handler._applicationName(shell.busName)}
+	result["editor"] = handler._applicationName(editor.busName)
+	result["shellHungAgain"] = handler._applicationName(shell.busName)
+	hung.clear()
+	result["shellAnswering"] = handler._applicationName(shell.busName)
+	result["unlisted"] = handler._applicationName(":1.99")
+	result["unlistedKept"] = handler._applicationNames.get(":1.99")
+"""
+)
+
+
+def test_hungApplicationIsNamedOnceItAnswers(tmp_path: Path) -> None:
+	"""An application that does not answer as its name is first asked for is asked again the next time,
+	not taken for one with no name for good, as GNOME Shell then would be for its switcher; a bus no
+	application is listed on is "" without asking again."""
+	done = harness.runChild(tmp_path, APPLICATION_NAMES, prepare="config", timeout=120)
+	done.assertClean()
+	assert done.value == {
+		"shellHung": "",
+		"editor": "pluma",
+		"shellHungAgain": "",
+		"shellAnswering": "gnome-shell",
+		"unlisted": "",
+		"unlistedKept": "",
+	}, done.value
+
+
 #: A Qt program's frame, which finds no focus in itself, and its field, with a client that answers for
-#: them.
+#: them and their application.
 FRAME_AND_FIELD = """
 	import types
 
@@ -854,6 +1032,12 @@ FRAME_AND_FIELD = """
 
 		def isHung(self, busName):
 			return False
+
+		def applications(self):
+			return [application]
+
+		def name(self, node):
+			return "kate" if node == application else ""
 
 
 	atspiClient._client = Client()
@@ -907,6 +1091,8 @@ KEEPS_FOCUS = (
 			handler._focusWhileHung[BUS][0][1].path,
 			activation[1].path if activation else None,
 		]
+		result[f"{session} switcher"] = handler._isSwitcher(frame)
+	result["program"] = handler._applicationName(BUS)
 """
 )
 
@@ -942,6 +1128,9 @@ def test_activationKeepsAFocusStillInsideIt(tmp_path: Path) -> None:
 		"wayland waiting": ["/frame/field", "/frame"],
 		"x11 accepted": False,
 		"wayland accepted": True,
+		"x11 switcher": False,
+		"wayland switcher": False,
+		"program": "kate",
 	}, done.value
 
 

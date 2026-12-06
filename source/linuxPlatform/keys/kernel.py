@@ -234,7 +234,9 @@ class _Repeat:
 	perKey: bytes = b"\xff" * 32
 
 	def repeats(self, keycode: int) -> bool:
-		return self.enabled and bool(self.perKey[keycode >> 3] & 1 << (keycode & 7))
+		# A key past the X key codes, as Apple's Fn or Mic Mute, has no bit: the X server repeats none.
+		index = keycode >> 3
+		return self.enabled and index < len(self.perKey) and bool(self.perKey[index] & 1 << (keycode & 7))
 
 
 #: StateNotify after its first four bytes, which python-xlib gives as the data of an event it does not
@@ -1227,13 +1229,24 @@ class KernelKeySource:
 			return
 		group = group if group is not None else tables.group
 		rules, model, layout, variant, options = names
-		keymap = xkb.Context().keymap_new_from_names(
-			rules=rules or None,
-			model=model or None,
-			layout=layout or None,
-			variant=variant or None,
-			options=options or None,
-		)
+		try:
+			keymap = xkb.Context().keymap_new_from_names(
+				rules=rules or None,
+				model=model or None,
+				layout=layout or None,
+				variant=variant or None,
+				options=options or None,
+			)
+		except xkb.XKBError:
+			# A layout this xkbcommon's data lacks, as a custom one the X server has: keys go on being
+			# read in the one before, or in the default, under these names, so that it is not tried
+			# again until the layout changes.
+			named = f"{layout or 'us'} {variant}".rstrip()
+			log.warning(f"Keyboard layout {named} cannot be read; keeping the one before")
+			if tables is not None:
+				keymap = tables.keymap
+			else:
+				keymap = xkb.Context().keymap_new_from_names(rules="evdev", model="pc105", layout="us")
 		self._useTables(_tables(keymap, names, group))
 		log.debug(f"Keyboard layout {layout or 'us'} {variant}".rstrip())
 
@@ -1267,7 +1280,7 @@ class KernelKeySource:
 					# it, so that the focus is known as the X server had it once the key had come.
 					d.get_input_focus()
 					while d.pending_events():
-						self._onXEvent(d.next_event())
+						self._followXEvent(d.next_event())
 					self._looksDone = asked
 					self._wake()
 					continue
@@ -1275,10 +1288,20 @@ class KernelKeySource:
 				if self._layoutWakeRead in readable:
 					os.read(self._layoutWakeRead, 4096)
 				while d.pending_events():
-					self._onXEvent(d.next_event())
+					self._followXEvent(d.next_event())
 		except (error.ConnectionClosedError, OSError):
 			if not self._stopping:
 				log.warning("The X server closed the connection the keyboard layout is read through")
+		except Exception:
+			log.exception("Following the keyboard layout")
+
+	def _followXEvent(self, event) -> None:
+		"""An X event, of which one that cannot be followed ends nothing more: the layout, the focus and
+		the repeat would otherwise stay as they were for the rest of the session."""
+		try:
+			self._onXEvent(event)
+		except (error.ConnectionClosedError, OSError):
+			raise
 		except Exception:
 			log.exception("Following the keyboard layout")
 
@@ -2436,6 +2459,7 @@ class KernelKeySource:
 		vk, scan, extended = translator.translate(keycode)
 		isUp = item.value == KEY_RELEASE
 		text = "" if isUp else state.key_get_string(keycode)
+		dead = not isUp and translator.typesDeadKey(keycode)
 		press = item.press
 		taken = press is not None and press.kind in (NVDA_KIND, CAPTURE_KIND)
 		if item.value == KEY_PRESS:
@@ -2455,7 +2479,8 @@ class KernelKeySource:
 			repeat=item.value == KEY_REPEAT,
 			reachedApplication=True,
 			text=text,
-			typing=bool(text) and text.isprintable() and not effective & x11.COMMAND_MODS,
+			# A dead key types its accent into the next character, and is masked in the log as it is.
+			typing=(bool(text) and text.isprintable() or dead) and not effective & x11.COMMAND_MODS,
 			time=item.time,
 			capsLockWasOn=bool(item.locked & X.LockMask),
 		)

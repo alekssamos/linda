@@ -630,10 +630,15 @@ static bool enrich_combobox(HWND hwnd, bridge_snapshot_t *snap) {
 	} else {
 		bridge_snapshot_add_state(snap, "COLLAPSED");
 	}
-	wchar_t val[BRIDGE_VALUE_MAX];
-	val[0] = L'\0';
+	wchar_t val[BRIDGE_VALUE_MAX] = {0};
+	/* An owner-drawn combobox without CBS_HASSTRINGS keeps item data, not text: CB_GETLBTEXT, and
+	 * WM_GETTEXT on a drop-down list, copy that data in its place, so only an edit's text is read. */
+	DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+	bool ownerdraw = (style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) != 0;
+	bool item_text = !ownerdraw || (style & CBS_HASSTRINGS) != 0;
+	bool has_edit = (style & 3u) != CBS_DROPDOWNLIST;
 	LRESULT cur = -1;
-	if (send_msg_timeout(hwnd, CB_GETCURSEL, 0, 0, &cur) && cur >= 0) {
+	if (item_text && send_msg_timeout(hwnd, CB_GETCURSEL, 0, 0, &cur) && cur >= 0) {
 		LRESULT clen = 0;
 		if (send_msg_timeout(hwnd, CB_GETLBTEXTLEN, (WPARAM)cur, 0, &clen) && clen >= 0 && clen <= 1048576) {
 			if (clen < BRIDGE_VALUE_MAX) {
@@ -651,7 +656,7 @@ static bool enrich_combobox(HWND hwnd, bridge_snapshot_t *snap) {
 			}
 		}
 	}
-	if (!val[0]) {
+	if (!val[0] && (item_text || has_edit)) {
 		get_window_text_safe(hwnd, val, BRIDGE_VALUE_MAX);
 	}
 	if (val[0]) {
@@ -1160,15 +1165,23 @@ static bool enrich_statusbar(HWND hwnd, LONG child_id, bridge_snapshot_t *snap) 
 	HANDLE hproc = NULL;
 	(void)is_wow64_hwnd(hwnd, &hproc);
 	if (hproc) {
-		void *remote = VirtualAllocEx(hproc, NULL, 512 * sizeof(wchar_t), MEM_COMMIT, PAGE_READWRITE);
+		/* SB_GETTEXTW copies a part's whole text with no bound, so the buffer is sized for the longest part */
+		WORD part_len[16];
+		size_t max_len = 0;
+		for (int i = 0; i < (int)nparts; ++i) {
+			LRESULT len_res = 0;
+			part_len[i] = send_msg_timeout(hwnd, SB_GETTEXTLENGTHW, (WPARAM)i, 0, &len_res) ? LOWORD(len_res) : 0;
+			if (part_len[i] > max_len) {
+				max_len = part_len[i];
+			}
+		}
+		void *remote = (max_len > 0)
+			? VirtualAllocEx(hproc, NULL, (max_len + 1) * sizeof(wchar_t), MEM_COMMIT, PAGE_READWRITE)
+			: NULL;
 		if (remote) {
 			for (int i = 0; i < (int)nparts; ++i) {
-				LRESULT len_res = 0;
-				send_msg_timeout(hwnd, SB_GETTEXTLENGTHW, (WPARAM)i, 0, &len_res);
-				if (LOWORD(len_res) > 0) {
-					if (send_msg_timeout(hwnd, SB_GETTEXTW, (WPARAM)i, (LPARAM)remote, NULL)) {
-						win32_remote_read_wstr(hproc, remote, parts[i], 256);
-					}
+				if (part_len[i] > 0 && send_msg_timeout(hwnd, SB_GETTEXTW, (WPARAM)i, (LPARAM)remote, NULL)) {
+					win32_remote_read_wstr(hproc, remote, parts[i], 256);
 				}
 			}
 			VirtualFreeEx(hproc, remote, 0, MEM_RELEASE);

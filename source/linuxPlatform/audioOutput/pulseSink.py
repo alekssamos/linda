@@ -13,6 +13,7 @@ import ctypes
 import ctypes.util
 import errno
 import os
+import platform
 import threading
 import time
 from collections.abc import Callable
@@ -167,11 +168,13 @@ def _findLibpulse() -> str:
 	found = ctypes.util.find_library("pulse")
 	if found:
 		return found
+	# Debian's multiarch directory is named for the machine, as x86_64-linux-gnu or aarch64-linux-gnu.
+	multiarch = f"{platform.machine()}-linux-gnu"
 	for candidate in [
-		"/usr/lib/x86_64-linux-gnu/libpulse.so.0",
+		f"/usr/lib/{multiarch}/libpulse.so.0",
 		"/usr/lib64/libpulse.so.0",
 		"/usr/lib/libpulse.so.0",
-		"/lib/x86_64-linux-gnu/libpulse.so.0",
+		f"/lib/{multiarch}/libpulse.so.0",
 		"/lib64/libpulse.so.0",
 	]:
 		if os.path.exists(candidate):
@@ -637,6 +640,19 @@ class PulseSink(Sink):
 			self.context = None
 
 	def openStream(self, deviceId: str, fmt: StreamFormat, wake: Callable[[], None]) -> SinkStream:
+		if deviceId:
+			try:
+				return self._openStream(deviceId, fmt, wake)
+			except OSError:
+				# A device PulseAudio does not have, as a PipeWire sink's name kept in the configuration
+				# or a headset unplugged, fails the stream; the default device plays instead, as
+				# Sink.openStream promises.
+				from logHandler import log
+
+				log.debug("PulseAudio has no output device by the name configured; using the default")
+		return self._openStream("", fmt, wake)
+
+	def _openStream(self, deviceId: str, fmt: StreamFormat, wake: Callable[[], None]) -> SinkStream:
 		pulseFormat = _toPulseFormat(fmt)
 		spec = pa_sample_spec(format=pulseFormat, rate=fmt.samplesPerSec, channels=fmt.channels)
 

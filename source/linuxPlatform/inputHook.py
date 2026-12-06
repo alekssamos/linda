@@ -352,6 +352,11 @@ def _processOf(focus) -> int | None:
 	return getattr(appModule, "processID", None) or None
 
 
+def hasKeySource() -> bool:
+	"""Whether a key source reads the keyboard, without which the state of no key can be known."""
+	return _source is not None
+
+
 def holdsKeyboard() -> bool:
 	"""Whether NVDA holds the keyboard now, for input help or for another computer: the window that had
 	the keyboard says it is inactive until NVDA lets go."""
@@ -803,7 +808,7 @@ def _insertViaAtSpi(text: str) -> bool:
 		if not c.insertText(node, pos, text):
 			return False
 		if "Text" in interfaces and c.caretOffset(node) == pos:
-			c.setCaretOffset(node, pos + len(text))
+			c.setCaretOffset(node, pos + c.textLength(node, text))
 		return True
 	except NodeGone:
 		return False

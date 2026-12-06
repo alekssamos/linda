@@ -791,6 +791,110 @@ def test_unauthenticatedFloodCappedByMaxClients(
 		srv.stop()
 
 
+def _closedSoon(s: socket.socket, within: float) -> bool:
+	"""Whether the server closes s within the time, reading nothing from it."""
+	deadline = time.monotonic() + within
+	s.settimeout(0.05)
+	while time.monotonic() < deadline:
+		try:
+			if s.recv(1, socket.MSG_PEEK) == b"":
+				return True
+		except TimeoutError:
+			pass
+		except OSError:
+			return True
+	return False
+
+
+def test_unauthenticatedConnectionsArePendingFewAtOnce(
+	wineModules: tuple[Any, Any],
+	tmp_path: Path,
+) -> None:
+	"""Connections that have not said hello are taken MAX_PENDING_CLIENTS at a time, below the limit of
+	clients, so that a local process cannot hold every slot a bridge needs."""
+	_protocol, serverMod = wineModules
+	srv = serverMod.WineBridgeServer(infoPath=str(tmp_path / "pending.json"), authTimeout=5.0)
+	srv.start()
+	sockets: list[socket.socket] = []
+	try:
+		for _ in range(serverMod.MAX_PENDING_CLIENTS + 4):
+			sockets.append(socket.create_connection(("127.0.0.1", srv.port), timeout=1.0))
+			time.sleep(0.02)
+		closed = sum(_closedSoon(s, 0.3) for s in sockets[serverMod.MAX_PENDING_CLIENTS :])
+		assert closed == 4, f"{closed} of the connections past the pending limit were closed"
+	finally:
+		for s in sockets:
+			s.close()
+		srv.stop()
+
+
+def test_anOversizedHelloIsRefusedUnread(
+	wineModules: tuple[Any, Any],
+	tmp_path: Path,
+) -> None:
+	"""A hello that says it is larger than MAX_HELLO_SIZE is refused as its header comes, rather than
+	the server reading up to the 16 MiB a frame from a bridge may hold."""
+	protocol, serverMod = wineModules
+	srv = serverMod.WineBridgeServer(infoPath=str(tmp_path / "large.json"), authTimeout=5.0)
+	srv.start()
+	sock = socket.create_connection(("127.0.0.1", srv.port), timeout=1.0)
+	try:
+		sock.sendall(protocol.HEADER_STRUCT.pack(serverMod.MAX_HELLO_SIZE + 1))
+		assert _closedSoon(sock, 1.0), "the oversized hello was waited for"
+	finally:
+		sock.close()
+		srv.stop()
+
+
+def test_shmFilesNotTakenGoAndNoneAreMadeWhileStopping(
+	wineModules: tuple[Any, Any],
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""A shared-memory file the bridge asked for and never sent the update of goes once SHM_MAX_AGE has
+	passed, rather than lasting the session in the runtime directory; and none is made once the server
+	is stopping, after its files were removed."""
+	_protocol, serverMod = wineModules
+	xdgRun = tmp_path / "xdg-shm-age"
+	xdgRun.mkdir(mode=0o700)
+	monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdgRun))
+	srv = serverMod.WineBridgeServer(infoPath=str(tmp_path / "age.json"))
+	srv.start()
+	try:
+		old = srv.createShmFile(4096, tag="old")
+		srv._shmPaths[old] -= serverMod.SHM_MAX_AGE + 1
+		new = srv.createShmFile(4096, tag="new")
+		assert not os.path.exists(old) and not srv.hasShmFile(old)
+		assert os.path.exists(new) and srv.hasShmFile(new)
+	finally:
+		srv.stop()
+	assert not os.path.exists(new)
+	srv._stopping = True
+	assert srv.createShmFile(4096, tag="late") == ""
+
+
+def test_aReusedLinuxPidIsNoLongerTakenForWine(wineModules: tuple[Any, Any]) -> None:
+	"""A Linux process ID taken for a Wine process's is forgotten once a process that started at another
+	time has it, as a native program the ID was given to again, whose focus would otherwise be taken
+	for Wine's and dropped; one still the same process stays known."""
+	from linuxPlatform.wine import manager
+
+	child = subprocess.Popen(["sleep", "30"])
+	try:
+		manager.registerWineLinuxPid(child.pid)
+		assert manager.isKnownWineLinuxPid(child.pid)
+		assert manager.isKnownWineLinuxPid(child.pid)
+		# Another process given the same ID: its start time is not the one the Wine process had.
+		manager._pidStartTimes[child.pid] = b"1"
+		assert not manager.isKnownWineLinuxPid(child.pid)
+		assert child.pid not in manager._knownWineLinuxPids
+	finally:
+		child.kill()
+		child.wait()
+		manager._knownWineLinuxPids.discard(child.pid)
+		manager._pidStartTimes.pop(child.pid, None)
+
+
 def test_trickleFeedHelloExceedsAuthTimeout(
 	wineModules: tuple[Any, Any],
 	tmp_path: Path,

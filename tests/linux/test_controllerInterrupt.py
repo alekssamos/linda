@@ -385,6 +385,106 @@ def test_syncConfigurationManagesFallbackWatcherLifecycle(tmp_path: Path):
 	]
 
 
+def test_syncConfigurationTriesAgainAfterAFailure(tmp_path: Path):
+	"""Settings whose fallback watcher could not be made, or whose thread could not start, are tried again
+	once controllerInterrupt._SYNC_RETRY_S has passed, and not before; a watcher whose start failed is stopped."""
+	code = """
+	import errno
+	from types import SimpleNamespace
+
+	import config
+	from linuxPlatform import controllerInterrupt as ci
+
+	clock = [1000.0]
+	ci.time = SimpleNamespace(monotonic=lambda: clock[0])
+	failures = ["init", "start"]
+	calls = []
+
+	class FakeWatcher:
+		def __init__(self, mode: int, deadZone: int) -> None:
+			calls.append("init")
+			if failures[:1] == ["init"]:
+				failures.pop(0)
+				raise OSError(errno.EMFILE, "Too many open files")
+
+		def start(self) -> None:
+			calls.append("start")
+			if failures[:1] == ["start"]:
+				failures.pop(0)
+				raise RuntimeError("can't start new thread")
+
+		def configure(self, mode: int, deadZone: int) -> None:
+			calls.append("configure")
+
+		def stop(self) -> None:
+			calls.append("stop")
+
+	origWatcher = ci._FallbackWatcher
+	ci._FallbackWatcher = FakeWatcher
+	states = []
+	try:
+		config.conf["keyboard"]["controllerSpeechInterrupt"] = "buttons"
+		config.conf["keyboard"]["controllerDeadZone"] = 25
+		for advance in (0.0, 1.0, ci._SYNC_RETRY_S, ci._SYNC_RETRY_S, 1.0):
+			clock[0] += advance
+			ci.syncConfiguration(None)
+			states.append(ci._fallback is not None)
+	finally:
+		ci.stop()
+		ci._FallbackWatcher = origWatcher
+	result = {"calls": calls, "states": states}
+	"""
+	value = runControllerChild(tmp_path, code)
+	assert value == {
+		"calls": ["init", "init", "start", "stop", "init", "start", "stop"],
+		"states": [False, False, False, True, True],
+	}, value
+
+
+def test_fallbackWatcherClosesWhatItReadsOnlyOnceItEnds(tmp_path: Path):
+	"""A watcher stopped while its thread is busy for longer than stop() waits leaves the devices and the
+	wake pipe open for the thread, which closes them as it ends, rather than its numbers being given to
+	other files under it."""
+	code = """
+	import os
+	import threading
+
+	from linuxPlatform import controllerInterrupt as ci
+	from linuxPlatform.keys import keydClient
+
+	def isOpen(fd):
+		try:
+			os.fstat(fd)
+		except OSError:
+			return False
+		return True
+
+	rfd, wfd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+	entered = threading.Event()
+	release = threading.Event()
+
+	def slowRescan():
+		entered.set()
+		release.wait(10)
+
+	watcher = ci._FallbackWatcher(keydClient.CONTROLLER_BUTTONS_AND_STICKS, 25)
+	watcher._rescan = slowRescan
+	watcher._devices["event99"] = ci._OpenController(fd=rfd, tracker=ci.ControllerTracker())
+	wakeRead, wakeWrite = watcher._wakeRead, watcher._wakeWrite
+	watcher.start()
+	thread = watcher._thread
+	entered.wait(5)
+	watcher.stop()
+	result = {"whileBusy": [isOpen(rfd), isOpen(wakeRead), isOpen(wakeWrite), thread.is_alive()]}
+	release.set()
+	thread.join(5)
+	result["once ended"] = [isOpen(rfd), isOpen(wakeRead), thread.is_alive()]
+	os.close(wfd)
+	"""
+	value = runControllerChild(tmp_path, code)
+	assert value == {"whileBusy": [True, True, False, True], "once ended": [False, False, False]}, value
+
+
 def test_fallbackWatcherThreadReadsPipeAndCancelsSpeech(tmp_path: Path):
 	code = """
 	import os

@@ -31,17 +31,32 @@ static HANDLE g_sys_exit_event = NULL;
 #define MAX_HOOK_TIDS 256u
 #define MAX_UIA_SLOTS 32u
 
-static bridge_proc_info_t g_proc_cache[MAX_PROC_CACHE];
+/* Processes and hooked threads are recorded with a SYNCHRONIZE handle to them. While it is open Wine gives
+ * no other process or thread the same id, and once it is signaled the record describes something that has
+ * ended and is dropped, rather than taken for whatever is given the id next. */
+typedef struct {
+	bridge_proc_info_t info;
+	HANDLE proc;
+} proc_cache_entry_t;
+
+/* Read and filled from the STA thread and the vbuf thread, which builds snapshots of its own */
+static proc_cache_entry_t g_proc_cache[MAX_PROC_CACHE];
 static size_t g_proc_cache_len = 0;
+static SRWLOCK g_proc_cache_lock = SRWLOCK_INIT;
 
 typedef struct {
 	DWORD tid;
 	HHOOK hhook;
+	HANDLE thread;
 } hook64_slot_t;
 
+typedef struct {
+	DWORD tid;
+	HANDLE thread;
+} hook32_slot_t;
+
 static hook64_slot_t g_hook64_slots[MAX_HOOK_TIDS];
-static DWORD g_hook32_tids[MAX_HOOK_TIDS];
-static size_t g_hook32_len = 0;
+static hook32_slot_t g_hook32_slots[MAX_HOOK_TIDS];
 
 typedef struct {
 	uint32_t seq;
@@ -58,6 +73,7 @@ typedef struct {
 static uia_reply_slot_t g_uia_replies[MAX_UIA_SLOTS];
 static uia_value_reply_slot_t g_uia_value_replies[MAX_UIA_SLOTS];
 static uint32_t g_uia_seq = 1;
+static UINT g_msg_get_uia = 0;
 
 typedef struct {
 	volatile LONG ref_count;
@@ -221,16 +237,35 @@ static uint64_t read_self_linux_pid(void) {
 
 typedef BOOL(WINAPI *pfn_QueryFullProcessImageNameW)(HANDLE, DWORD, LPWSTR, PDWORD);
 
+static bool handle_signaled(HANDLE h) {
+	return h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+}
+
+static void proc_cache_remove_locked(size_t i) {
+	if (g_proc_cache[i].proc) {
+		CloseHandle(g_proc_cache[i].proc);
+	}
+	memmove(&g_proc_cache[i], &g_proc_cache[i + 1], (g_proc_cache_len - i - 1) * sizeof(g_proc_cache[0]));
+	g_proc_cache_len--;
+}
+
 bool bridge_get_proc_info(uint32_t win_pid, bridge_proc_info_t *out_info) {
 	if (!win_pid || !out_info) {
 		return false;
 	}
+	AcquireSRWLockExclusive(&g_proc_cache_lock);
 	for (size_t i = 0; i < g_proc_cache_len; ++i) {
-		if (g_proc_cache[i].win_pid == win_pid) {
-			*out_info = g_proc_cache[i];
-			return true;
+		if (g_proc_cache[i].info.win_pid == win_pid) {
+			if (!handle_signaled(g_proc_cache[i].proc)) {
+				*out_info = g_proc_cache[i].info;
+				ReleaseSRWLockExclusive(&g_proc_cache_lock);
+				return true;
+			}
+			proc_cache_remove_locked(i);
+			break;
 		}
 	}
+	ReleaseSRWLockExclusive(&g_proc_cache_lock);
 	bridge_proc_info_t info;
 	memset(&info, 0, sizeof(info));
 	info.win_pid = win_pid;
@@ -238,9 +273,9 @@ bool bridge_get_proc_info(uint32_t win_pid, bridge_proc_info_t *out_info) {
 	snprintf(info.arch, sizeof(info.arch), "%s", "x64");
 	snprintf(info.exe_name, sizeof(info.exe_name), "%s", "wine.exe");
 
-	HANDLE hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, win_pid);
+	HANDLE hproc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, win_pid);
 	if (!hproc) {
-		hproc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, win_pid);
+		hproc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, win_pid);
 	}
 	if (hproc) {
 		BOOL wow64 = FALSE;
@@ -265,14 +300,33 @@ bool bridge_get_proc_info(uint32_t win_pid, bridge_proc_info_t *out_info) {
 			}
 			free(utf);
 		}
-		CloseHandle(hproc);
 	}
-	if (g_proc_cache_len < MAX_PROC_CACHE) {
-		g_proc_cache[g_proc_cache_len++] = info;
-	} else {
-		memmove(&g_proc_cache[0], &g_proc_cache[1], (MAX_PROC_CACHE - 1) * sizeof(bridge_proc_info_t));
-		g_proc_cache[MAX_PROC_CACHE - 1] = info;
+	if (!hproc) {
+		/* Not cached: without a handle nothing would tell when the pid is given to another process */
+		*out_info = info;
+		return true;
 	}
+	AcquireSRWLockExclusive(&g_proc_cache_lock);
+	for (size_t i = 0; i < g_proc_cache_len; ++i) {
+		if (g_proc_cache[i].info.win_pid == win_pid) {
+			proc_cache_remove_locked(i);
+			break;
+		}
+	}
+	if (g_proc_cache_len == MAX_PROC_CACHE) {
+		size_t victim = 0;
+		for (size_t i = 0; i < g_proc_cache_len; ++i) {
+			if (handle_signaled(g_proc_cache[i].proc)) {
+				victim = i;
+				break;
+			}
+		}
+		proc_cache_remove_locked(victim);
+	}
+	g_proc_cache[g_proc_cache_len].info = info;
+	g_proc_cache[g_proc_cache_len].proc = hproc;
+	g_proc_cache_len++;
+	ReleaseSRWLockExclusive(&g_proc_cache_lock);
 	*out_info = info;
 	return true;
 }
@@ -569,6 +623,56 @@ static BOOL CALLBACK poke_thread_wnd_cb(HWND hwnd, LPARAM lParam) {
 	return FALSE;
 }
 
+/* A hook on a thread that has ended went with it, so its slot is only cleared */
+static void clear_hook64_slot(size_t i, bool unhook) {
+	if (unhook && g_hook64_slots[i].hhook) {
+		UnhookWindowsHookEx(g_hook64_slots[i].hhook);
+	}
+	if (g_hook64_slots[i].thread) {
+		CloseHandle(g_hook64_slots[i].thread);
+	}
+	memset(&g_hook64_slots[i], 0, sizeof(g_hook64_slots[i]));
+}
+
+static void clear_hook32_slot(size_t i) {
+	if (g_hook32_slots[i].thread) {
+		CloseHandle(g_hook32_slots[i].thread);
+	}
+	memset(&g_hook32_slots[i], 0, sizeof(g_hook32_slots[i]));
+}
+
+static size_t free_hook64_slot(void) {
+	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
+		if (g_hook64_slots[i].tid == 0) {
+			return i;
+		}
+	}
+	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
+		if (handle_signaled(g_hook64_slots[i].thread)) {
+			clear_hook64_slot(i, false);
+			return i;
+		}
+	}
+	clear_hook64_slot(0, true);
+	return 0;
+}
+
+static size_t free_hook32_slot(void) {
+	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
+		if (g_hook32_slots[i].tid == 0) {
+			return i;
+		}
+	}
+	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
+		if (handle_signaled(g_hook32_slots[i].thread)) {
+			clear_hook32_slot(i);
+			return i;
+		}
+	}
+	clear_hook32_slot(0);
+	return 0;
+}
+
 bool bridge_ensure_thread_hooked(DWORD tid, uint32_t win_pid) {
 	if (!tid || !win_pid || win_pid == g_self_win_pid ||
 		(g_helper32_win_pid && win_pid == g_helper32_win_pid)) {
@@ -577,12 +681,17 @@ bool bridge_ensure_thread_hooked(DWORD tid, uint32_t win_pid) {
 	bridge_proc_info_t pinfo;
 	bool wow64 = bridge_get_proc_info(win_pid, &pinfo) && pinfo.is_wow64;
 	if (wow64) {
-		for (size_t i = 0; i < g_hook32_len; ++i) {
-			if (g_hook32_tids[i] == tid) {
-				return true;
+		for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
+			if (g_hook32_slots[i].tid == tid) {
+				if (!handle_signaled(g_hook32_slots[i].thread)) {
+					return true;
+				}
+				clear_hook32_slot(i);
+				return false;
 			}
 		}
 		if (g_helper32_hwnd && IsWindow(g_helper32_hwnd)) {
+			HANDLE thread = OpenThread(SYNCHRONIZE, FALSE, tid);
 			DWORD_PTR hres = 0;
 			if (SendMessageTimeoutW(
 					g_helper32_hwnd,
@@ -594,11 +703,14 @@ bool bridge_ensure_thread_hooked(DWORD tid, uint32_t win_pid) {
 					&hres
 				) &&
 				hres != 0) {
-				if (g_hook32_len < MAX_HOOK_TIDS) {
-					g_hook32_tids[g_hook32_len++] = tid;
-				}
+				size_t slot = free_hook32_slot();
+				g_hook32_slots[slot].tid = tid;
+				g_hook32_slots[slot].thread = thread;
 				EnumThreadWindows(tid, poke_thread_wnd_cb, 0);
 				return true;
+			}
+			if (thread) {
+				CloseHandle(thread);
 			}
 		}
 		return false;
@@ -608,24 +720,25 @@ bool bridge_ensure_thread_hooked(DWORD tid, uint32_t win_pid) {
 	}
 	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
 		if (g_hook64_slots[i].tid == tid && g_hook64_slots[i].hhook != NULL) {
-			return true;
-		}
-	}
-	HHOOK hk = SetWindowsHookExW(WH_CALLWNDPROC, g_hook64_proc, g_hook64_mod, tid);
-	if (hk) {
-		for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
-			if (g_hook64_slots[i].tid == 0) {
-				g_hook64_slots[i].tid = tid;
-				g_hook64_slots[i].hhook = hk;
-				EnumThreadWindows(tid, poke_thread_wnd_cb, 0);
+			if (!handle_signaled(g_hook64_slots[i].thread)) {
 				return true;
 			}
+			clear_hook64_slot(i, false);
+			return false;
 		}
-		UnhookWindowsHookEx(g_hook64_slots[0].hhook);
-		g_hook64_slots[0].tid = tid;
-		g_hook64_slots[0].hhook = hk;
+	}
+	HANDLE thread = OpenThread(SYNCHRONIZE, FALSE, tid);
+	HHOOK hk = SetWindowsHookExW(WH_CALLWNDPROC, g_hook64_proc, g_hook64_mod, tid);
+	if (hk) {
+		size_t slot = free_hook64_slot();
+		g_hook64_slots[slot].tid = tid;
+		g_hook64_slots[slot].hhook = hk;
+		g_hook64_slots[slot].thread = thread;
 		EnumThreadWindows(tid, poke_thread_wnd_cb, 0);
 		return true;
+	}
+	if (thread) {
+		CloseHandle(thread);
 	}
 	return false;
 }
@@ -656,11 +769,17 @@ bool bridge_vbuf_ensure_hook(HWND hwnd) {
 
 void bridge_on_uia_reply(uint32_t seq, LRESULT lres) {
 	for (size_t i = 0; i < MAX_UIA_SLOTS; ++i) {
-		if (g_uia_replies[i].seq == seq) {
+		if (seq != 0 && g_uia_replies[i].seq == seq && !g_uia_replies[i].received) {
 			g_uia_replies[i].received = true;
 			g_uia_replies[i].lres = lres;
 			return;
 		}
+	}
+	/* A reply for a query that already gave up still holds a provider marshalled into a global atom, which
+	 * only ObjectFromLresult frees. It is freed once this sent message is answered, so that the sender,
+	 * still waiting on it, does not have to serve the Release. */
+	if (lres != 0 && !(g_sink_hwnd && PostMessageW(g_sink_hwnd, WM_LINDA_DISCARD_UIA_LRES, 0, lres))) {
+		uia_discard_lres((int64_t)lres);
 	}
 }
 
@@ -674,7 +793,10 @@ bool bridge_send_uia_hook_query(HWND hwnd, LRESULT *out_lres) {
 	if (!tid || !pid || pid == g_self_win_pid) {
 		return false;
 	}
-	bridge_ensure_thread_hooked(tid, pid);
+	/* Only Linda's hook answers the query, so an unhooked thread is not sent it */
+	if (!g_msg_get_uia || !bridge_ensure_thread_hooked(tid, pid)) {
+		return false;
+	}
 	uint32_t seq = g_uia_seq++;
 	if (seq == 0) seq = g_uia_seq++;
 	size_t slot = (size_t)(seq % MAX_UIA_SLOTS);
@@ -686,7 +808,7 @@ bool bridge_send_uia_hook_query(HWND hwnd, LRESULT *out_lres) {
 	/* SMTO_ABORTIFHUNG without SMTO_BLOCK allows incoming WM_COPYDATA / WM_LINDA_UIA_REPLY to dispatch on g_sink_hwnd */
 	SendMessageTimeoutW(
 		hwnd,
-		WM_LINDA_GET_UIA,
+		g_msg_get_uia,
 		(WPARAM)g_sink_hwnd,
 		(LPARAM)seq,
 		SMTO_ABORTIFHUNG,
@@ -865,6 +987,10 @@ bool bridge_resolve_id_snapshot(const char *id, bridge_snapshot_t *out_snap) {
 		}
 		if (cached->htree_item != 0) {
 			return win32_enrich_snapshot(cached->hwnd, cached->obj_id, cached->child_id, cached->htree_item, out_snap);
+		}
+		/* An object cached by its identity is not the one its window and child id would find again */
+		if (cached->kind == OBJ_KIND_MSAA && msaa_is_identity_id(cached->id)) {
+			return msaa_query_cached_snapshot(cached, out_snap);
 		}
 		return bridge_resolve_hwnd_snapshot(cached->hwnd, cached->obj_id, cached->child_id, out_snap);
 	}
@@ -1105,13 +1231,13 @@ static void vbuf_resolve_obj_req_release(vbuf_resolve_obj_req_t *rreq) {
 
 static void vbuf_materialize_exec_on_sta(vbuf_materialize_req_t *mreq) {
 	if (!mreq) return;
+	/* *_snapshot_from_lres consume the lres whether or not they succeed: ObjectFromLresult deletes its atom
+	 * before it unmarshals, so a second call could take another object's lres given the same atom since. */
 	if (mreq->provider_kind == 1 && mreq->provider_lres != 0) {
 		bridge_snapshot_t mat_snap;
 		if (uia_snapshot_from_lres(mreq->hwnd, mreq->provider_lres, &mat_snap)) {
 			snprintf(mreq->out_id, sizeof(mreq->out_id), "%s", mat_snap.id);
 			mreq->ok = true;
-		} else {
-			uia_discard_lres(mreq->provider_lres);
 		}
 		mreq->provider_lres = 0;
 	} else if (mreq->provider_kind == 2 && mreq->provider_lres != 0) {
@@ -1119,8 +1245,6 @@ static void vbuf_materialize_exec_on_sta(vbuf_materialize_req_t *mreq) {
 		if (msaa_snapshot_from_lres(mreq->hwnd, mreq->provider_lres, mreq->child_id, &mat_snap)) {
 			snprintf(mreq->out_id, sizeof(mreq->out_id), "%s", mat_snap.id);
 			mreq->ok = true;
-		} else {
-			msaa_discard_lres(mreq->provider_lres);
 		}
 		mreq->provider_lres = 0;
 	}
@@ -1702,7 +1826,8 @@ static bool vbuf_send_copydata_req(
 		? 12000u
 		: 2500u;
 	DWORD_PTR smto_res = 0;
-	SendMessageTimeoutW(
+	SetLastError(0);
+	LRESULT smto_ok = SendMessageTimeoutW(
 		target_hwnd,
 		WM_COPYDATA,
 		(WPARAM)reply_hwnd,
@@ -1711,6 +1836,7 @@ static bool vbuf_send_copydata_req(
 		timeout_ms,
 		&smto_res
 	);
+	bool smto_timed_out = !smto_ok && GetLastError() == ERROR_TIMEOUT;
 
 	EnterCriticalSection(&g_vbuf_reply_cs);
 	bool recvd = g_vbuf_replies[slot].received;
@@ -1740,6 +1866,9 @@ static bool vbuf_send_copydata_req(
 	}
 	memset(&g_vbuf_replies[slot], 0, sizeof(g_vbuf_replies[slot]));
 	LeaveCriticalSection(&g_vbuf_reply_cs);
+	if (!ok && smto_timed_out) {
+		out_res->unanswered = 1;
+	}
 	return ok;
 }
 
@@ -2651,6 +2780,10 @@ static LRESULT CALLBACK sink_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 		bridge_on_uia_reply((uint32_t)wParam, (LRESULT)lParam);
 		return 1;
 	}
+	if (msg == WM_LINDA_DISCARD_UIA_LRES) {
+		uia_discard_lres((int64_t)lParam);
+		return 0;
+	}
 	if (msg == WM_LINDA_ENSURE_HOOK) {
 		return bridge_ensure_thread_hooked((DWORD)wParam, (uint32_t)lParam) ? 1 : 0;
 	}
@@ -2696,27 +2829,30 @@ static LRESULT CALLBACK sink_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 					}
 				}
 			} else if (cached) {
-				rreq->target_hwnd = cached->hwnd;
-				if (cached->kind == OBJ_KIND_UIA && cached->uia_elem) {
+				/* The calls below pump messages, whose handlers may free the cache entry */
+				bridge_cached_obj_t held;
+				obj_cache_hold(&held, cached);
+				rreq->target_hwnd = held.hwnd;
+				if (held.kind == OBJ_KIND_UIA && held.uia_elem) {
 					rreq->provider_kind = 1;
-					if (cached->uia_is_provider) {
-						rreq->provider_lres = uia_marshal_cached_provider(cached);
+					if (held.uia_is_provider) {
+						rreq->provider_lres = uia_marshal_cached_provider(&held);
 						rreq->ok = (rreq->provider_lres != 0);
 					} else {
-						rreq->ok = uia_cached_stable_key(cached, rreq->stable_key, sizeof(rreq->stable_key));
+						rreq->ok = uia_cached_stable_key(&held, rreq->stable_key, sizeof(rreq->stable_key));
 					}
-				} else if (cached->kind == OBJ_KIND_MSAA && cached->pacc) {
+				} else if (held.kind == OBJ_KIND_MSAA && held.pacc) {
 					rreq->provider_kind = 2;
-					rreq->child_id = (int32_t)cached->child_id;
-					msaa_cached_unique_id_key(cached, rreq->stable_key, sizeof(rreq->stable_key));
-					rreq->provider_lres =
-						(int64_t)LresultFromObject(&IID_IAccessible, 0, (LPUNKNOWN)cached->pacc);
+					rreq->child_id = (int32_t)held.child_id;
+					msaa_cached_unique_id_key(&held, rreq->stable_key, sizeof(rreq->stable_key));
+					rreq->provider_lres = (int64_t)LresultFromObject(&IID_IAccessible, 0, (LPUNKNOWN)held.pacc);
 					rreq->ok = (rreq->provider_lres != 0 || rreq->stable_key[0] != '\0');
-				} else if (cached->kind == OBJ_KIND_WIN32) {
+				} else if (held.kind == OBJ_KIND_WIN32) {
 					rreq->provider_kind = 3;
-					rreq->child_id = (int32_t)cached->child_id;
+					rreq->child_id = (int32_t)held.child_id;
 					rreq->ok = true;
 				}
+				obj_cache_drop(&held);
 			}
 		}
 		if (InterlockedCompareExchange(&rreq->state, 1, 0) != 0 && rreq->provider_lres != 0) {
@@ -2884,7 +3020,9 @@ static int bridge_run(HINSTANCE hInstance) {
 	g_sta_thread_id = GetCurrentThreadId();
 	g_self_win_pid = GetCurrentProcessId();
 	g_self_linux_pid = read_self_linux_pid();
+	g_msg_get_uia = RegisterWindowMessageW(LINDA_GET_UIA_MESSAGE_NAME);
 	memset(g_hook64_slots, 0, sizeof(g_hook64_slots));
+	memset(g_hook32_slots, 0, sizeof(g_hook32_slots));
 	memset(g_uia_replies, 0, sizeof(g_uia_replies));
 
 	obj_cache_init();
@@ -3076,9 +3214,8 @@ static int bridge_run(HINSTANCE hInstance) {
 		g_vbuf_ready_event = NULL;
 	}
 	for (size_t i = 0; i < MAX_HOOK_TIDS; ++i) {
-		if (g_hook64_slots[i].hhook) {
-			UnhookWindowsHookEx(g_hook64_slots[i].hhook);
-		}
+		clear_hook64_slot(i, true);
+		clear_hook32_slot(i);
 	}
 	if (g_helper32_hwnd && IsWindow(g_helper32_hwnd)) {
 		PostMessageW(g_helper32_hwnd, WM_CLOSE, 0, 0);
@@ -3106,6 +3243,9 @@ static int bridge_run(HINSTANCE hInstance) {
 				}
 				pending_rpc_release(rpc);
 			}
+		}
+		while (PeekMessageW(&drain, g_sink_hwnd, WM_LINDA_DISCARD_UIA_LRES, WM_LINDA_DISCARD_UIA_LRES, PM_REMOVE)) {
+			uia_discard_lres((int64_t)drain.lParam);
 		}
 		while (PeekMessageW(&drain, g_sink_hwnd, WM_LINDA_DEFERRED_UIA_EV, WM_LINDA_DEFERRED_UIA_EV, PM_REMOVE)) {
 			linda_hook_uia_msg_t *ev = (linda_hook_uia_msg_t *)drain.lParam;

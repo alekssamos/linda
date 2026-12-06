@@ -102,13 +102,23 @@ bool browse_bridge_render(
 		out_res->doc_handle = dh;
 		return true;
 	}
+	bool unanswered = out_res->unanswered != 0;
 	if (out_res->units) {
 		std::free(out_res->units);
 		out_res->units = nullptr;
 	}
 	std::memset(out_res, 0, sizeof(*out_res));
 
-	/* 2. Out-of-proc fallback inside bridge64 */
+	/* 2. Out-of-proc fallback inside bridge64. Its calls into the application wait for it with
+	 * g_bridge_cs held, which every other document operation needs, so a window that has stopped
+	 * answering is not walked: one that left the request to it unanswered, or that Wine counts as
+	 * hung, which it does not always do for a thread that has stopped taking messages. */
+	if (unanswered || IsHungAppWindow(hwnd)) {
+		EnterCriticalSection(&g_bridge_cs);
+		reg.remove_doc(dh);
+		LeaveCriticalSection(&g_bridge_cs);
+		return false;
+	}
 	EnterCriticalSection(&g_bridge_cs);
 	reg.remove_doc(dh);
 
@@ -356,8 +366,10 @@ bool browse_bridge_set_value(int32_t doc_handle, int32_t node_id, const wchar_t 
 		req.hwnd = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwnd));
 		req.doc_handle = doc_handle;
 		req.node_id = node_id;
-		wcsncpy(req.text_arg, val, 1023);
-		req.text_arg[1023] = L'\0';
+		/* A value longer than the request holds is refused rather than set cut short */
+		const size_t cap = sizeof(req.text_arg) / sizeof(req.text_arg[0]);
+		if (wcsnlen(val, cap) >= cap) return false;
+		wcscpy(req.text_arg, val);
 		linda_vbuf_result_t res;
 		std::memset(&res, 0, sizeof(res));
 		bool ok = send_remote_req(hwnd, &req, &res) && res.ok;

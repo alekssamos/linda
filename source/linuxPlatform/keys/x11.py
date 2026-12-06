@@ -59,6 +59,13 @@ XKB_CORE_KEYBOARD = 0x100
 #: XIAnyKeycode and XIAnyModifier: wildcards for XI2 passive key grabs and ungrabs.
 XI_ANY_KEYCODE = 0
 XI_ANY_MODIFIER = 1 << 31
+#: Every state of the eight core modifiers, which a chord's grab of every key is made with, one grab
+#: each, rather than with XIAnyModifier. Xorg 21.1 crashes when a client that holds an XI2 grab of any
+#: key with any modifier on a window lets go of, or grabs again, one key with given modifiers there:
+#: DeletePassiveGrabFromList gives CreateGrab the grab's core event mask for its XI2 one, which ended
+#: the whole session as Pluma's Find dialog opened (issue 145). A grab of any key with given modifiers
+#: is only narrowed there.
+CHORD_MODIFIERS = list(range(256))
 
 #: XIGrabModifierInfo in XIPassiveGrabDevice's reply (8 bytes per refused modifier).
 _GrabModifierInfo = rq.Struct(
@@ -452,8 +459,12 @@ BROWSE_KEYS: dict[int, tuple[str, ...]] = {
 }
 #: Virtual-key codes captured with Control in browse mode: select all and copy.
 BROWSE_CONTROL_LETTERS = ("A", "C")
-#: Modifier combinations every key that types a character is captured with in browse mode.
+#: Modifier combinations every key that types a character is captured with in browse mode, each at
+#: the level of the key's layout of the same index.
 CHARACTER_COMBINATIONS = ("", "shift", "altgr", "shift+altgr")
+#: The characters list mode leaves to the application: GTK's tree view expands and collapses rows with
+#: "+", "-", "*" and "/", and its file chooser opens the field for a location typed on "/", "~" and ".".
+LIST_APPLICATION_CHARACTERS = frozenset("+-*/~.")
 SPACE_KEY = 57
 #: Modifier names of NVDA's gestures, as X maps them.
 GESTURE_MASKS = {"shift": X.ShiftMask, "control": X.ControlMask, "alt": X.Mod1Mask, "windows": X.Mod4Mask}
@@ -583,7 +594,8 @@ def captureSet(
 	list, in the layout translator has: the mode's own keys, and gestureKeys, those bound in it.
 
 	List mode takes the keys that type characters alone, as a Windows list view searches by them: not
-	Space, which selects there, nor any key with Control or Alt, which are the application's shortcuts.
+	Space, which selects there, nor any key with Control or Alt, which are the application's shortcuts,
+	nor those that type LIST_APPLICATION_CHARACTERS, which GTK's lists act on themselves.
 	"""
 	masks = {"": 0, "shift": X.ShiftMask, "control": X.ControlMask, "alt": X.Mod1Mask}
 	levelThree = translator.levelThreeMask()
@@ -608,6 +620,11 @@ def captureSet(
 			keys[evdev] = tuple(dict.fromkeys(keys.get(evdev, ()) + CHARACTER_COMBINATIONS))
 	for evdev, names in keys.items():
 		wanted.setdefault(evdev + 8, set()).update(combinations(names))
+	if mode == "list":
+		for evdev in keyMap.LAYOUT:
+			for level, name in enumerate(CHARACTER_COMBINATIONS):
+				if translator.levelText(evdev + 8, level) in LIST_APPLICATION_CHARACTERS:
+					wanted[evdev + 8] -= combinations((name,))
 	if mode == "browse":
 		for letter in BROWSE_CONTROL_LETTERS:
 			keycode = translator.keycodeFor(ord(letter), False)
@@ -759,6 +776,9 @@ class X11KeySource:
 		self._lock = threading.Lock()
 		self._commands: deque[Callable[[], None]] = deque()
 		self._wakeRead, self._wakeWrite = os.pipe()
+		#: Held to write to the wake pipe and to close it, so that no write goes to a number closed.
+		self._wakeLock = threading.Lock()
+		self._wakeOpen = True
 		self._stopping = False
 		self._thread: threading.Thread | None = None
 		self._decider: threading.Thread | None = None
@@ -926,15 +946,19 @@ class X11KeySource:
 		self._stopping = True
 		self._wake()
 		self._decisions.put(None)
-		if self._thread is not None:
-			self._thread.join(2)
-			self._thread = None
-		if self._decider is not None:
-			self._decider.join(2)
-			self._decider = None
+		threads = [thread for thread in (self._thread, self._decider) if thread is not None]
+		for thread in threads:
+			thread.join(2)
+		self._thread = self._decider = None
 		self._stopGuard()
-		os.close(self._wakeRead)
-		os.close(self._wakeWrite)
+		if any(thread.is_alive() for thread in threads):
+			# The X thread still waits on the pipe: closed, its numbers could be given to another file the
+			# thread would then read. It is left to the process's end.
+			return
+		with self._wakeLock:
+			self._wakeOpen = False
+			os.close(self._wakeRead)
+			os.close(self._wakeWrite)
 
 	def setConsumed(self, nvdaModifierKeys: int, numpadReview: bool) -> None:
 		self._post(lambda: self._applyGrabs(nvdaModifierKeys, numpadReview))
@@ -1015,10 +1039,13 @@ class X11KeySource:
 		self._wake()
 
 	def _wake(self) -> None:
-		try:
-			os.write(self._wakeWrite, b"\0")
-		except OSError:
-			pass
+		with self._wakeLock:
+			if not self._wakeOpen:
+				return
+			try:
+				os.write(self._wakeWrite, b"\0")
+			except OSError:
+				pass
 
 	def _connect(self) -> None:
 		self._display = display.Display()
@@ -1195,7 +1222,7 @@ class X11KeySource:
 			if self._display is not None:
 				try:
 					# Keys another computer held would stay down on the display after NVDA.
-					self._releaseTypedKeys()
+					self._releaseTypedKeys(atExit=True)
 					self._display.flush()
 				except (OSError, error.ConnectionClosedError):
 					pass
@@ -1557,13 +1584,23 @@ class X11KeySource:
 		if names == self._rulesNames:
 			return
 		rules, model, layout, variant, options = names
-		keymap = self._context.keymap_new_from_names(
-			rules=rules or None,
-			model=model or None,
-			layout=layout or None,
-			variant=variant or None,
-			options=options or None,
-		)
+		try:
+			keymap = self._context.keymap_new_from_names(
+				rules=rules or None,
+				model=model or None,
+				layout=layout or None,
+				variant=variant or None,
+				options=options or None,
+			)
+		except xkb.XKBError:
+			# A layout this xkbcommon's data lacks, as a custom one the X server has: keys go on being
+			# read in the one before, or in the default, and are not read in this one until it changes.
+			named = f"{layout or 'us'} {variant}".rstrip()
+			log.warning(f"Keyboard layout {named} cannot be read; keeping the one before")
+			self._rulesNames = names
+			if self._translator is not None:
+				return
+			keymap = self._context.keymap_new_from_names(rules="evdev", model="pc105", layout="us")
 		with self._lock:
 			self._translator = keyMap.Translator(keymap, keymap.state_new())
 			self._rulesNames = names
@@ -1832,6 +1869,7 @@ class X11KeySource:
 			vk, scan, extended = translator.translate(keycode)
 			levelShift = translator.isLevelShift(keycode)
 			text = "" if isUp else state.key_get_string(keycode)
+			dead = not isUp and translator.typesDeadKey(keycode)
 			level = translator.level(keycode)
 			lockedBefore = state.serialize_mods(xkb.StateComponent.XKB_STATE_MODS_LOCKED)
 			capsLockWasOn = bool(lockedBefore & X.LockMask)
@@ -1852,13 +1890,18 @@ class X11KeySource:
 					downAs = self._downAs[keycode] = vk
 					if vk in LOCK_MASKS:
 						self._locksHeld[vk] = bool(lockedBefore & LOCK_MASKS[vk])
-				for code in (downAs, GENERIC_FOR.get(downAs)):
-					if code is None:
-						continue
-					if isUp:
-						self._down.discard(code)
-					else:
-						self._down.add(code)
+				generic = GENERIC_FOR.get(downAs)
+				if isUp:
+					self._down.discard(downAs)
+					# Shift, Control or Alt as a whole is down while either side still is.
+					if generic is not None and not any(
+						GENERIC_FOR.get(code) == generic for code in self._down
+					):
+						self._down.discard(generic)
+				else:
+					self._down.add(downAs)
+					if generic is not None:
+						self._down.add(generic)
 		decided = self._isDecided(keycode, isUp, repeat, sourceid, when, arrival)
 		if not repeat and not decided:
 			self._noteElsewhere(keycode, isUp, sourceid)
@@ -1911,7 +1954,8 @@ class X11KeySource:
 				repeat=repeat,
 				reachedApplication=not self._held and (not underGrab if isUp else ticket is None),
 				text=text,
-				typing=bool(text) and text.isprintable() and not effective & COMMAND_MODS,
+				# A dead key types its accent into the next character, and is masked in the log as it is.
+				typing=(bool(text) and text.isprintable() or dead) and not effective & COMMAND_MODS,
 				time=arrival,
 				captured=ticket is not None,
 				capsLockWasOn=capsLockWasOn,
@@ -1951,14 +1995,17 @@ class X11KeySource:
 			while (ticket := self._tickets.popleft()) is not held:
 				ticket.answered = True
 				ticket.settled.set()
-			held.answered = True
 			verdict = held.verdict
 			if verdict is None:
 				verdict = held.kind != NVDA_GRAB
 				# Which key it was is the user's typing, which stays out of the log.
 				log.debug(f"A key was answered without NVDA: {'replayed' if verdict else 'kept'}")
+			# Whether it is replayed is set before it is answered, as the decider reads them in that order:
+			# one that saw it answered but not yet replayed would take it for kept, and NVDA would act on a
+			# key the application has too.
+			held.replayed = verdict
+			held.answered = True
 			if verdict:
-				held.replayed = True
 				self._grabChord(held)
 				self._xiAllow(held.device, xinput.ReplayDevice)
 				self._replayed(held)
@@ -2051,12 +2098,18 @@ class X11KeySource:
 		window = self._keysWindow
 		if self._chordKey is not None or window is None:
 			return
-		requests = self._xiPassiveGrab(window, XI_ANY_KEYCODE, [XI_ANY_MODIFIER])
+		requests = self._xiPassiveGrab(window, XI_ANY_KEYCODE, CHORD_MODIFIERS)
 		self._display.flush()
 		failed = self._xiGrabFailed(requests)
-		if failed is None or failed:
-			log.debugWarning("Another program holds a key on the focused window, so NVDA's chord ends here")
+		if failed is None:
+			log.debugWarning("The focused window went, so NVDA's chord ends here")
 			return
+		if failed:
+			# Keys with those modifiers go on reaching the application while the NVDA key is held; the
+			# rest are NVDA's, and all are let go of together as it is released.
+			log.debugWarning(
+				f"Another program holds every key with {len(failed)} modifier states on the focused window"
+			)
 		self._chordKey = nvdaKey
 
 	def _releaseChord(self) -> None:
@@ -2381,23 +2434,31 @@ class X11KeySource:
 		self._grabKeys(window)
 		self._ungrabKeys(old, oldGrabbed, oldBound)
 
-	def _captureSet(self, mode: CaptureMode) -> dict[int, set[int]]:
-		"""Key code: the modifier masks, without the locks, it is captured with in mode."""
+	def _captureSet(self, mode: CaptureMode, keep: bool = True) -> dict[int, set[int]]:
+		"""Key code: the modifier masks, without the locks, it is captured with in mode.
+
+		:param keep: Whether what is worked out is kept for the next ask, as the X thread, which owns the
+			cache, keeps it; the decider works it out from copies and keeps nothing, or it could put in a
+			set the X thread had just made stale.
+		"""
 		if mode == "off" or self._translator is None:
 			return {}
-		if mode in self._modeSets:
-			return self._modeSets[mode]
+		kept = self._modeSets.get(mode)
+		if kept is not None:
+			return kept
 		wanted = captureSet(self._translator, mode, self._gestureKeys.get(mode, frozenset()))
-		for keycode in self._grabbed:
+		# Copied in one step each, as the X thread changes them as the focus moves.
+		for keycode in tuple(self._grabbed):
 			# The NVDA keys' own grabs, on the same window, would be taken over.
 			wanted.pop(keycode, None)
-		for keycode, bases in self._boundSet.items():
+		for keycode, bases in dict(self._boundSet).items():
 			# And so would the bound keys', which take them in a document too.
 			if keycode in wanted:
 				wanted[keycode] -= bases
 				if not wanted[keycode]:
 					del wanted[keycode]
-		self._modeSets[mode] = wanted
+		if keep:
+			self._modeSets[mode] = wanted
 		return wanted
 
 	def _grabSet(self) -> dict[int, set[int]]:
@@ -2435,7 +2496,8 @@ class X11KeySource:
 			mode = self._askMode()
 		if mode is None:
 			return True
-		masks = self._captureSet(mode).get(keycode)
+		# On the decider's thread, whose answer is not kept for the X thread's.
+		masks = self._captureSet(mode, keep=False).get(keycode)
 		return masks is not None and modifiers & 0xFF & ~(X.LockMask | NUM_LOCK_MASK) in masks
 
 	def _setGestures(self, browse: frozenset[GestureKey], focus: frozenset[GestureKey]) -> None:
@@ -2966,7 +3028,19 @@ class X11KeySource:
 		self._typedDown.add(keycode)
 		self._fake(keycode, False, echo=False)
 
-	def _releaseTypedKeys(self) -> None:
+	def _releaseTypedKeys(self, atExit: bool = False) -> None:
+		"""Let go of every key typed here that is still down.
+
+		:param atExit: As NVDA stops, when what waits for the keyboard to let a key go is never sent:
+			the releases go at once, of every key XTEST holds, rather than behind it for ever.
+		"""
+		if atExit:
+			self._unsent.clear()
+			for keycode in sorted(self._typedDown | self._xtestDown):
+				self._send(keycode, True, echo=False)
+			self._typedDown.clear()
+			self._xtestDown.clear()
+			self._modifiersFor.clear()
 		for keycode in list(self._typedDown):
 			self._fake(keycode, True, echo=False)
 		self._typedDown.clear()

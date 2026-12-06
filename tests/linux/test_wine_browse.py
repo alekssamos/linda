@@ -2615,6 +2615,71 @@ def test_wine_buffer_load_unload_terminate_concurrency_race(
 	assert len(destroyedHandles) == 1
 
 
+def test_wine_buffer_reloaded_keeps_its_updates(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	"""A buffer loaded again after it was unloaded, as NVDA+F5 does, takes a handle of its own and is
+	registered under it, so that the bridge's updates still reach it; the old one is destroyed."""
+	_ensureSourceOnPath()
+	from types import SimpleNamespace
+
+	import wx
+	from linuxPlatform.wine import manager as wineManager
+	from linuxPlatform.wine import vbuf as wineVbuf
+	from NVDAObjects.Wine import WineObject
+
+	monkeypatch.setattr(wx, "CallLater", lambda *_a, **_kw: SimpleNamespace(Stop=lambda: None))
+	monkeypatch.setattr(wineManager, "hasSnapshotOrRoot", lambda s, _oid: s == 9904)
+	monkeypatch.setattr(wineManager, "isSessionClosed", lambda _s: False)
+	sent: list[tuple[str, int]] = []
+	monkeypatch.setattr(
+		wineManager, "sendEvent", lambda _sid, name, params: sent.append((name, params["docHandle"]))
+	)
+	monkeypatch.setattr(wineManager, "callSessionVBuf", lambda *_a, **_kw: {"ok": False})
+	rootObj = WineObject(
+		sessionId=9904,
+		objectId="w:00006666:-4:0",
+		snapshot={"id": "w:00006666:-4:0", "hwnd": 0x6666, "winPid": 9904, "role": "DOCUMENT"},
+	)
+	buf = wineVbuf.WineBuffer(rootObj)
+	first = buf._docHandle
+	try:
+		buf.unloadBuffer()
+		buf.loadBuffer()
+		assert buf._docHandle != first
+		assert wineVbuf._buffersByKey.get((9904, buf._docHandle)) is buf
+		assert (9904, first) not in wineVbuf._buffersByKey
+		assert sent == [("vbuf.destroy", first)]
+		assert rootObj._snapshot["vbufDocHandle"] == buf._docHandle
+	finally:
+		buf.terminate()
+
+
+def test_wine_uia_bookmarks_are_equal_at_one_place(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Two bookmarks of UIA ranges at one place are equal, though each holds a range id of its own, so
+	that a caret that has not moved is found unmoved; one elsewhere, or in another object, is not."""
+	_ensureSourceOnPath()
+	from types import SimpleNamespace
+
+	from NVDAObjects.Wine import textInfo as wineTextInfo
+
+	places = {1: (3, 3), 2: (3, 3), 3: (4, 4)}
+
+	def textInfoOp(_sessionId: int, _objectId: str, op: str, **kwargs: Any) -> dict[str, Any]:
+		assert op == "compareEndpoints", op
+		ends = {"start": 0, "end": 1}
+		mine = places[kwargs["rangeId"]][ends[kwargs["endpoint"]]]
+		theirs = places[kwargs["otherRangeId"]][ends[kwargs["otherEndpoint"]]]
+		return {"cmp": (mine > theirs) - (mine < theirs)}
+
+	monkeypatch.setattr(wineTextInfo.manager, "textInfoOp", textInfoOp)
+	field = SimpleNamespace(sessionId=1, objectId="u:1")
+	other = SimpleNamespace(sessionId=1, objectId="u:2")
+	assert wineTextInfo._UIABookmark(field, 1) == wineTextInfo._UIABookmark(field, 2)
+	assert wineTextInfo._UIABookmark(field, 1) != wineTextInfo._UIABookmark(field, 3)
+	assert wineTextInfo._UIABookmark(field, 1) != wineTextInfo._UIABookmark(other, 2)
+
+
 def test_wine_buffer_sayall_anchor_at_text_length(
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:

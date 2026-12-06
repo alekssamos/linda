@@ -699,6 +699,9 @@ void walk_provider_node(
 	append_role_and_states_attrs(role, states, attrs);
 
 	if (!ctx.stream->open_control(ctx.doc->doc_handle, node_id, flags, attrs)) {
+		if (node_tp) {
+			node_tp->Release();
+		}
 		return;
 	}
 
@@ -993,6 +996,7 @@ bool walk_uia_render(
 	}
 
 	IRawElementProviderSimple *root_raw = nullptr;
+	IUIAutomationElement *update_elem = nullptr;
 	int32_t parent_id = 0;
 	std::unordered_map<std::string, int32_t> reusable_children;
 
@@ -1009,6 +1013,9 @@ bool walk_uia_render(
 		if (existing->backend == NodeBackend::UiaProvider && existing->com_ptr) {
 			root_raw = static_cast<IRawElementProviderSimple *>(existing->com_ptr);
 			root_raw->AddRef();
+		} else if (existing->backend == NodeBackend::UiaElement && existing->com_ptr) {
+			update_elem = static_cast<IUIAutomationElement *>(existing->com_ptr);
+			update_elem->AddRef();
 		}
 	} else if (doc.doc_com_ptr && prefer_provider) {
 		root_raw = static_cast<IRawElementProviderSimple *>(doc.doc_com_ptr);
@@ -1035,8 +1042,10 @@ bool walk_uia_render(
 		ctx.is_update = is_update;
 		ctx.reusable_children = is_update ? &reusable_children : nullptr;
 
-		/* Check if root_raw is a DOCUMENT or DIALOG; force root role to DOCUMENT on full render if needed */
-		walk_provider_node(ctx, root_raw, parent_id, is_update ? subtree_root_id : 1, is_update ? 1u : 0u);
+		/* The document's root is walked at depth 0 when updated too, or an APPLICATION root would be taken
+		 * for an application embedded in the document and left unwalked */
+		uint32_t root_depth = (is_update && subtree_root_id != 1) ? 1u : 0u;
+		walk_provider_node(ctx, root_raw, parent_id, is_update ? subtree_root_id : 1, root_depth);
 		if (is_update) {
 			out_stream.end_update();
 			if (out_stream.unit_count() == after_header) {
@@ -1049,8 +1058,9 @@ bool walk_uia_render(
 		return out_stream.unit_count() > 0;
 	}
 
-	if (prefer_provider) {
+	if (prefer_provider || (is_update && !update_elem)) {
 		/* Caller (dll_main) populates doc.doc_com_ptr from extra_lres before calling */
+		if (update_elem) update_elem->Release();
 		return false;
 	}
 
@@ -1060,6 +1070,7 @@ bool walk_uia_render(
 			CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, reinterpret_cast<void **>(&uia)
 		)) ||
 		!uia) {
+		if (update_elem) update_elem->Release();
 		return false;
 	}
 	IUIAutomationCondition *true_cond = nullptr;
@@ -1070,7 +1081,26 @@ bool walk_uia_render(
 	}
 	IUIAutomationElement *root_elem = nullptr;
 	bool ok = false;
-	if (SUCCEEDED(uia->ElementFromHandle(hwnd, &root_elem)) && root_elem) {
+	if (update_elem) {
+		/* An update replaces the target's subtree, and so is framed as one, as the provider walk does */
+		uint32_t mark = out_stream.unit_count();
+		if (out_stream.begin_update(doc.doc_handle, subtree_root_id)) {
+			uint32_t after_header = out_stream.unit_count();
+			WalkCtx ctx;
+			ctx.doc = &doc;
+			ctx.stream = &out_stream;
+			ctx.root_hwnd = hwnd;
+			ctx.is_update = true;
+			walk_element_node(ctx, uia, walker, update_elem, parent_id, subtree_root_id, 0);
+			out_stream.end_update();
+			if (out_stream.unit_count() == after_header) {
+				out_stream.truncate(mark);
+			} else {
+				ok = true;
+			}
+		}
+		update_elem->Release();
+	} else if (SUCCEEDED(uia->ElementFromHandle(hwnd, &root_elem)) && root_elem) {
 		WalkCtx ctx;
 		ctx.doc = &doc;
 		ctx.stream = &out_stream;

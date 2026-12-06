@@ -94,6 +94,10 @@ const SIGNAL_QUEUE: usize = 4096;
 /// Maximum per-app hints retained after idle `App` entries are evicted so reconnects avoid
 /// retrying broken P2P sockets or duplicating `"Browse mode reads ..."` transport logs.
 const MAX_APP_HINTS: usize = 256;
+/// How many changes a document's walk in progress keeps to look at once it ends: a busy page can
+/// send a thousand a second through a walk that takes two minutes, and past this many the whole
+/// document is walked again once it is done instead.
+const MAX_EARLY: usize = 4096;
 /// Upper bound on queued inbox requests drained during a single Wake::Request turn so back-to-back
 /// control sequences (such as Render followed immediately by Unwatch or a superseding Render)
 /// apply in strict FIFO order before newly-pushed tasks issue RPCs, without starving signals/tasks.
@@ -717,8 +721,12 @@ impl State {
             // The objects a walk in progress finds are not known until it ends, and a change to one
             // of them would be lost; it is looked at once the walk's objects are in.
             if p.walking || p.updating {
-                p.early
-                    .push((path.to_owned(), format!("{why} while walking")));
+                if p.early.len() < MAX_EARLY {
+                    p.early
+                        .push((path.to_owned(), format!("{why} while walking")));
+                } else {
+                    p.resync = true;
+                }
                 continue;
             }
             let objs = d.objs.borrow();
@@ -971,17 +979,28 @@ impl State {
 /// The rendered object a change to path changes: path or its nearest rendered ancestor, or the
 /// parent of one that is rendered as part of its parent. None when path is not in the document.
 fn target_for(objs: &HashMap<String, Obj>, path: &str, root: &str) -> Option<String> {
+    // A chain of parents longer than there are objects goes round a loop, as a partial walk can
+    // leave until the document is walked again.
+    let mut hops = 0;
     let mut cur = path.to_owned();
     loop {
         let o = objs.get(&cur)?;
         if o.rendered {
             break;
         }
+        hops += 1;
+        if hops > objs.len() {
+            return None;
+        }
         cur = o.parent.clone()?;
     }
     while objs.get(&cur).is_some_and(|o| o.escalate) && cur != root {
         let mut up = objs.get(&cur).and_then(|o| o.parent.clone());
         loop {
+            hops += 1;
+            if hops > objs.len() {
+                return Some(cur);
+            }
             let Some(u) = up else { return Some(cur) };
             let Some(o) = objs.get(&u) else {
                 return Some(cur);
@@ -994,6 +1013,21 @@ fn target_for(objs: &HashMap<String, Obj>, path: &str, root: &str) -> Option<Str
         }
     }
     Some(cur)
+}
+
+/// Whether path's parents lead back to one already passed: a walk of part of the document that met
+/// an ancestor of where it started below it, as a page moving an object above its own parent can
+/// have it, links them so.
+fn parent_cycle(objs: &HashMap<String, Obj>, path: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut cur = Some(path);
+    while let Some(here) = cur {
+        if !seen.insert(here) {
+            return true;
+        }
+        cur = objs.get(here).and_then(|o| o.parent.as_deref());
+    }
+    false
 }
 
 fn build_match_rules(bus: &str) -> zbus::Result<Vec<String>> {
@@ -1677,7 +1711,13 @@ fn targets(
         dirty.insert(t.clone());
         let mut nested = false;
         let mut p = o.parent.clone();
+        // Bounded as in target_for, for parents that go round a loop.
+        let mut hops = 0;
         while let Some(here) = p {
+            hops += 1;
+            if hops > objs.len() {
+                break;
+            }
             nested |= invalid.contains(&here);
             p = objs.get(&here).and_then(|o| o.parent.clone());
             dirty.insert(here);
@@ -1948,20 +1988,37 @@ async fn update_task(st: Rc<State>, d: Rc<Doc>) {
                 let mut objs = d.objs.borrow_mut();
                 merge(&mut objs, found, &live, &reused)
             };
-            let (out, marks, rendered_named) = {
+            let looped = {
                 let objs = d.objs.borrow();
-                let mut r = Renderer::new(&objs, d.handle, &d.root, false, &reused).for_doc(d.id);
-                for t in &live {
-                    r.replace(t);
-                }
-                (r.out, r.marks, r.named_ids)
+                live.iter().any(|t| parent_cycle(&objs, t))
             };
-            apply_marks(&mut d.objs.borrow_mut(), marks, false);
-            if !removed_named.is_empty() {
-                crate::named::detach_doc_paths(d.id, &removed_named, &rendered_named);
-            }
-            if !out.is_empty() {
-                stream = Some(out);
+            if looped {
+                // Rendered, the loop would never end; the whole document is walked again instead.
+                if !removed_named.is_empty() {
+                    crate::named::detach_doc_paths(d.id, &removed_named, &Default::default());
+                }
+                let mut p = d.p.borrow_mut();
+                p.resync = true;
+                if p.why.len() < 8 {
+                    p.why.push("resync".to_owned());
+                }
+            } else {
+                let (out, marks, rendered_named) = {
+                    let objs = d.objs.borrow();
+                    let mut r =
+                        Renderer::new(&objs, d.handle, &d.root, false, &reused).for_doc(d.id);
+                    for t in &live {
+                        r.replace(t);
+                    }
+                    (r.out, r.marks, r.named_ids)
+                };
+                apply_marks(&mut d.objs.borrow_mut(), marks, false);
+                if !removed_named.is_empty() {
+                    crate::named::detach_doc_paths(d.id, &removed_named, &rendered_named);
+                }
+                if !out.is_empty() {
+                    stream = Some(out);
+                }
             }
             // A target the application no longer has went with its parent, whose own change says so.
             for g in gone {
@@ -2702,6 +2759,53 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_walk_that_meets_an_ancestor_is_found_to_loop_and_bounded() {
+        // The document held /r > /a > /l > /b; the page moved /b above /a, and a walk of /b alone
+        // found /b > /l2 > /a > /l. Merged, /b keeps its old parent /l, and the parents go round.
+        let mut objs = HashMap::new();
+        for (path, parent, children) in [
+            ("/r", None, vec!["/a"]),
+            ("/a", Some("/r"), vec!["/l"]),
+            ("/l", Some("/a"), vec!["/b"]),
+            ("/b", Some("/l"), vec![]),
+        ] {
+            objs.insert(
+                path.to_owned(),
+                Obj {
+                    parent: parent.map(str::to_owned),
+                    children: children.into_iter().map(str::to_owned).collect(),
+                    ..Obj::default()
+                },
+            );
+        }
+        let mut found = HashMap::new();
+        for (path, parent, children) in [
+            ("/b", None, vec!["/l2"]),
+            ("/l2", Some("/b"), vec!["/a"]),
+            ("/a", Some("/l2"), vec!["/l"]),
+            ("/l", Some("/a"), vec![]),
+        ] {
+            found.insert(
+                path.to_owned(),
+                Obj {
+                    parent: parent.map(str::to_owned),
+                    children: children.into_iter().map(str::to_owned).collect(),
+                    ..Obj::default()
+                },
+            );
+        }
+        merge(&mut objs, found, &["/b".to_owned()], &HashSet::new());
+        assert!(parent_cycle(&objs, "/b"));
+        assert!(!parent_cycle(&tree(), "/i"));
+        // None of the loop is rendered: the walk up ends rather than going round for ever.
+        assert_eq!(target_for(&objs, "/b", "/r"), None);
+        // And so does the walk up for what a change makes dirty, which comes round to /b itself.
+        let invalid: HashSet<String> = ["/b".to_owned()].into();
+        let (_walked, dirty) = targets(&objs, &invalid);
+        assert!(dirty.contains("/l2"));
+    }
+
+    #[test]
     fn a_change_inside_a_changed_object_is_walked_with_it() {
         let objs = tree();
         let invalid: HashSet<String> = ["/p", "/l"].iter().map(|s| (*s).to_owned()).collect();
@@ -2804,6 +2908,37 @@ mod tests {
 
         d.p.borrow_mut().updating = true;
         assert!(st.due(now).0.is_empty());
+    }
+
+    #[test]
+    fn changes_while_walking_are_kept_up_to_a_limit_then_resync() {
+        let st = test_state(crate::SHARED.clone());
+        let d = Rc::new(Doc {
+            id: next_doc_id(),
+            bus: ":1.2".to_owned(),
+            root: "/doc".to_owned(),
+            handle: 1,
+            reuse: true,
+            frame: RefCell::new(None),
+            url: RefCell::new(String::new()),
+            objs: Rc::new(RefCell::new(HashMap::new())),
+            p: RefCell::new(Pending {
+                walking: true,
+                ..Pending::default()
+            }),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        st.docs
+            .borrow_mut()
+            .insert((":1.2".to_owned(), "/doc".to_owned()), d.clone());
+        for _ in 0..MAX_EARLY {
+            st.invalidate(":1.2", "/doc/ticker", "text-changed");
+        }
+        assert_eq!(d.p.borrow().early.len(), MAX_EARLY);
+        assert!(!d.p.borrow().resync);
+        st.invalidate(":1.2", "/doc/ticker", "text-changed");
+        assert_eq!(d.p.borrow().early.len(), MAX_EARLY);
+        assert!(d.p.borrow().resync);
     }
 
     #[test]

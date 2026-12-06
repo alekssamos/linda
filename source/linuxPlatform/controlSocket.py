@@ -58,8 +58,13 @@ def validateRemoteUrl(url: str) -> str | None:
 		return "Remote Access URL cannot contain newline"
 	if not url.lower().startswith(_REMOTE_URL_PREFIX):
 		return "URL must start with nvdaremote://"
-	parsed = urllib.parse.urlparse(url)
 	try:
+		# Given as bytes on the command line that are not UTF-8, it could not be sent on.
+		url.encode("utf-8")
+	except UnicodeEncodeError:
+		return "invalid Remote Access URL: it is not UTF-8"
+	try:
+		parsed = urllib.parse.urlparse(url)
 		_port = parsed.port
 	except ValueError as e:
 		return f"invalid Remote Access URL: {e}"
@@ -76,10 +81,21 @@ def validateRemoteUrl(url: str) -> str | None:
 	return None
 
 
+def _isSecureCopy() -> bool:
+	"""Whether this copy runs in secure mode, which opens no Remote Access link and installs no add-on:
+	upstream's RemoteClient.doConnect and its controller's add-on install refuse both to a secure copy."""
+	import globalVars
+
+	return bool(globalVars.appArgs.secure)
+
+
 def queueRemoteUrl(url: str) -> None:
 	"""Queue an nvdaremote:// URL connection request sequentially to prevent modal dialog collisions."""
 	from logHandler import log
 
+	if _isSecureCopy():
+		log.warning("Opening a Remote Access link is not allowed in secure mode; ignoring nvdaremote URL")
+		return
 	log.info("Requesting Remote Access connection from nvdaremote URL")
 	_pendingRemoteUrls.append(url)
 	_processNextRemoteUrl()
@@ -105,8 +121,13 @@ def _processNextRemoteUrl() -> None:
 				_("Remote Access is disabled. Enable it in settings before opening a Remote Access link."),
 			)
 			return
+		import inspect
+
 		conInfo = connectionInfo.ConnectionInfo.fromURL(url)
-		remoteClient.verifyAndConnect(conInfo)
+		# verifyAndConnect is wrapped to run later from the main loop, so called through the wrapper it
+		# would return before its prompt is answered, and the next link's would come up over it. This
+		# runs from the main loop already; the next link waits until the prompt is answered.
+		inspect.unwrap(type(remoteClient).verifyAndConnect)(remoteClient, conInfo)
 	except Exception:
 		from logHandler import log
 
@@ -123,11 +144,19 @@ def _isValidRemoteUrl(url: str) -> bool:
 	return validateRemoteUrl(url) is None
 
 
+def _printable(path: str) -> str:
+	"""path as the log can write it, with the bytes of a file name that are not UTF-8 as escapes."""
+	return os.fsencode(path).decode("utf-8", "backslashreplace")
+
+
 def queueAddonInstall(path: str) -> None:
 	"""Queue an add-on installation sequentially to prevent modal dialog collisions."""
 	from logHandler import log
 
-	log.info("Requesting installation of add-on from %s", path)
+	if _isSecureCopy():
+		log.warning("Installing add-ons is not allowed in secure mode; ignoring %s", _printable(path))
+		return
+	log.info("Requesting installation of add-on from %s", _printable(path))
 	_pendingAddons.append(path)
 	_processNextAddon()
 
@@ -145,7 +174,7 @@ def _processNextAddon() -> None:
 	except Exception:
 		from logHandler import log
 
-		log.exception("Error handling add-on installation for %s", path)
+		log.exception("Error handling add-on installation for %s", _printable(path))
 	finally:
 		_installingAddon = False
 		if _pendingAddons:
@@ -338,7 +367,12 @@ class _Connection:
 				url = ""
 			from utils.security import isLockScreenModeActive, isRunningOnSecureDesktop
 
-			if isRunningOnSecureDesktop() or isLockScreenModeActive() or not _isValidRemoteUrl(url):
+			if (
+				isRunningOnSecureDesktop()
+				or isLockScreenModeActive()
+				or _isSecureCopy()
+				or not _isValidRemoteUrl(url)
+			):
 				log.debugWarning("Remote Access URL request rejected")
 				reply = FAILED_REPLY
 			else:
@@ -366,9 +400,10 @@ class _Connection:
 				or "\r" in path
 				or isRunningOnSecureDesktop()
 				or isLockScreenModeActive()
+				or _isSecureCopy()
 				or not os.path.isfile(path)
 			):
-				log.debugWarning(f"Add-on installation rejected for {path}")
+				log.debugWarning(f"Add-on installation rejected for {_printable(path)}")
 				reply = FAILED_REPLY
 			else:
 				import wx

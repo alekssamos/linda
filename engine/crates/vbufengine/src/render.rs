@@ -457,7 +457,14 @@ impl<'a> Renderer<'a> {
     /// The language path's text is in when its own object does not say: its nearest ancestor's.
     fn language_for(&self, path: &str) -> Option<&'a str> {
         let mut p = self.objs.get(path).and_then(|o| o.parent.as_deref());
+        // A chain of parents longer than there are objects goes round a loop, which the engine walks
+        // the document again for.
+        let mut hops = 0;
         while let Some(here) = p {
+            hops += 1;
+            if hops > self.objs.len() {
+                break;
+            }
             let o = self.objs.get(here)?;
             if let Some(l) = o.locale.as_deref().and_then(crate::chromium::page_language) {
                 return Some(l);
@@ -470,7 +477,13 @@ impl<'a> Renderer<'a> {
     /// The context path's own children were rendered with: from its nearest rendered ancestor.
     pub fn ctx_for(&self, path: &str) -> Ctx {
         let mut p = self.objs.get(path).and_then(|o| o.parent.as_deref());
+        // Bounded as in language_for.
+        let mut hops = 0;
         while let Some(here) = p {
+            hops += 1;
+            if hops > self.objs.len() {
+                break;
+            }
             let Some(o) = self.objs.get(here) else { break };
             if o.rendered {
                 return o.child_ctx;
@@ -484,7 +497,13 @@ impl<'a> Renderer<'a> {
     fn depth_of(&self, path: &str) -> usize {
         let mut depth = 0;
         let mut p = self.objs.get(path).and_then(|o| o.parent.as_deref());
+        // Bounded as in language_for.
+        let mut hops = 0;
         while let Some(here) = p {
+            hops += 1;
+            if hops > self.objs.len() {
+                break;
+            }
             let Some(o) = self.objs.get(here) else { break };
             if o.rendered {
                 depth += 1;
@@ -578,6 +597,10 @@ impl<'a> Renderer<'a> {
         let Some((key, o)) = objs.get_key_value(path) else {
             return;
         };
+        if o.gone {
+            // The application said it was gone as it was walked: there is nothing of it to show.
+            return;
+        }
         if self.prefix_only && !o.complete() {
             self.stopped = true;
             return;
@@ -682,6 +705,8 @@ impl<'a> Renderer<'a> {
         } else if let Some(d) = o.attr("display") {
             !matches!(d, "inline" | "inline-block" | "inline-flex")
         } else {
+            // A page of Atril's or Evince's document view, whose text is the page's: each page begins
+            // a line of its own.
             matches!(
                 role,
                 ROLE_TABLE
@@ -691,6 +716,7 @@ impl<'a> Renderer<'a> {
                     | ROLE_INTERNALFRAME
                     | ROLE_UNKNOWN
                     | ROLE_SEPARATOR
+                    | ROLE_PAGE
             )
         };
 
