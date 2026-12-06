@@ -400,22 +400,24 @@ rm -rf \
 	"$stagedpython/lib/python3.13/tkinter"
 # _tkinter's extension module outlives the Tcl and Tk libraries beside the interpreter, and asks
 # the loader for two sons that few distributions have: without the module, nothing opens it.
-rm -f "$stagedpython"/lib/python3.13/lib-dynload/_tkinter*.so
+#rm -f "$stagedpython"/lib/python3.13/lib-dynload/_tkinter*.so
 # wx's optional modules and the libraries behind them, which Linda imports nowhere: wx.media needs
 # GStreamer, wx.glcanvas OpenGL and wx.html2 WebKitGTK, each a large dependency the distributions
 # name differently. gui.message on Linux shows an HTML message as text; LINDA_HTML_MESSAGE=webkit,
 # the only caller of wx.html2 here, is a development switch a package without the WebView drops.
 wxdir="$staging$pkgdir/venv/lib/python3.13/site-packages/wx"
-rm -f \
-	"$wxdir"/_glcanvas.*.so \
-	"$wxdir"/_media.*.so \
-	"$wxdir"/_html2.*.so \
-	"$wxdir"/glcanvas.py "$wxdir"/glcanvas.pyi \
-	"$wxdir"/media.py "$wxdir"/media.pyi \
-	"$wxdir"/html2.py "$wxdir"/html2.pyi \
-	"$wxdir"/libwx_gtk3u_gl-*.so* \
-	"$wxdir"/libwx_gtk3u_media-*.so* \
-	"$wxdir"/libwx_gtk3u_webview-*.so*
+#rm -f \
+#	"$wxdir"/_glcanvas.*.so \
+#	"$wxdir"/_media.*.so \
+#	"$wxdir"/_html2.*.so \
+#	"$wxdir"/glcanvas.py "$wxdir"/glcanvas.pyi \
+#	"$wxdir"/media.py "$wxdir"/media.pyi \
+#	"$wxdir"/html2.py "$wxdir"/html2.pyi \
+#	"$wxdir"/libwx_gtk3u_gl-*.so* \
+#	"$wxdir"/libwx_gtk3u_media-*.so* \
+#	"$wxdir"/libwx_gtk3u_webview-*.so*
+# `ui.browseableMessage` and some other functions still use html2, let's try to build with these modules.
+
 # eSpeak NG's headers are for whoever builds against it, and nothing here does.
 rm -rf "$staging$pkgdir/espeak/include"
 # Debug symbols, which are half of the interpreter's own weight.
