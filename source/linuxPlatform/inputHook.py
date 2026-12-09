@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable
 
 from linuxPlatform import NoLinuxImplementation, keys
-from linuxPlatform.keys import CaptureMode, GestureKey, KeyEvent, KeySource
+from linuxPlatform.keys import CaptureMode, GestureKey, KeyEvent, KeySource, keyMap
 
 _refCount = 0
 
@@ -30,6 +30,8 @@ stickyKeysFlags: int = 0
 
 VK_CAPITAL = 0x14
 VK_NONE = 0xFF
+#: Harmless non-modifier key (VK_F24) injected for VK_NONE so apps see Alt/Super did not act alone.
+_VK_NONE_DUMMY = keyMap.VK["F13"] + 11
 VK_LSHIFT = 0xA0
 VK_LCONTROL = 0xA2
 VK_LMENU = 0xA4
@@ -693,8 +695,8 @@ def lastKeyDown() -> KeyEvent | None:
 def keybdEvent(vk: int, scan: int, flags: int, extraInfo: int) -> None:
 	"""Send a key as winUser.keybd_event does."""
 	if vk == VK_NONE:
-		# Windows sends it so that an application sees Alt or Windows was not pressed alone; no X key
-		# has this code, and X applications open no menu on Alt alone.
+		if _source is not None and getattr(_source, "canSend", True):
+			_source.inject(_VK_NONE_DUMMY, 0, False, bool(flags & KEYEVENTF_KEYUP))
 		return
 	if _source is None:
 		raise NoLinuxImplementation("key injection", "sending a key needs the X display")
@@ -725,9 +727,11 @@ def typeKey(vk: int, extended: bool, isUp: bool, scan: int | None = None) -> Non
 
 	:param scan: The key's scan code, when the sender gave one.
 	"""
-	if vk is None or vk == VK_NONE:
-		# Windows sends VK_NONE so that an application sees a modifier was not pressed alone; no X key
-		# has it.
+	if vk is None:
+		return
+	if vk == VK_NONE:
+		if _source is not None and getattr(_source, "canSend", True):
+			_source.inject(_VK_NONE_DUMMY, 0, False, isUp)
 		return
 	if vk == VK_LCONTROL and scan == keys.ALTGR_CONTROL_SCAN:
 		# Windows reports AltGr as this Control and right Alt. Right Alt alone is AltGr on an X layout

@@ -542,3 +542,42 @@ def test_aDocumentTheEngineCannotRenderIsReadWithoutBrowseMode(desktop: DesktopS
 	log = (nvda.directory / "nvda.log").read_text()
 	assert log.count("The engine could not render the document") == 1, log
 	assert "Traceback" not in log
+
+
+ALT_GESTURE_PLUGIN = """
+import globalPluginHandler
+import ui
+
+
+class GlobalPlugin(globalPluginHandler.GlobalPlugin):
+	def script_altMenuTest(self, gesture):
+		ui.message("Alt shortcut script")
+
+	__gestures = {"kb:alt+f12": "altMenuTest"}
+"""
+
+
+def test_altGestureDoesNotOpenMenuBarOnAltRelease(desktop: DesktopSession):
+	webSession.requireBrowseLibraries()
+	hooks = hooksDirectory(desktop.directory)
+	(hooks / "globalPlugins" / "altMenuTest.py").write_text(ALT_GESTURE_PLUGIN)
+	webSession.startFirefox(desktop, "basic.html")
+	webSession.waitForDocument("Basic page")
+	nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env={"LINDA_TEST_HOOKS_DIR": str(hooks)})
+	expect(desktop, "Basic page", since=0, timeout=BUFFER_BOUND)
+	time.sleep(SETTLE)
+	step(desktop, "control+Home", "heading level 1 Basic page")
+	# Verify that releasing Alt after an Alt-modified NVDA gesture does not open Firefox's menu bar
+	# (#181): focus must stay in the document rather than moving to a menu bar item like File.
+	mark = desktop.mark()
+	desktop.press("alt+F12")
+	expect(desktop, "Alt shortcut script", since=mark, timeout=PAGE_BOUND)
+	time.sleep(SETTLE)
+	spoken = " ".join(desktop.spokenSince(mark)).lower()
+	assert "menu" not in spoken and "file" not in spoken, spoken
+	step(desktop, "Down", "The first paragraph has link a link to the contact section on this page.")
+	# Also verify a bare Alt press still opens Firefox's menu bar so the check above is meaningful.
+	mark = desktop.mark()
+	desktop.press("Alt_L")
+	expect(desktop, "Menu Bar tool bar", "File sub Menu…", since=mark, timeout=PAGE_BOUND)
+	quit(desktop, nvda)

@@ -55,6 +55,10 @@ class Items:
 		self.keyboard = index
 		return True
 
+	def hasFocus(self, index=None):
+		target = self.focused if index is None else index
+		return self.keyboard == target
+
 
 def press(items, character, downAt, late=0.0):
 	# The script for a key that went down at downAt, NVDA coming to it late seconds after: the characters
@@ -165,3 +169,81 @@ def test_eachColumnOfATreeIsSearchedByItsOwnTexts(tmp_path: Path):
 	result = typeAhead.TableRows(table, 0, 0, 2).key != typeAhead.TableRows(table, 0, 1, 2).key
 	"""
 	assert _result(tmp_path, code) is True
+
+
+def test_tabOutDuringActiveSearchAndIconViewBlurGuard(tmp_path: Path):
+	"""Typing right after Tab leaves a list sends the key instead of pulling focus back into the list,
+	and ChildItems checks container focus for Caja and AT-SPI blur for GTK 3 icon views (#139, points
+	1 and 10)."""
+	code = """
+	from linuxPlatform.atspi import handler
+	from linuxPlatform.atspi.client import Node
+
+	items = Items(["apple", "banana", "zebra"])
+	press(items, "z", 10.0)
+	# Tab moved keyboard out of the list while NVDA's focus still lagged on item 0.
+	items.keyboard = -1
+	sentAfterTab = press(items, "a", 10.2)
+	# Typing back inside the list starts a clean search rather than extending "za".
+	items.keyboard = 0
+	sentAfterReturn = press(items, "b", 10.4)
+
+	container = Node(":1.5", "/icons", None)
+	icon0 = Node(":1.5", "/icons/0", None)
+	icon1 = Node(":1.5", "/icons/1", None)
+	states = {}
+
+	class IconClient:
+		def states(self, node):
+			return states.get(node.key, frozenset())
+
+		def childAt(self, node, index):
+			return [icon0, icon1][index] if node == container and 0 <= index < 2 else None
+
+		def grabFocus(self, node):
+			return True
+
+		def interfaces(self, node):
+			return frozenset()
+
+	typeAhead._client = IconClient
+	childItems = typeAhead.ChildItems(container, "icon", 0)
+
+	# Caja icon view: container carries "focused"; icons omit "selectable".
+	states[container.key] = frozenset({"focused"})
+	states[icon0.key] = frozenset({"focused"})
+	cajaFocused = childItems.hasFocus()
+	states[container.key] = frozenset()
+	cajaBlurred = childItems.hasFocus()
+
+	# GTK 3 GtkIconView: container lacks "focused"; icons carry "selectable" and keep "focused",
+	# so blur arrives via AT-SPI object:state-changed:focused(detail1=0).
+	states[icon0.key] = frozenset({"focused", "selectable"})
+	states[icon1.key] = frozenset({"focused", "selectable"})
+	gtkFocused = childItems.hasFocus()
+	handler._onEvent("object:state-changed:focused", icon0, 0, 0, None)
+	gtkBlurred = childItems.hasFocus()
+	childItems.focus(1)
+	gtkMovedFocused = childItems.hasFocus(1)
+
+	result = {
+		"moves": items.moves,
+		"sentAfterTab": sentAfterTab,
+		"sentAfterReturn": sentAfterReturn,
+		"cajaFocused": cajaFocused,
+		"cajaBlurred": cajaBlurred,
+		"gtkFocused": gtkFocused,
+		"gtkBlurred": gtkBlurred,
+		"gtkMovedFocused": gtkMovedFocused,
+	}
+	"""
+	assert _result(tmp_path, code) == {
+		"moves": [2, 1],
+		"sentAfterTab": ["a"],
+		"sentAfterReturn": [],
+		"cajaFocused": True,
+		"cajaBlurred": False,
+		"gtkFocused": True,
+		"gtkBlurred": False,
+		"gtkMovedFocused": True,
+	}

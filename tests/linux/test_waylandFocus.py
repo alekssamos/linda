@@ -1201,3 +1201,93 @@ def test_shellNotificationIsAlerted(tmp_path: Path, session: str) -> None:
 	done.assertClean()
 	expected = {"x11": [], "wayland": [["alert", "/notification"]]}
 	assert done.value == expected[session], done.value
+
+
+WAYLAND_POPUP_BUBBLE = (
+	FRAME_AND_FIELD
+	+ """
+	def _children(node):
+		return [
+			Node(BUS, p[1], None)
+			for p, parent in parents.items()
+			if parent == node
+		]
+
+	atspiClient._client.children = _children
+	menu = node("/menu", application)
+	bubbleButton = node("/bubbleButton", frame, "focused")
+	handler._waylandRules = WAYLAND
+	handler._setForeground(menu)
+	states[frame.key] = {"showing"}
+	queued.clear()
+	eventHandler.lastQueuedFocusObject = types.SimpleNamespace(node=menu)
+	with handler._queueLock:
+		handler._queue.append(("window:deactivate", menu, 0, 0, None))
+		handler._queue.append(("window:activate", frame, 0, 0, None))
+		handler._queue.append(("window:deactivate", frame, 0, 0, None))
+		handler._queue.append(("object:state-changed:focused", bubbleButton, 1, 0, None))
+	handler.pumpAll()
+	afterBubble = {
+		"queued": list(queued),
+		"fgActive": handler._foregroundActive,
+		"fgPath": handler._foreground.path if handler._foreground else None,
+		"rescans": len(handler._rescans),
+	}
+
+	# A different app's showing window without "active" must still be dropped.
+	handler._rescans.clear()
+	handler._setForeground(other, active=False)
+	queued.clear()
+	with handler._queueLock:
+		handler._queue.append(("object:state-changed:focused", bubbleButton, 1, 0, None))
+	handler.pumpAll()
+	otherApp = {
+		"queued": list(queued),
+		"fgActive": handler._foregroundActive,
+	}
+
+	# Same-app window:activate followed by window:deactivate without any focused child stays inactive.
+	handler._rescans.clear()
+	handler._setForeground(frame)
+	states[frame.key] = {"showing"}
+	queued.clear()
+	with handler._queueLock:
+		handler._queue.append(("window:activate", frame, 0, 0, None))
+		handler._queue.append(("window:deactivate", frame, 0, 0, None))
+	handler.pumpAll()
+	activationOnly = {
+		"queued": list(queued),
+		"fgActive": handler._foregroundActive,
+	}
+	result = {"afterBubble": afterBubble, "otherApp": otherApp, "activationOnly": activationOnly}
+"""
+)
+
+
+@pytest.mark.parametrize("session", ["x11", "wayland"])
+def test_waylandPopupBubbleKeepsSameAppFocus(tmp_path: Path, session: str) -> None:
+	"""Closing a menu popup into an in-app Wayland bubble (showing without active) keeps focus in
+	that app instead of scheduling desktop fallback rescans (issue #144)."""
+	code = WAYLAND_POPUP_BUBBLE.replace("WAYLAND", str(session == "wayland"))
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=120)
+	done.assertClean()
+	expectedBubble = (
+		{
+			"queued": [["gainFocus", "/bubbleButton"]],
+			"fgActive": True,
+			"fgPath": "/frame",
+			"rescans": 0,
+		}
+		if session == "wayland"
+		else {
+			"queued": [],
+			"fgActive": False,
+			"fgPath": "/frame",
+			"rescans": 3,
+		}
+	)
+	assert done.value == {
+		"afterBubble": expectedBubble,
+		"otherApp": {"queued": [], "fgActive": False},
+		"activationOnly": {"queued": [], "fgActive": False},
+	}, done.value

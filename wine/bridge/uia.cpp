@@ -764,10 +764,7 @@ bool uia_fill_snapshot_from_provider(
 	}
 	if (hwnd && IsWindow(hwnd) &&
 		(_stricmp(snap->window_class_name, "Edit") == 0 ||
-		 _stricmp(snap->window_class_name, "RICHEDIT50W") == 0 ||
-		 _stricmp(snap->window_class_name, "RichEdit20W") == 0 ||
-		 _stricmp(snap->window_class_name, "RichEdit20A") == 0 ||
-		 _stricmp(snap->window_class_name, "RichEdit") == 0)) {
+		 _strnicmp(snap->window_class_name, "RichEdit", 8) == 0)) {
 		if (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_MULTILINE) {
 			bridge_snapshot_add_state(snap, "MULTILINE");
 		}

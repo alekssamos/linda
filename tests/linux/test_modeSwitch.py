@@ -232,6 +232,146 @@ finally:
 	}
 
 
+def test_containsInVBufWithFirstChildDialog(tmp_path: Path):
+	"""AtSpiBuffer.__contains__ includes a wrapper or group whose first rendered child is a
+	dialog, even when the dialog owns its own live buffer spanning identical offsets (issue #163)."""
+	done = harness.runChild(
+		tmp_path,
+		r"""
+import ctypes
+import NVDAHelper  # noqa: F401
+import languageHandler
+
+languageHandler.setLanguage("en")
+import treeInterceptorHandler
+from controlTypes import Role
+from linuxPlatform import vbufLib
+from linuxPlatform.atspi.client import Node
+from virtualBuffers.atspi import AtSpiBuffer, identifiers
+
+
+class StrictAtSpiLike:
+	@property
+	def role(self):
+		raise AssertionError("D-Bus role lookup inside __contains__")
+
+	@property
+	def parent(self):
+		raise AssertionError("D-Bus parent lookup inside __contains__")
+
+	@property
+	def atspiRole(self):
+		raise AssertionError("D-Bus atspiRole lookup inside __contains__")
+
+	def __init__(self, path: str, cachedRole: Role, container=None, bus: str = ":1.42"):
+		self.node = Node(bus, path, None)
+		self._cachedRole = cachedRole
+		if container is not None:
+			self.container = container
+
+
+def encodeStream(value: str):
+	data = value.encode("utf-16-le", "surrogatepass")
+	arr = (ctypes.c_uint16 * max(len(data) // 2, 1)).from_buffer_copy(data or b"\0\0")
+	class _Stream:
+		pointer = ctypes.addressof(arr)
+		length = len(data) // 2
+		_keep = arr
+	return _Stream()
+
+
+def s(text: str) -> str:
+	return f"{len(text.encode('utf-16-le', 'surrogatepass')) // 2}:{text}"
+
+
+def ctrl(docHandle: int, objId: int, role: Role, *children: str) -> str:
+	r = str(role.value)
+	return f"C{docHandle},{objId},1,1;{s('role')}{s(r)}" + "".join(children) + "E"
+
+
+def txt(value: str) -> str:
+	return f"T{s(value)}0;"
+
+
+def makeBuffer(root, streamText: str):
+	buf = object.__new__(AtSpiBuffer)
+	buf.rootNVDAObject = root
+	buf.busName = root.node.busName
+	buf.docPath = root.node.path
+	buf._gone = False
+	handle = vbufLib.create()
+	vbufLib.build(handle, encodeStream(streamText))
+	buf.VBufHandle = handle
+	return buf
+
+
+doc = StrictAtSpiLike("/org/a11y/atspi/accessible/1", Role.DOCUMENT)
+wrapper = StrictAtSpiLike("/org/a11y/atspi/accessible/2", Role.SECTION, container=doc)
+wrapperDlg = StrictAtSpiLike("/org/a11y/atspi/accessible/10", Role.DIALOG, container=wrapper)
+group = StrictAtSpiLike("/org/a11y/atspi/accessible/3", Role.GROUPING, container=doc)
+dialog = StrictAtSpiLike("/org/a11y/atspi/accessible/4", Role.DIALOG, container=group)
+dialogBtn = StrictAtSpiLike("/org/a11y/atspi/accessible/5", Role.BUTTON, container=dialog)
+
+dh = identifiers.docHandle(doc.node.busName)
+docStream = ctrl(
+	dh, 1, Role.DOCUMENT,
+	ctrl(dh, 2, Role.SECTION, ctrl(dh, 10, Role.DIALOG, txt("Cookies"))),
+	ctrl(dh, 3, Role.GROUPING, ctrl(dh, 4, Role.DIALOG, txt("Consent"))),
+)
+dlgStream = ctrl(dh, 4, Role.DIALOG, ctrl(dh, 5, Role.BUTTON, txt("Accept")))
+
+docBuf = makeBuffer(doc, docStream)
+dialogBuf = makeBuffer(dialog, dlgStream)
+
+oldRunning = set(treeInterceptorHandler.runningTable)
+try:
+	treeInterceptorHandler.runningTable.clear()
+	treeInterceptorHandler.runningTable.add(docBuf)
+	before = {
+		"wrapper": wrapper in docBuf,
+		"group": group in docBuf,
+		"wrapperDlg": wrapperDlg in docBuf,
+		"dialog": dialog in docBuf,
+		"dialogBtn": dialogBtn in docBuf,
+	}
+	treeInterceptorHandler.runningTable.add(dialogBuf)
+	after = {
+		"wrapper": wrapper in docBuf,
+		"group": group in docBuf,
+		"dialog": dialog in docBuf,
+		"dialogBtn": dialogBtn in docBuf,
+		"dialogInSelf": dialog in dialogBuf,
+		"dialogBtnInSelf": dialogBtn in dialogBuf,
+	}
+	result = {"before": before, "after": after}
+finally:
+	treeInterceptorHandler.runningTable.clear()
+	treeInterceptorHandler.runningTable.update(oldRunning)
+	vbufLib.destroy(docBuf.VBufHandle)
+	vbufLib.destroy(dialogBuf.VBufHandle)
+""",
+		timeout=30,
+	)
+	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
+	assert done.value == {
+		"before": {
+			"wrapper": True,
+			"group": True,
+			"wrapperDlg": False,
+			"dialog": False,
+			"dialogBtn": False,
+		},
+		"after": {
+			"wrapper": True,
+			"group": True,
+			"dialog": False,
+			"dialogBtn": False,
+			"dialogInSelf": True,
+			"dialogBtnInSelf": True,
+		},
+	}
+
+
 class _ModeSwitchSuite:
 	"""Shared end-to-end mode-switching assertions run against both Electron and Firefox."""
 
@@ -328,6 +468,28 @@ class _ModeSwitchSuite:
 		_focusTarget(session, "ctrl+shift+F10", "Browse mode")
 		stopReading(session)
 		step(session, "ctrl+Home", "Page dialog text")
+		_toggleBothWays(session, "Focus mode", "Browse mode")
+
+		# Focusing a wrapper whose first and only child is an in-page dialog stays in the page
+		# buffer (issue #163). Put the page buffer into browse mode, then enter the grouped dialog.
+		_focusTarget(session, "ctrl+shift+F11", "Focus mode")
+		step(session, "Insert+space", "Browse mode")
+		_toggleBothWays(session, "Focus mode", "Browse mode")
+
+		# Dialog whose parent group starts with the dialog gets its own browse-mode buffer.
+		_focusTarget(session, "ctrl+shift+F12", "Cookies")
+		stopReading(session)
+		step(session, "ctrl+Home", "Cookie text")
+		_toggleBothWays(session, "Focus mode", "Browse mode")
+
+		# Focusing the wrapper again while the page buffer is already in browse mode keeps it.
+		mark = session.desktop.mark()
+		session.desktop.press("ctrl+shift+F11")
+		session.desktop.expect("Banner", since=mark, timeout=STEP_BOUND * 2)
+		time.sleep(SETTLE)
+		assert not any("focus mode" in t.lower() for t in session.desktop.spokenSince(mark)), (
+			session.desktop.spokenSince(mark)
+		)
 		_toggleBothWays(session, "Focus mode", "Browse mode")
 
 	def test_exitIsClean(self, session: Session):

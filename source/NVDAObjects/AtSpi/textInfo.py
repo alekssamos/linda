@@ -11,9 +11,11 @@ from ICU over the paragraph.
 
 import unicodedata
 
+import languageHandler
 import textInfos
 import textUtils
 from colors import RGB
+from controlTypes.formatFields import TextAlign, TextPosition
 from linuxPlatform.atspi.client import NodeGone
 from linuxPlatform.atspi.textSource import TextSource, toolkitOf, unitFor
 from locationHelper import RectLTWH
@@ -99,7 +101,29 @@ def formatField(attributes: dict[str, str], defaultLanguage: str | None = None) 
 	# GTK gives the locale's language to every run, "c" under the C locale; only a language that
 	# differs from the default was given by the document.
 	if language and language != defaultLanguage and language.lower() not in ("c", "posix"):
-		field["language"] = language.replace("-", "_")
+		normalizedLanguage = languageHandler.normalizeLanguage(language)
+		if normalizedLanguage:
+			field["language"] = normalizedLanguage
+	align = (attributes.get("text-align") or attributes.get("justification") or "").lower()
+	textAlign = {
+		"left": TextAlign.LEFT,
+		"start": TextAlign.LEFT,
+		"center": TextAlign.CENTER,
+		"right": TextAlign.RIGHT,
+		"end": TextAlign.RIGHT,
+		"justify": TextAlign.JUSTIFY,
+		"fill": TextAlign.JUSTIFY,
+	}.get(align)
+	if textAlign is not None:
+		field["text-align"] = textAlign
+	pos = (attributes.get("text-position") or attributes.get("vertical-align") or "").lower()
+	rise = attributes.get("rise")
+	if pos in ("super", "superscript") or (rise and rise.lstrip("-").isdigit() and int(rise) > 0):
+		field["text-position"] = TextPosition.SUPERSCRIPT
+	elif pos in ("sub", "subscript") or (rise and rise.lstrip("-").isdigit() and int(rise) < 0):
+		field["text-position"] = TextPosition.SUBSCRIPT
+	elif pos in ("baseline", "0", "0%") or rise == "0":
+		field["text-position"] = TextPosition.BASELINE
 	return field
 
 
@@ -355,8 +379,13 @@ class AtspiTextInfo(OffsetsTextInfo):
 	def _getFormatFieldAndOffsets(self, offset, formatConfig, calculateOffsets=True):
 		try:
 			attributes, start, end = self.textSource.attributeRun(offset)
+			if not attributes and offset > 0 and offset >= self._storyLengthCached():
+				attributes, start, end = self.textSource.attributeRun(offset - 1)
+			objAttrs = getattr(self.obj, "atspiAttributes", None)
 		except NodeGone:
 			return (textInfos.FormatField(), (self._startOffset, self._endOffset))
+		if isinstance(objAttrs, dict) and objAttrs:
+			attributes = {**objAttrs, **attributes}
 		language = attributes.get("language")
 		defaultLanguage = (
 			self._defaultLanguage() if language and language.lower() not in ("c", "posix") else None

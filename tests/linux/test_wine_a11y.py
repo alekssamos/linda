@@ -3046,7 +3046,7 @@ import eventHandler
 import textInfos
 from NVDAObjects.AtSpi import AtSpi
 from NVDAObjects.Wine import WineObject
-from NVDAObjects.Wine.controls import WineDialog
+from NVDAObjects.Wine.controls import WineDialog, WineEditableText
 from NVDAObjects.Wine.textInfo import WineUIATextInfo
 from linuxPlatform import displayServer, processes
 from linuxPlatform.atspi import handler as atspiHandler
@@ -3388,21 +3388,84 @@ try:
 		displayServer.kind = lambda: "x11"
 		displayServer.compositor = lambda: None
 		arbitrator._x11ActiveWindowInfo = lambda: None
+		atspiHandler._x11Changes.clear()
 		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
 		arbitrator.onWineFocus(sid, {"id": "w:889:-4:0", "hwnd": 889, "isTopLevel": False, "linuxPid": 998877})
 		assert arbitrator.isWineForeground() is True
 		arbitrator.onWineWindowDestroyed(sid, 888)
 		assert arbitrator.isWineForeground() is False
+		assert "active" in atspiHandler._x11Changes
 
+		atspiHandler._x11Changes.clear()
 		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
 		arbitrator.onWineFocus(sid, {"id": "w:889:-4:0", "hwnd": 889, "isTopLevel": False, "linuxPid": 998877})
 		arbitrator.onWineForegroundWindow(sid, {"active": False, "hwnd": 888})
 		assert arbitrator.isWineForeground() is False
+		assert "active" in atspiHandler._x11Changes
 
 		# EWMH _NET_ACTIVE_WINDOW == 0 reports no active window -> Wine is not foreground.
 		arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
 		arbitrator._x11ActiveWindowInfo = lambda: (0, ())
 		assert arbitrator.isWineForeground() is False
+
+		# Marco leaves _NET_ACTIVE_WINDOW pointing at a closed (BadWindow) or unmapped X11 window:
+		# _x11WindowInfo must treat both as (0, ()) so Wine does not remain stuck as foreground (#112).
+		from Xlib import X
+
+		arbitrator._x11ActiveWindowInfo = orig_x11
+		orig_get_x_display = arbitrator._getXDisplay
+		try:
+			arbitrator.onWineForegroundWindow(sid, {"active": True, "hwnd": 888, "linuxPid": 998877})
+			unmapped_win = types.SimpleNamespace(
+				get_attributes=lambda: types.SimpleNamespace(map_state=X.IsUnmapped),
+				get_full_property=lambda *_a: None,
+				get_wm_class=lambda: ("mushclient.exe", "mushclient.exe"),
+			)
+			arbitrator._getXDisplay = lambda **_kw: types.SimpleNamespace(
+				screen=lambda: types.SimpleNamespace(
+					root=types.SimpleNamespace(
+						get_full_property=lambda *_a: types.SimpleNamespace(value=[12345]),
+					),
+				),
+				intern_atom=lambda _name: 1,
+				create_resource_object=lambda _kind, _wid: unmapped_win,
+			)
+			assert arbitrator._x11WindowInfo(12345) == (0, ())
+			assert arbitrator.isWineForeground() is False
+
+			def _raise_bad_window(_kind, _wid):
+				raise RuntimeError("BadWindow")
+
+			arbitrator._getXDisplay = lambda **_kw: types.SimpleNamespace(
+				screen=lambda: types.SimpleNamespace(
+					root=types.SimpleNamespace(
+						get_full_property=lambda *_a: types.SimpleNamespace(value=[12345]),
+					),
+				),
+				intern_atom=lambda _name: 1,
+				create_resource_object=_raise_bad_window,
+			)
+			assert arbitrator._x11WindowInfo(12345) == (0, ())
+			assert arbitrator.isWineForeground() is False
+		finally:
+			arbitrator._getXDisplay = orig_get_x_display
+
+		# RichEdit variant class names (e.g. RichEdit20WPT / RichEdit10A) map to WineEditableText (#112).
+		for rcls in ("RichEdit20WPT", "RichEdit10A", "RichEdit"):
+			re_obj = WineObject(
+				sessionId=sid,
+				objectId=f"w:re_{rcls}:-4:0",
+				snapshot={
+					"id": f"w:re_{rcls}:-4:0",
+					"winPid": 2222,
+					"api": "win32",
+					"role": "EDITABLETEXT",
+					"windowClassName": rcls,
+					"hasText": True,
+				},
+			)
+			assert isinstance(re_obj, WineEditableText)
+			assert re_obj._hasWin32EditBacking() is True
 	finally:
 		displayServer.kind = orig_kind
 		displayServer.compositor = orig_comp

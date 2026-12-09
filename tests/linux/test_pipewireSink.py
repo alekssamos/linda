@@ -1675,6 +1675,7 @@ def test_stopAndAbortNeverWaitWhileOtherStreamsOpenAndClose(pipewire: PipewireFi
 		churner.start()
 		time.sleep(0.2)
 		import resource
+		import sys
 
 		took = {"stop": [], "abort": []}
 		waited = {"stop": 0, "abort": 0}
@@ -1684,29 +1685,36 @@ def test_stopAndAbortNeverWaitWhileOtherStreamsOpenAndClose(pipewire: PipewireFi
 		thread = resource.RUSAGE_THREAD
 		silencers = stream._silencers
 		handle = stream.handle
+		oldSwitchInterval = sys.getswitchinterval()
+		# Hold off CPython's periodic GIL drop request inside the 4-call window around call(handle);
+		# time.sleep(0.0001) at the end of each iteration still yields to churner between calls.
+		sys.setswitchinterval(100.0)
 		gc.disable()
-		for i in range(20000):
-			name = "abort" if i % 2 else "stop"
-			call = silencers.abort if i % 2 else silencers.stop
-			before = usage(thread)
-			start = clock()
-			call(handle)
-			end = clock()
-			after = usage(thread)
-			waited[name] += after.ru_nvcsw - before.ru_nvcsw
-			if after.ru_nivcsw == before.ru_nivcsw:
-				took[name].append(end - start)
-			else:
-				preempted[name] += 1
-			if name == "abort":
-				# As the player completes a stop: only a reset ends an abort.
-				stream.stop()
-				stream.reset()
-				stream.write(chunk)
-			stream.start()
-			time.sleep(0.0001)
-		gc.enable()
-		running = False
+		try:
+			for i in range(20000):
+				name = "abort" if i % 2 else "stop"
+				call = silencers.abort if i % 2 else silencers.stop
+				before = usage(thread)
+				start = clock()
+				call(handle)
+				end = clock()
+				after = usage(thread)
+				waited[name] += after.ru_nvcsw - before.ru_nvcsw
+				if after.ru_nivcsw == before.ru_nivcsw:
+					took[name].append(end - start)
+				else:
+					preempted[name] += 1
+				if name == "abort":
+					# As the player completes a stop: only a reset ends an abort.
+					stream.stop()
+					stream.reset()
+					stream.write(chunk)
+				stream.start()
+				time.sleep(0.0001)
+		finally:
+			gc.enable()
+			sys.setswitchinterval(oldSwitchInterval)
+			running = False
 		churner.join()
 		stream.close()
 		result = dict(churned=churned[0])

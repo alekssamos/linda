@@ -16,6 +16,7 @@ where it got no answer in time.
 import time
 from collections.abc import Sequence
 
+import watchdog
 from gi.repository import Gio, GLib
 from logHandler import log
 
@@ -29,6 +30,9 @@ TEXT = "org.a11y.atspi.Text"
 IN_FLIGHT = 64
 #: Milliseconds any one call may take.
 CALL_TIMEOUT_MS = 1000
+#: Milliseconds between watchdog heartbeats while waiting for slow replies, so inputHook does not
+#: treat the main thread as stuck during a long batch read (issue #139, point 9).
+WATCHDOG_INTERVAL_MS = 200
 
 #: (bus name, object path, interface, method, parameters, reply signature) of one call.
 Call = tuple[str, str, str, str, GLib.Variant | None, str]
@@ -115,6 +119,9 @@ def run(calls: Sequence[Call], timeout: float) -> list:
 	waker = GLib.timeout_source_new(max(int(timeout * 1000), 0) + 1)
 	waker.set_callback(lambda *_args: GLib.SOURCE_REMOVE)
 	waker.attach(context)
+	feeder = GLib.timeout_source_new(WATCHDOG_INTERVAL_MS)
+	feeder.set_callback(lambda *_args: (watchdog.alive(), GLib.SOURCE_CONTINUE)[1])
+	feeder.attach(context)
 	context.push_thread_default()
 	try:
 		while sent < len(calls) or pending:
@@ -142,6 +149,7 @@ def run(calls: Sequence[Call], timeout: float) -> list:
 				break
 			context.iteration(True)
 	finally:
+		feeder.destroy()
 		waker.destroy()
 		context.pop_thread_default()
 	return results

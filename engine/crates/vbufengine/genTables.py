@@ -91,6 +91,7 @@ for name in (
 	"RADIOBUTTON",
 	"APPLICATION",
 	"PAGE",
+	"PARAGRAPH",
 ):
 	lines.append(f"pub const ROLE_{name}: u32 = {Role[name].value};")
 for nick in (

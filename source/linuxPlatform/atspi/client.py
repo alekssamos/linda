@@ -54,8 +54,6 @@ HUNG_SIGNAL_LIMIT = 2
 CHILDREN_LIMIT = 200
 #: Accessibles visited at most when walking for one that has a state, where Collection is missing.
 WALK_LIMIT = 500
-#: What Atspi.init returns when it cannot connect to the accessibility bus.
-_INIT_NO_BUS = 2
 #: The desktop's bus name, which libatspi gives the desktop it returns.
 REGISTRY_BUS_NAME = "org.a11y.atspi.Registry"
 #: Native GTK dialogs under a secondary AT-SPI application tree count as top-level windows.
@@ -364,7 +362,7 @@ class Client:
 	def __init__(self) -> None:
 		global _hasNoBus
 		self._listener = None
-		if Atspi.init() == _INIT_NO_BUS:
+		if Atspi.init() != 0:
 			from logHandler import log
 
 			log.warning("AT-SPI: cannot connect to the accessibility bus; no program can be read")

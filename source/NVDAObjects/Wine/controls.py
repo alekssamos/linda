@@ -254,7 +254,12 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 	)
 
 	def _hasWin32EditBacking(self) -> bool:
-		return (self._snapshot.get("windowClassName") or "").lower() in self._WIN32_EDIT_CLASSES
+		clsName = (self._snapshot.get("windowClassName") or "").lower()
+		return (
+			clsName in self._WIN32_EDIT_CLASSES
+			or clsName.startswith("richedit")
+			or (self._snapshot.get("api") == "win32" and bool(self._snapshot.get("hasText")))
+		)
 
 	def _get_TextInfo(self):
 		if self._snapshot.get("api") == "uia":
@@ -430,12 +435,11 @@ def applyControlOverlays(obj: Any, clsList: list[type[NVDAObject]]) -> None:
 	clsName = (snap.get("windowClassName") or "").lower()
 	roleName = snap.get("role") or ""
 
-	if roleName == "EDITABLETEXT" or clsName in (
-		"edit",
-		"richedit50w",
-		"richedit20w",
-		"richedit20a",
-		"richedit",
+	if (
+		roleName == "EDITABLETEXT"
+		or clsName in ("edit", "richedit50w", "richedit20w", "richedit20a", "richedit")
+		or clsName.startswith("richedit")
+		or (snap.get("api") == "win32" and snap.get("hasText"))
 	):
 		clsList.append(WineEditableText)
 	elif roleName == "DIALOG" or clsName == "#32770":

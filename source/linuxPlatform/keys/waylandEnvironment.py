@@ -113,7 +113,7 @@ class WaylandEnvironment:
 		self.onPassedLock: Callable[[int, float], None] = _nothing
 		self.onLocks: Callable[[int, float], None] = _nothing
 		self.onVirtual: Callable[[int], None] = _nothing
-		self.onDevice: Callable[[int], None] = _nothing
+		self.onDevice: Callable[..., None] = _nothing
 		self.onNotice: Callable[[str], None] = _nothing
 		self._stopping = threading.Event()
 		self._keeper: threading.Thread | None = None
@@ -259,6 +259,12 @@ class WaylandEnvironment:
 
 	def noteDevice(self, status: int) -> None:
 		self.onDevice(status)
+
+	def noteDeviceDetail(self, status: int, detail: int) -> None:
+		try:
+			self.onDevice(status, detail)
+		except TypeError:
+			self.onDevice(status)
 
 	def notePassed(self, keycode: int, isUp: bool) -> None:
 		self._feedPassed(keycode, isUp)

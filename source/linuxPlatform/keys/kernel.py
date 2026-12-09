@@ -1655,7 +1655,11 @@ class KernelKeySource:
 					self._tell(self._environment.noteLocks, self._locks, now)
 			case keydClient.Device():
 				if self._environment is not None:
-					self._tell(self._environment.noteDevice, message.status)
+					noteDevice = getattr(self._environment, "noteDeviceDetail", None)
+					if callable(noteDevice):
+						self._tell(noteDevice, message.status, message.detail)
+					else:
+						self._tell(self._environment.noteDevice, message.status)
 				status = keydClient.DEVICE_NAMES.get(message.status, f"in state {message.status}")
 				log.info(f"linda-keyd: keyboard {message.device} {message.name!r} {status}")
 				if message.status == keydClient.DEVICE_HELD and not self._holding:

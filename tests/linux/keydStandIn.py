@@ -735,8 +735,8 @@ class StandIn:
 		if self._client is not None:
 			self._send(self._client, message)
 
-	def _sendDevice(self, status: int, device: int = DEVICE_NUMBER) -> None:
-		self._sendClient(struct.pack("<BIBB", DEVICE, device, status, 0) + DEVICE_NAME.encode())
+	def _sendDevice(self, status: int, device: int = DEVICE_NUMBER, detail: int = 0) -> None:
+		self._sendClient(struct.pack("<BIBB", DEVICE, device, status, detail) + DEVICE_NAME.encode())
 
 	def _enter(
 		self, evdev: int, value: int, flags: int, device: int = DEVICE_NUMBER, tag: int | None = None

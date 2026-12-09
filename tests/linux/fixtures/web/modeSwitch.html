@@ -46,6 +46,10 @@
 	<button id="page-dlg-btn" type="button">Page Dialog Close</button>
 </div>
 
+<div id="dlg-wrapper" tabindex="0"><div role="dialog" aria-modal="true" aria-label="Banner"><p>Banner text</p><button id="banner-btn" type="button">Banner OK</button></div></div>
+
+<div role="group" aria-label="Consent"><div id="grouped-dlg" tabindex="-1" role="dialog" aria-modal="true" aria-label="Cookies"><p>Cookie text</p><button id="cookie-btn" type="button">Cookie Accept</button></div></div>
+
 <script>
 const targets = [
 	() => document.getElementById("webview").contentDocument.getElementById("wv-btn").focus(),
@@ -58,6 +62,8 @@ const targets = [
 	() => document.getElementById("tab-close").focus(),
 	() => document.getElementById("h2-link").focus(),
 	() => document.getElementById("page-dlg-btn").focus(),
+	() => document.getElementById("dlg-wrapper").focus(),
+	() => document.getElementById("grouped-dlg").focus(),
 ];
 const onKey = (e) => {
 	const match = /^F(\d+)$/.exec(e.key);

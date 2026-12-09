@@ -725,3 +725,233 @@ result = {
 		"afterResultLabel": [],
 		"afterDialog": [],
 	}, value
+
+
+def test_notificationActionsAnnouncedAndInvoked(tmp_path: Path):
+	"""Focused Super+V notifications report their hidden action count and open an action menu on
+	Applications or Shift+F10 that invokes AT-SPI doAction(0) on the chosen button (issue #65)."""
+	value = _run(
+		tmp_path,
+		r"""
+import types
+
+from baseObject import ScriptableObject
+import gui
+import keyboardHandler
+import wx
+from linuxPlatform import menuWindow
+
+spoken = []
+ui.message = lambda text, **kw: spoken.append(text)
+doActions = []
+
+childrenMap = {}
+rolesMap = {}
+namesMap = {}
+statesMap = {}
+ifacesMap = {}
+
+
+def makeNode(path, role, name="", states=(), ifaces=(), children=()):
+	n = Node(":1.9", path, None)
+	rolesMap[n] = role
+	namesMap[n] = name
+	statesMap[n] = frozenset(states)
+	ifacesMap[n] = frozenset(ifaces)
+	childrenMap[n] = list(children)
+	return n
+
+
+class FakeClient:
+	def role(self, n):
+		return rolesMap[n]
+
+	def name(self, n):
+		return namesMap[n]
+
+	def states(self, n):
+		return statesMap[n]
+
+	def interfaces(self, n):
+		return ifacesMap[n]
+
+	def description(self, n):
+		return ""
+
+	def attributes(self, n):
+		return {}
+
+	def relations(self, n):
+		return {}
+
+	def doAction(self, n, index):
+		doActions.append((n.path, index))
+		return True
+
+
+fakeClient = FakeClient()
+gnome_shell.atspiHandler.client = lambda: fakeClient
+gnome_shell.childNodes = lambda n, limit=120: childrenMap.get(n, [])
+gnome_shell.atspiHandler.getObject = lambda n: None
+gnome_shell._isSwitcherModifierHeld = lambda: False
+import NVDAObjects.AtSpi as atspiObjects
+
+atspiObjects._client = lambda: fakeClient
+atspiObjects.childNodes = lambda n, states=None, limit=40: childrenMap.get(n, [])
+
+app = FakeApp()
+nextHandler = lambda: None
+
+# 1. Message panel with 1 hidden action (plus unnamed close button ignored).
+closeBtn = makeNode("/msg1/close", "push button", "", ("showing",), ("Action",))
+openBtn = makeNode("/msg1/open", "push button", "Open fridge", (), ("Action",))
+msg1Node = makeNode(
+	"/msg1",
+	"panel",
+	"",
+	("focusable", "focused", "showing"),
+	children=[
+		makeNode("/msg1/t", "label", "Google Chrome"),
+		makeNode("/msg1/b", "label", "Download done"),
+		closeBtn,
+		openBtn,
+	],
+)
+msg1Panel = makeObj(
+	FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSABLE}, node=msg1Node
+)
+ScriptableObject.__init__(msg1Panel)
+app.event_gainFocus(msg1Panel, nextHandler)
+oneActionSpoken = spoken[-1]
+oneActionDesc = msg1Panel.description
+
+# Verify gesture bindings resolve on UnnamedPanel via ScriptableObject.
+appsScript = msg1Panel.getScript(keyboardHandler.KeyboardInputGesture.fromName("applications"))
+shiftF10Script = msg1Panel.getScript(keyboardHandler.KeyboardInputGesture.fromName("shift+f10"))
+
+# 2. Message panel with 2 hidden actions (including '&' to test wx.Menu mnemonic escaping).
+act1 = makeNode("/msg2/reply", "push button", "Reply & Edit", (), ("Action",))
+act2 = makeNode("/msg2/dismiss", "push button", "Ignore", (), ("Action",))
+msg2Node = makeNode(
+	"/msg2",
+	"panel",
+	"",
+	("focusable", "focused", "showing"),
+	children=[
+		makeNode("/msg2/t", "label", "Text Editor"),
+		makeNode("/msg2/b", "label", "Test Body"),
+		act1,
+		act2,
+	],
+)
+msg2Panel = makeObj(
+	FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSABLE}, node=msg2Node
+)
+app.event_gainFocus(msg2Panel, nextHandler)
+twoActionsSpoken = spoken[-1]
+twoActionsDesc = msg2Panel.description
+
+# 3. ShellNotification also exposes action count in description and binds Applications / Shift+F10.
+notifNode = makeNode(
+	"/notif",
+	"notification",
+	"",
+	("focused", "showing"),
+	children=[
+		makeNode("/notif/t", "label", "Text Editor"),
+		makeNode("/notif/b", "label", "Body"),
+		act1,
+		act2,
+	],
+)
+notif = object.__new__(gnome_shell.ShellNotification)
+notif._propertyCache = {}
+notif.node = notifNode
+ScriptableObject.__init__(notif)
+notifDesc = notif.description
+notifAppsScript = notif.getScript(keyboardHandler.KeyboardInputGesture.fromName("applications"))
+
+# 4. Gesture routing and invoking an item through wx.Menu + menuWindow.
+gesturesSent = []
+
+
+class FakeGesture:
+	def send(self):
+		gesturesSent.append(True)
+
+
+# Notification panel without actions speaks "No actions".
+plainNode = makeNode(
+	"/plain", "panel", "", ("focused",), children=[makeNode("/plain/t", "label", "Info")]
+)
+plainPanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", node=plainNode)
+plainPanel.script_activateNotificationAction(FakeGesture())
+noActionsSpoken = spoken[-1]
+
+# Non-notification container panel passes gesture through.
+calNode = makeNode("/cal", "panel", "", ("focused",), children=[makeNode("/cal/w", "calendar", "")])
+calPanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", node=calNode)
+calPanel.script_activateNotificationAction(FakeGesture())
+
+# Run the real _showNotificationActionsMenu builder with a stubbed popup choosing item 0 ("Reply & Edit").
+wxApp = wx.App(False)
+popupEvents = []
+gui.mainFrame = types.SimpleNamespace(
+	prePopup=lambda: popupEvents.append("pre"),
+	postPopup=lambda: popupEvents.append("post"),
+)
+origPopUp = menuWindow.popUp
+seenMenuTitles = []
+seenLabels = []
+
+
+def fakePopUp(owner, menu, title=None):
+	seenMenuTitles.append(title)
+	seenLabels.extend(item.GetItemLabelText() for item in menu.GetMenuItems())
+	firstItem = menu.GetMenuItems()[0]
+	menuWindow._deliver(owner, firstItem)
+	return True
+
+
+menuWindow.popUp = fakePopUp
+try:
+	wx.CallAfter = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+	msg2Panel.script_activateNotificationAction(FakeGesture())
+finally:
+	menuWindow.popUp = origPopUp
+	wxApp.Destroy()
+
+result = {
+	"oneActionSpoken": oneActionSpoken,
+	"oneActionDesc": oneActionDesc,
+	"twoActionsSpoken": twoActionsSpoken,
+	"twoActionsDesc": twoActionsDesc,
+	"notifDesc": notifDesc,
+	"noActionsSpoken": noActionsSpoken,
+	"gesturesSent": len(gesturesSent),
+	"popupEvents": popupEvents,
+	"seenMenuTitles": seenMenuTitles,
+	"seenLabels": seenLabels,
+	"doActions": doActions,
+	"bindingsOk": [
+		getattr(appsScript, "__name__", None) == "script_activateNotificationAction",
+		getattr(shiftF10Script, "__name__", None) == "script_activateNotificationAction",
+		getattr(notifAppsScript, "__name__", None) == "script_activateNotificationAction",
+	],
+}
+""",
+	)
+	assert value == {
+		"oneActionSpoken": "Google Chrome Download done, 1 action",
+		"oneActionDesc": "1 action",
+		"twoActionsSpoken": "Text Editor Test Body, 2 actions",
+		"twoActionsDesc": "2 actions",
+		"notifDesc": "2 actions",
+		"noActionsSpoken": "No actions",
+		"gesturesSent": 1,
+		"popupEvents": ["pre", "post"],
+		"seenMenuTitles": ["Notification actions"],
+		"seenLabels": ["Reply & Edit", "Ignore"],
+		"doActions": [["/msg2/reply", 0]],
+		"bindingsOk": [True, True, True],
+	}, value

@@ -23,7 +23,20 @@ SLACK = 0.25
 CHILD = r"""
 import time
 
+import watchdog
 from linuxPlatform.atspi import batch
+
+fed = [0]
+origAlive = watchdog.alive
+
+
+def countAlive():
+	fed[0] += 1
+	origAlive()
+
+
+watchdog.alive = countAlive
+
 
 def timed(timeout):
 	start = time.monotonic()
@@ -33,11 +46,12 @@ def timed(timeout):
 os.kill(PID, signal.SIGSTOP)
 try:
 	stopped = timed(0.3)
+	fedWhileStopped = fed[0]
 	noTime = timed(0.0)
 finally:
 	os.kill(PID, signal.SIGCONT)
 answered = timed(5.0)
-result = {"stopped": stopped, "noTime": noTime, "answered": answered}
+result = {"stopped": stopped, "fed": fedWhileStopped, "noTime": noTime, "answered": answered}
 """
 
 
@@ -71,6 +85,7 @@ def test_aBatchKeepsItsTimeLimitAndTellsWhatWentUnanswered(tmp_path: Path):
 	elapsed, replies = done.value["stopped"]
 	assert elapsed < 0.3 + SLACK, elapsed
 	assert set(replies) == {"UNANSWERED"}, replies
+	assert done.value["fed"] >= 1, done.value["fed"]
 	elapsed, replies = done.value["noTime"]
 	assert elapsed < SLACK, elapsed
 	assert set(replies) == {"UNANSWERED"}, replies

@@ -642,6 +642,11 @@ impl<'a> Renderer<'a> {
             // Both Gecko and Chromium expose ARIA role="application" as ATK_ROLE_EMBEDDED with
             // xml-roles="application". Storing ROLE_APPLICATION lets VBuf boundary searches find it.
             role = ROLE_APPLICATION;
+        } else if raw_name == "landmark" && xml_first.is_empty() && name.is_empty() {
+            // Chromium exposes Chrome PDF status regions as unnamed ATK_ROLE_LANDMARK with no
+            // xml-roles; treat unnamed landmarks as generic sections so they do not clutter
+            // landmark navigation while preserving named PDF page landmarks (e.g. "Page 1").
+            role = ROLE_SECTION;
         } else if raw_name == "static" && tag == Some("img") {
             // An image whose picture did not load: Firefox gives its alt text as text.
             role = ROLE_GRAPHIC;
@@ -669,7 +674,9 @@ impl<'a> Renderer<'a> {
         let is_editable = has(raw, ATSPI_EDITABLE) && role != ROLE_DOCUMENT;
         let in_link = ctx.in_link || role == ROLE_LINK;
         let embedded_app = !is_root
-            && (raw_name == "embedded" || raw_name == "application" || raw_name == "dialog");
+            && (role == ROLE_APPLICATION
+                || raw_name == "dialog"
+                || (raw_name == "embedded" && o.children.is_empty()));
         let unavailable = states & STATE_UNAVAILABLE != 0;
         let never_interactive =
             !is_editable && (is_root || role == ROLE_DOCUMENT || role == ROLE_INTERNALFRAME);
@@ -679,7 +686,8 @@ impl<'a> Renderer<'a> {
                 || states & STATE_FOCUSABLE != 0
                 || unavailable
                 || embedded_app);
-        let name_explicit = o.attr("explicit-name") == Some("true");
+        let name_explicit = o.attr("explicit-name") == Some("true")
+            || (raw_name == "landmark" && xml_first.is_empty() && !name.is_empty());
         let img_map = role == ROLE_GRAPHIC && !o.children.is_empty();
         let name_is_content = embedded_app
             || matches!(
@@ -705,19 +713,22 @@ impl<'a> Renderer<'a> {
         } else if let Some(d) = o.attr("display") {
             !matches!(d, "inline" | "inline-block" | "inline-flex")
         } else {
-            // A page of Atril's or Evince's document view, whose text is the page's: each page begins
-            // a line of its own.
-            matches!(
-                role,
-                ROLE_TABLE
-                    | ROLE_TABLECELL
-                    | ROLE_SECTION
-                    | ROLE_DOCUMENT
-                    | ROLE_INTERNALFRAME
-                    | ROLE_UNKNOWN
-                    | ROLE_SEPARATOR
-                    | ROLE_PAGE
-            )
+            // A page of Atril's or Evince's document view, or a Chromium PDF page landmark, whose text
+            // is the page's: each page begins a line of its own.
+            raw_name == "landmark"
+                || matches!(
+                    role,
+                    ROLE_TABLE
+                        | ROLE_TABLECELL
+                        | ROLE_SECTION
+                        | ROLE_DOCUMENT
+                        | ROLE_INTERNALFRAME
+                        | ROLE_UNKNOWN
+                        | ROLE_SEPARATOR
+                        | ROLE_PAGE
+                        | ROLE_PARAGRAPH
+                        | ROLE_HEADING
+                )
         };
 
         let mut n_attrs = 0usize;
@@ -879,6 +890,11 @@ impl<'a> Renderer<'a> {
             child_ctx.ignore_unlabelled_graphics = !name.is_empty();
         }
         let mut selected_child: Option<&'a str> = None;
+        let text = if !is_editable && matches!(role, ROLE_PARAGRAPH | ROLE_HEADING) && tag.is_none() {
+            text.trim_end_matches(['\r', '\n'])
+        } else {
+            text
+        };
         if render_children && !text.is_empty() {
             if !text.contains(EMBEDDED_OBJECT) {
                 self.text(text);
@@ -1692,5 +1708,79 @@ mod tests {
         let (ids, _, deepest) = shape(&r.out);
         assert_eq!(ids.len(), count);
         assert_eq!(deepest, 2);
+    }
+
+    #[test]
+    fn render_libreoffice_document_text_marks_paragraphs_and_headings_as_blocks() {
+        let role_id = |name: &str| ROLE_NAMES.iter().position(|r| *r == name).unwrap() as u32;
+        let editable_states = [1u32 << ATSPI_EDITABLE, 0u32];
+        let mut objs = HashMap::new();
+        let mut doc = obj(role_id("document text"), None, None, &["/a/2", "/a/3"]);
+        doc.states = editable_states;
+        objs.insert("/a/1".into(), doc);
+
+        let mut heading = obj(role_id("heading"), Some("/a/1"), Some("Heading"), &[]);
+        heading.states = editable_states;
+        heading.attributes.push(("level".into(), "1".into()));
+        objs.insert("/a/2".into(), heading);
+
+        let mut para = obj(role_id("paragraph"), Some("/a/1"), Some("Body"), &[]);
+        para.states = editable_states;
+        objs.insert("/a/3".into(), para);
+
+        let none = HashSet::new();
+        let mut r = Renderer::new(&objs, 1, "/a/1", false, &none);
+        r.render("/a/1", Ctx::default());
+        let s = decoded(&r.out);
+        assert!(s.contains("C1,2,1,"), "heading without multi-line or display must render as block: {s}");
+        assert!(s.contains("C1,3,1,"), "paragraph without multi-line or display must render as block: {s}");
+    }
+
+    #[test]
+    fn chromium_pdf_viewer_embedded_document_and_pages_render() {
+        let role_id = |name: &str| ROLE_NAMES.iter().position(|r| *r == name).unwrap() as u32;
+        let mut objs = HashMap::new();
+        // Outer document web -> <embed id="plugin"> -> inner document web -> inner <embed> ->
+        // PDF document frame -> unnamed status landmark + named "Page 1" landmark -> paragraph.
+        objs.insert("/a/1".into(), obj(role_id("document web"), None, Some("\u{fffc}"), &["/a/2"]));
+        let mut plugin_embed = obj(role_id("embedded"), Some("/a/1"), Some("\u{fffc}"), &["/a/3"]);
+        plugin_embed.attributes.push(("tag".into(), "embed".into()));
+        objs.insert("/a/2".into(), plugin_embed);
+        objs.insert("/a/3".into(), obj(role_id("document web"), Some("/a/2"), Some("\u{fffc}"), &["/a/4"]));
+        let mut inner_embed = obj(role_id("embedded"), Some("/a/3"), Some("\u{fffc}"), &["/a/5"]);
+        inner_embed.attributes.push(("tag".into(), "embed".into()));
+        objs.insert("/a/4".into(), inner_embed);
+        let mut pdf_doc = obj(role_id("document frame"), Some("/a/4"), Some("\u{fffc}\u{fffc}"), &["/a/6", "/a/8"]);
+        pdf_doc.name = "PDF document containing 1 page".into();
+        objs.insert("/a/5".into(), pdf_doc);
+
+        let status = obj(role_id("landmark"), Some("/a/5"), Some("\u{fffc}"), &["/a/7"]);
+        objs.insert("/a/6".into(), status);
+        objs.insert("/a/7".into(), obj(role_id("static"), Some("/a/6"), Some("Finished loading PDF"), &[]));
+
+        let mut page1 = obj(role_id("landmark"), Some("/a/5"), Some("\u{fffc}"), &["/a/9"]);
+        page1.name = "Page 1".into();
+        objs.insert("/a/8".into(), page1);
+        let mut para = obj(role_id("paragraph"), Some("/a/8"), Some("Chapter one\r\n"), &[]);
+        para.states = [0u32, 0u32];
+        objs.insert("/a/9".into(), para);
+
+        let none = HashSet::new();
+        let mut r = Renderer::new(&objs, 1, "/a/1", false, &none);
+        r.render("/a/1", Ctx::default());
+        let s = decoded(&r.out);
+        assert!(s.contains("T11:Chapter one0;"), "PDF text inside embedded PDF frame must render: {s}");
+        assert!(!s.contains('\r') && !s.contains('\n'), "trailing PDFium CRLF should be trimmed: {s}");
+        assert!(
+            s.contains(&format!("C1,6,1,2;4:role{}:{ROLE_SECTION}", ROLE_SECTION.to_string().len())),
+            "unnamed status landmark without xml-roles must become section: {s}"
+        );
+        let landmark_nvda = NVDA_ROLES[role_id("landmark") as usize];
+        assert!(
+            s.contains(&format!("C1,8,1,4;4:role{}:{landmark_nvda}", landmark_nvda.to_string().len()))
+                && s.contains("4:name6:Page 1")
+                && s.contains("16:alwaysReportName4:true"),
+            "named PDF page landmark must remain a named block landmark with alwaysReportName: {s}"
+        );
     }
 }

@@ -401,3 +401,76 @@ def test_registryBusUsesShorterProbeInterval(monkeypatch: pytest.MonkeyPatch) ->
 	finally:
 		atspiClient._hungSince.pop(atspiClient.REGISTRY_BUS_NAME, None)
 		atspiClient._hungSince.pop(appBus, None)
+
+
+@pytest.mark.parametrize("initCode", [1, 2])
+def test_clientInitMarksNoBusOnAnyNonZeroAtspiInit(
+	monkeypatch: pytest.MonkeyPatch,
+	initCode: int,
+) -> None:
+	timeoutCalls: list[tuple[int, int]] = []
+	monkeypatch.setattr(atspiClient, "_hasNoBus", False)
+	monkeypatch.setattr(atspiClient.Atspi, "init", lambda: initCode)
+	monkeypatch.setattr(
+		atspiClient.Atspi,
+		"set_timeout",
+		lambda wait, giveUp: timeoutCalls.append((wait, giveUp)),
+	)
+	client = atspiClient.Client()
+	assert client.hasBus is False
+	assert atspiClient._hasNoBus is True
+	assert timeoutCalls == []
+
+
+def test_greeterActiveForOtherUser(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+	from linuxPlatform import session
+
+	seatsDir = tmp_path / "seats"
+	sessionsDir = tmp_path / "sessions"
+	seatsDir.mkdir()
+	sessionsDir.mkdir()
+	monkeypatch.delenv("AT_SPI_BUS_ADDRESS", raising=False)
+	monkeypatch.delenv("XDG_SESSION_CLASS", raising=False)
+	monkeypatch.delenv("XDG_SESSION_ID", raising=False)
+	monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+	session.isGreeter.cache_clear()
+	try:
+		# Missing seat0/session files fail closed.
+		assert not session.greeterActiveForOtherUser(
+			uid=1000,
+			seatsDir=str(seatsDir),
+			sessionsDir=str(sessionsDir),
+		)
+
+		(seatsDir / "seat0").write_text("# systemd seat\nACTIVE=c1\n", encoding="utf-8")
+		(sessionsDir / "c1").write_text("CLASS=greeter\nUID=112\n", encoding="utf-8")
+		assert session.greeterActiveForOtherUser(
+			uid=1000,
+			seatsDir=str(seatsDir),
+			sessionsDir=str(sessionsDir),
+		)
+		# Running as the greeter user itself is allowed.
+		assert not session.greeterActiveForOtherUser(
+			uid=112,
+			seatsDir=str(seatsDir),
+			sessionsDir=str(sessionsDir),
+		)
+
+		# Active user session (already logged in) does not trigger the greeter guard.
+		(sessionsDir / "c1").write_text("CLASS=user\nUID=1000\n", encoding="utf-8")
+		assert not session.greeterActiveForOtherUser(
+			uid=1000,
+			seatsDir=str(seatsDir),
+			sessionsDir=str(sessionsDir),
+		)
+
+		# Explicit AT_SPI_BUS_ADDRESS (or running in a greeter session) opts out.
+		(sessionsDir / "c1").write_text("CLASS=greeter\nUID=112\n", encoding="utf-8")
+		monkeypatch.setenv("AT_SPI_BUS_ADDRESS", "unix:path=/tmp/a11y-bus")
+		assert not session.greeterActiveForOtherUser(
+			uid=1000,
+			seatsDir=str(seatsDir),
+			sessionsDir=str(sessionsDir),
+		)
+	finally:
+		session.isGreeter.cache_clear()

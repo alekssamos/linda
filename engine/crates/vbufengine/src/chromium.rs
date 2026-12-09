@@ -20,7 +20,10 @@ pub fn is_doc_url(key: &str) -> bool {
 /// pl_PL.UTF-8, whatever language the page marks, which says nothing of the text's language.
 pub fn page_language(locale: &str) -> Option<&str> {
     let posix = matches!(locale, "C" | "POSIX") || locale.contains(['.', '_', '@']);
-    (!locale.is_empty() && !posix).then_some(locale)
+    let meta = locale.eq_ignore_ascii_case("x")
+        || locale.starts_with("x-")
+        || locale.starts_with("X-");
+    (!locale.is_empty() && !posix && !meta).then_some(locale)
 }
 
 /// The children that an object's embedded object characters stand for, in order, given how many of
@@ -91,6 +94,9 @@ mod tests {
             "pl_PL.UTF-8",
             "en_US",
             "sr_RS@latin",
+            "x",
+            "x-western",
+            "X-Western",
         ] {
             assert_eq!(page_language(locale), None, "{locale}");
         }

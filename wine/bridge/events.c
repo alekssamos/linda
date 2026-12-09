@@ -348,6 +348,9 @@ void events_emit_foreground(HWND hwnd) {
 	}
 	HWND eff = events_resolve_effective_foreground(hwnd);
 	if (!eff || !IsWindow(eff)) {
+		if (g_last_fg_hwnd != NULL) {
+			events_emit_foreground(NULL);
+		}
 		return;
 	}
 	hwnd = eff;
@@ -417,6 +420,12 @@ void events_emit_foreground(HWND hwnd) {
 	linda_json_buf_free(&jb);
 }
 
+void events_poll_foreground_alive(void) {
+	if (g_last_fg_hwnd && !IsWindow(g_last_fg_hwnd)) {
+		events_emit_foreground(NULL);
+	}
+}
+
 void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 	if (!hwnd || !IsWindow(hwnd) || is_desktop_window(hwnd)) {
 		return;
@@ -465,6 +474,13 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 				!is_window_owned_by(hwnd_root, fg_now) && !is_window_owned_by(fg_now, hwnd_root)) {
 				return;
 			}
+		}
+		if (obj_id == OBJID_CLIENT && child_id == 0 && !win32_is_known_control(hwnd) &&
+			focus_gti.hwndFocus && IsWindow(focus_gti.hwndFocus) &&
+			focus_gti.hwndFocus != hwnd && IsChild(hwnd, focus_gti.hwndFocus)) {
+			hwnd = focus_gti.hwndFocus;
+			cls_buf[0] = L'\0';
+			GetClassNameW(hwnd, cls_buf, 32);
 		}
 	}
 	HWND target_fg = events_resolve_effective_foreground(hwnd);

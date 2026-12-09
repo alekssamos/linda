@@ -426,10 +426,18 @@ def _selectSessionId(preferredSessionId: int | None = None) -> int | None:
 		if preferredSessionId is not None and preferredSessionId in _sessions:
 			return preferredSessionId
 		if _lastActiveSessionId is not None and _lastActiveSessionId in _sessions:
+			lastSt = _sessions[_lastActiveSessionId]
+			if lastSt.foregroundActive or lastSt.foregroundHwnd != 0 or lastSt.focusedSnapshot is not None:
+				return _lastActiveSessionId
+		for st in reversed(list(_sessions.values())):
+			if st.foregroundActive and st.foregroundHwnd != 0:
+				return st.sessionId
+		for st in reversed(list(_sessions.values())):
+			if st.foregroundHwnd != 0 or st.focusedSnapshot is not None:
+				return st.sessionId
+		if _lastActiveSessionId is not None and _lastActiveSessionId in _sessions:
 			return _lastActiveSessionId
-		for sid in _sessions:
-			return sid
-		return None
+		return next(reversed(_sessions), None)
 
 
 def _callSession(
@@ -533,6 +541,7 @@ def objectFromSnapshot(sessionId: int, snapshot: dict[str, Any]) -> Any | None:
 
 
 def getFocusedSnapshot(sessionId: int | None = None) -> dict[str, Any] | None:
+	global _lastActiveSessionId
 	sid = _selectSessionId(sessionId)
 	if sid is None:
 		return None
@@ -546,7 +555,24 @@ def getFocusedSnapshot(sessionId: int | None = None) -> dict[str, Any] | None:
 			return snap
 	with _lock:
 		st = _sessions.get(sid)
-		return st.focusedSnapshot if st is not None else None
+		cached = st.focusedSnapshot if st is not None else None
+	if cached is not None and cached.get("windowClassName") != "#32769":
+		return cached
+	if sessionId is not None:
+		return None
+	with _lock:
+		otherSids = [otherSid for otherSid in reversed(_sessions) if otherSid != sid]
+	for otherSid in otherSids:
+		otherRes = _callSession(otherSid, "a11y.getFocused", {})
+		if isinstance(otherRes, dict):
+			otherSnap = _registerSnapshot(otherSid, otherRes.get("snapshot"))
+			if otherSnap is not None and otherSnap.get("windowClassName") != "#32769":
+				with _lock:
+					if otherSid in _sessions:
+						_sessions[otherSid].focusedSnapshot = otherSnap
+						_lastActiveSessionId = otherSid
+				return otherSnap
+	return None
 
 
 def getForegroundHwnd(sessionId: int | None = None) -> int:

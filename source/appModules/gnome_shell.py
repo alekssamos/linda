@@ -124,7 +124,120 @@ class Stage(ShellObject):
 	isPresentableFocusAncestor = False
 
 
-class UnnamedPanel(ShellObject):
+def _notificationActions(node) -> list[tuple[str, object]]:
+	"""Named action buttons inside a message-list notification node, including hidden ones.
+
+	GNOME Shell 51 keeps a notification's action buttons inside a hidden _actionBin until
+	hovered/expanded, so they are excluded by showing checks and unreachable by Tab. Skip
+	container panels that hold a calendar, entry, menu, or selected switcher item.
+	"""
+	if node is None:
+		return []
+	c = atspiHandler.client()
+	ifacesFn = getattr(c, "interfaces", None)
+	actions: list[tuple[str, object]] = []
+	stack = [(node, 0)]
+	visited = 0
+	try:
+		while stack and visited < _PANEL_SCAN_LIMIT:
+			current, depth = stack.pop()
+			visited += 1
+			if current != node:
+				rawRole = c.role(current)
+				if rawRole in _CONTAINER_WIDGET_ROLES:
+					return []
+				if rawRole in _ITEM_RAW_ROLES and "selected" in c.states(current):
+					return []
+				if rawRole == "push button":
+					name = c.name(current).strip()
+					if name and (not callable(ifacesFn) or "Action" in ifacesFn(current)):
+						actions.append((name, current))
+					continue
+			if depth < _PANEL_SCAN_DEPTH:
+				for child in reversed(childNodes(current, limit=_PANEL_SCAN_LIMIT)):
+					stack.append((child, depth + 1))
+	except NodeGone:
+		return []
+	return actions
+
+
+def _actionCountText(count: int) -> str:
+	return ngettext("{count} action", "{count} actions", count).format(count=count)
+
+
+def _invokeNotificationAction(actionNode) -> bool:
+	try:
+		return bool(atspiHandler.client().doAction(actionNode, 0))
+	except NodeGone:
+		return False
+
+
+def _showNotificationActionsMenu(actions: list[tuple[str, object]]) -> bool:
+	import gui
+	import wx
+	from linuxPlatform import menuWindow
+
+	menu = wx.Menu()
+	handlers: dict[int, object] = {}
+	for label, actionNode in actions:
+		item = menu.Append(wx.ID_ANY, label.replace("&", "&&"))
+		handlers[item.GetId()] = actionNode
+
+	def _onSelect(evt: wx.CommandEvent) -> None:
+		target = handlers.get(evt.GetId())
+		if target is not None and not _invokeNotificationAction(target):
+			# Translators: Spoken when a chosen notification action button is no longer present.
+			ui.message(_("Action no longer available"))
+
+	menu.Bind(wx.EVT_MENU, _onSelect)
+	gui.mainFrame.prePopup()
+	try:
+		# Translators: Title of the popup menu listing a notification's actions.
+		return menuWindow.popUp(gui.mainFrame, menu, title=_("Notification actions"))
+	finally:
+		gui.mainFrame.postPopup()
+		menu.Destroy()
+
+
+class NotificationActions(ShellObject):
+	"""Allows opening a notification's hidden action buttons via Applications or Shift+F10."""
+
+	__gestures = {
+		"kb:applications": "activateNotificationAction",
+		"kb:shift+f10": "activateNotificationAction",
+	}
+
+	def _hasNotificationContent(self) -> bool:
+		return isinstance(self, ShellNotification) or bool(_panelMessageText(self))
+
+	def _get_description(self) -> str | None:
+		base = super().description
+		if not self._hasNotificationContent():
+			return base
+		actions = _notificationActions(getattr(self, "node", None))
+		if not actions:
+			return base
+		countText = _actionCountText(len(actions))
+		return f"{base}, {countText}" if base else countText
+
+	def script_activateNotificationAction(self, gesture) -> None:
+		actions = _notificationActions(getattr(self, "node", None))
+		if not actions:
+			if self._hasNotificationContent():
+				# Translators: Spoken when pressing the context-menu key on a notification without actions.
+				ui.message(_("No actions"))
+			else:
+				gesture.send()
+			return
+		import wx
+
+		if wx.GetApp() is not None:
+			wx.CallAfter(_showNotificationActionsMenu, actions)
+		else:
+			_showNotificationActionsMenu(actions)
+
+
+class UnnamedPanel(NotificationActions):
 	isPresentableFocusAncestor = False
 
 
@@ -133,7 +246,7 @@ class NamedByContent(ShellObject):
 		return super().name or _descendantText(self.node)
 
 
-class ShellNotification(ShellObject, DesktopNotification):
+class ShellNotification(NotificationActions, DesktopNotification):
 	"""A GNOME Shell notification, spoken on alert as a banner and named by its descendant labels
 	when focused in the Super+V message list (issue #65)."""
 
@@ -476,7 +589,11 @@ class AppModule(appModuleHandler.AppModule):
 				return
 			text = _panelMessageText(obj)
 			if text:
-				ui.message(text)
+				actions = _notificationActions(getattr(obj, "node", None))
+				if actions:
+					ui.message(f"{text}, {_actionCountText(len(actions))}")
+				else:
+					ui.message(text)
 			return
 		nextHandler()
 

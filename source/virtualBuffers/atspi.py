@@ -15,6 +15,7 @@ import api
 import aria
 import browseMode
 import config
+import languageHandler
 import mouseHandler
 import NVDAHelper
 import queueHandler
@@ -226,7 +227,9 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			role = Role.ARTICLE
 		elif role in (Role.GROUPING, Role.SECTION) and xmlRoles[0] == "figure":
 			role = Role.FIGURE
-		elif role in (Role.LANDMARK, Role.SECTION) and xmlRoles[0] == "region":
+		elif (role in (Role.LANDMARK, Role.SECTION) and xmlRoles[0] == "region") or (
+			role == Role.LANDMARK and not xmlRoles[0]
+		):
 			role = Role.REGION
 		elif xmlRoles[0] == "switch":
 			role = Role.SWITCH
@@ -237,6 +240,9 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 				states.add(State.ON)
 		elif role == Role.EDITABLETEXT and not states & {State.EDITABLE, State.FOCUSABLE, State.UNAVAILABLE}:
 			role = Role.STATICTEXT
+		if role in (Role.PARAGRAPH, Role.HEADING):
+			states.discard(State.EDITABLE)
+			states.discard(State.MULTILINE)
 		if atspiRole == "password text":
 			states.add(State.PROTECTED)
 		if atspiRole in ("list", "list item"):
@@ -274,6 +280,16 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 		attrs["role"] = role
 		attrs["states"] = states
 		return super()._normalizeControlField(attrs)
+
+	def _normalizeFormatField(self, attrs: textInfos.FormatField):
+		language = attrs.get("language")
+		if isinstance(language, str):
+			normalized = languageHandler.normalizeLanguage(language)
+			if normalized:
+				attrs["language"] = normalized
+			else:
+				del attrs["language"]
+		return super()._normalizeFormatField(attrs)
 
 	def _addTableFacts(self, attrs: textInfos.ControlField) -> None:
 		"""Row and column counts and the layout guess for a table field that the renderer left them out
@@ -581,6 +597,12 @@ class AtSpiBuffer(VirtualBuffer):
 			or getattr(rootNVDAObject.appModule, "disableBrowseModeByDefault", False)
 		)
 		super().__init__(rootNVDAObject, backendName="atspi")
+		if (
+			getattr(rootNVDAObject, "atspiRole", None)
+			in ("document text", "document spreadsheet", "document presentation")
+			and self._forcedBrowseMode
+		):
+			self.disableAutoPassThrough = True
 
 	def prepare(self):
 		# No helper is injected into the browser, so there is no binding handle to wait for.
@@ -659,7 +681,9 @@ class AtSpiBuffer(VirtualBuffer):
 		if vbufUpdates is not None:
 			vbufUpdates.register(self)
 		self._takeFocus()
-		if info.get("busy") and vbufUpdates is not None:
+		if (
+			info.get("busy") or vbufLib.lib().VBuf_getTextLength(handle) == 0
+		) and vbufUpdates is not None:
 			import wx
 
 			self._loadHoldUntil = time.monotonic() + LOAD_HOLD_SECONDS
@@ -945,28 +969,35 @@ class AtSpiBuffer(VirtualBuffer):
 			if ti is not self and isinstance(ti, AtSpiBuffer) and ti.isAlive
 		}
 
-	def _enclosedByAnyInVBuf(self, nodes: set[Node], start: int, end: int) -> bool:
-		lib = vbufLib.lib()
-		otherStart = ctypes.c_int()
-		otherEnd = ctypes.c_int()
-		for otherNode in nodes:
-			if otherNode.busName != self.busName:
+	def _containsInVBuf(self, node: Node, start: int, otherRoots: set[Node]) -> bool:
+		"""Whether the rendered field for node starting at start belongs to this buffer without
+		crossing a strict ancestor application, dialog, or other live buffer's root."""
+		xml = NVDAHelper.localLib.VBuf_getTextInRange(self.VBufHandle, start, start + 1, True)
+		if not xml:
+			return False
+		targetId = tuple(str(x) for x in identifiers.of(node))
+		rootId = tuple(str(x) for x in identifiers.of(self.rootNVDAObject.node))
+		otherIds = {
+			tuple(str(x) for x in identifiers.of(other))
+			for other in otherRoots
+			if other.busName == self.busName
+		}
+		appRoles = set(_role(*_APPLICATION_ROLES))
+		for cmd in XMLFormatting.XMLTextParser().parse(xml):
+			if not isinstance(cmd, textInfos.FieldCommand) or cmd.command != "controlStart":
 				continue
-			otherField = self._vbufFieldNode(otherNode)
-			if otherField is None:
-				continue
-			if (
-				lib.VBuf_getFieldNodeOffsets(
-					self.VBufHandle,
-					otherField,
-					ctypes.byref(otherStart),
-					ctypes.byref(otherEnd),
-				)
-				and otherStart.value <= start
-				and end <= otherEnd.value
-				and (start < end or otherStart.value < otherEnd.value)
-			):
+			fieldId = (
+				cmd.field.get("controlIdentifier_docHandle"),
+				cmd.field.get("controlIdentifier_ID"),
+			)
+			if fieldId == targetId:
 				return True
+			if fieldId == rootId:
+				continue
+			roleAttr = cmd.field.get("role")
+			xmlRole = cmd.field.get("xml-roles", "").split(" ")[0]
+			if fieldId in otherIds or roleAttr in appRoles or xmlRole == "application":
+				return False
 		return False
 
 	def _containsByAncestors(self, obj, otherRoots: set[Node]) -> bool:
@@ -1022,16 +1053,8 @@ class AtSpiBuffer(VirtualBuffer):
 				ctypes.byref(end),
 			):
 				return False
-			if otherRoots and self._enclosedByAnyInVBuf(otherRoots, start.value, end.value):
-				return False
-			pos = self.makeTextInfo(textInfos.offsets.Offsets(start.value, start.value))
-			application = next(
-				self._iterNodesByAttribs({"role": _role(*_APPLICATION_ROLES)}, "up", pos), None
-			)
-			if application is None:
-				return True
-			# A dialog's or application's own buffer has it as its root, which is not an application inside it.
-			return application.vbufFieldIdentifier == identifiers.of(self.rootNVDAObject.node)
+			if start.value < end.value:
+				return self._containsInVBuf(node, start.value, otherRoots)
 		return self._containsByAncestors(obj, otherRoots)
 
 	def _get_isAlive(self):
@@ -1136,6 +1159,15 @@ class AtSpiBuffer(VirtualBuffer):
 		else:
 			super().event_treeInterceptor_gainFocus()
 		treeInterceptorHandler.post_browseModeStateChange.notify(browseMode=not self.passThrough)
+
+	def shouldPassThrough(self, obj, reason: OutputReason | None = None) -> bool:
+		if reason is not None and getattr(self.rootNVDAObject, "atspiRole", None) in (
+			"document text",
+			"document spreadsheet",
+			"document presentation",
+		):
+			return self.passThrough
+		return super().shouldPassThrough(obj, reason=reason)
 
 	def event_caret(self, obj, nextHandler):
 		if self.passThrough:
@@ -1301,9 +1333,11 @@ def treeInterceptorClassFor(obj) -> type | None:
 	try:
 		if (obj.node.busName, obj.node.path) in _unrenderable:
 			return None
+		raw = obj.atspiRole
+		if raw in ("document text", "document spreadsheet", "document presentation"):
+			return AtSpiBuffer
 		if "editable" in obj.atspiStates:
 			return None
-		raw = obj.atspiRole
 		attrs = obj.atspiAttributes
 		xmlRole = attrs.get("xml-roles", "").split(" ")[0]
 		if raw == "document web" and xmlRole != "article":

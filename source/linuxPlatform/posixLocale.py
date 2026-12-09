@@ -232,6 +232,8 @@ def _displayNames(icu: _Icu, displayLocale: str) -> int | None:
 
 def _icuName(nameFunction: str, code: str, displayLocale: str) -> str | None:
 	"""What ICU's uldn function nameFunction calls code in displayLocale, or None when it has no name."""
+	if not code:
+		return None
 	icu = _icu()
 	if icu is None:
 		return None
@@ -293,6 +295,8 @@ def ansiCodePage(code: str) -> str:
 def languageDescription(code: str) -> str | None:
 	"""The name of an NVDA language such as "pl" or "pt_BR", in the language of the user's desktop, as
 	Windows names it in the user's display language. None for a language nothing can name."""
+	if not code:
+		return None
 	# Translated at import, so imported only after a translation is installed.
 	import localesData
 

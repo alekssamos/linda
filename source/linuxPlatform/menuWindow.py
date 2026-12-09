@@ -186,9 +186,9 @@ def _deliver(trayIcon: wx.EvtHandler, item: wx.MenuItem) -> None:
 	trayIcon.ProcessEvent(event)
 
 
-def popUp(trayIcon: wx.EvtHandler, menu: wx.Menu) -> bool:
+def popUp(trayIcon: wx.EvtHandler, menu: wx.Menu, title: str | None = None) -> bool:
 	"""Show menu as a MenuWindow, and once it has closed, send the event of the item chosen in it."""
-	window = MenuWindow(menu, buildVersion.name)
+	window = MenuWindow(menu, title or buildVersion.name)
 	try:
 		window.ShowModal()
 		chosen = window.chosen

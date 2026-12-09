@@ -271,6 +271,15 @@ class TableRows:
 		cells = batch.cells(self._table.key, [(index, column) for index in indices], timeout)
 		return dict(zip(indices, batchedTexts(cells, max(deadline - time.monotonic(), 0.0))))
 
+	def hasFocus(self, index: int | None = None) -> bool:
+		"""Whether the item at index, or this row when None, still holds the keyboard focus."""
+		c = _client()
+		target = self._row if index is None else index
+		if target < 0:
+			return "focused" in c.states(self._table)
+		cell = c.cellAt(self._table, target, self._column)
+		return cell is not None and "focused" in c.states(cell)
+
 	def focus(self, index: int) -> bool:
 		# GTK moves the cursor to the cell's row, selects it alone, and scrolls to it.
 		cell = _client().cellAt(self._table, index, self._column)
@@ -352,11 +361,39 @@ class ChildItems:
 			]
 		return dict(zip(indices, batchedTexts(targets, max(deadline - time.monotonic(), 0.0))))
 
+	def hasFocus(self, index: int | None = None) -> bool:
+		"""Whether the item at index, or this item when None, still holds the keyboard focus.
+
+		GtkIconView keeps "focused" on its cursor icon after Tab leaves the view, so an icon view
+		checks AT-SPI blur for GTK 3 ("selectable" icons) and container focus for Caja (issue #139).
+		"""
+		c = _client()
+		target = self._index if index is None else index
+		if target < 0:
+			return "focused" in c.states(self._container)
+		child = c.childAt(self._container, target)
+		if child is None:
+			return False
+		childStates = c.states(child)
+		if "focused" not in childStates:
+			return False
+		if self._role == "icon":
+			from linuxPlatform.atspi import handler
+
+			if handler.isBlurred(child):
+				return False
+			if "selectable" not in childStates and "focused" not in c.states(self._container):
+				return False
+		return True
+
 	def focus(self, index: int) -> bool:
 		c = _client()
 		child = c.childAt(self._container, index)
 		if child is None or not c.grabFocus(child):
 			return False
+		from linuxPlatform.atspi import handler
+
+		handler.noteFocused(child)
 		if "Selection" in c.interfaces(self._container):
 			# Enter acts on the selection: left on the item the focus came from, it would open that one.
 			c.clearSelection(self._container)
@@ -422,6 +459,16 @@ class _Search:
 	def isGoingOn(self, items: Items, now: float) -> bool:
 		"""Whether a character typed now adds to the search last typed in these items."""
 		return items.key == self.key and now - self.lastInput <= TIMEOUT
+
+	def expectedFocus(self, items: Items, now: float) -> int | None:
+		"""The item that has the keyboard during an active search before NVDA's focus catches up."""
+		if (
+			self.isGoingOn(items, now)
+			and self.keyboard is not None
+			and items.focusedIndex() in self.passed
+		):
+			return self.keyboard
+		return None
 
 	def find(self, items: Items, character: str, now: float) -> int | None:
 		focused = items.focusedIndex()
@@ -535,13 +582,26 @@ class FirstLetterNavigation(NVDAObject):
 		# second or more wait for it, and add to its prefix all the same.
 		now = gesture._linuxKeyEvent.time
 		try:
+			import wx
+
+			if wx.GetApp() is not None:
+				import api
+
+				api.processPendingEvents(processEventQueue=False)
 			items = self._firstLetterItems()
 			if items is None:
 				gesture.send()
 				return
-			if not _search.isGoingOn(items, now) and "focused" not in _client().states(self.node):
-				# The keyboard has gone elsewhere before NVDA's focus followed: the key is for it. While
-				# characters come quickly, it is the item the last one moved to that has the keyboard.
+			expected = _search.expectedFocus(items, now)
+			hasFocus = getattr(items, "hasFocus", None)
+			if callable(hasFocus):
+				focused = hasFocus(expected)
+			else:
+				focused = expected is not None or "focused" in _client().states(self.node)
+			if not focused:
+				# The keyboard left the list before NVDA's focus followed: drop the active search and
+				# pass the key on to whatever now has focus (issue #139, points 1 and 10).
+				_search._restart()
 				gesture.send()
 				return
 			match = _search.find(items, character, now)

@@ -24,9 +24,16 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import NVDAHelper  # noqa: F401
+import config
+import languageHandler
 import textInfos
 from linuxPlatform.atspi.client import NodeGone
+from NVDAObjects.AtSpi.textInfo import formatField
+from speech.commands import LangChangeCommand
+from speech.languageHandling import getSpeechSequenceWithLangs
 from virtualBuffers.atspi import AtSpiBufferTextInfo
+
+languageHandler.setLanguage("en")
 
 
 class TestAtSpiBufferFormatting(unittest.TestCase):
@@ -227,6 +234,37 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		):
 			self.assertEqual(info.getTextWithFields({"reportFontName": True}), ["H"])
 
+	def test_metaLanguageTagsAreIgnoredWithoutError(self):
+		self.assertNotIn("language", formatField({"language": "x-western"}, None))
+		self.assertEqual(formatField({"language": "fr-CA"}, None)["language"], "fr_CA")
+
+		info = self._makeInfo(0, 1)
+		metaField = info._normalizeFormatField(textInfos.FormatField({"language": "x-western"}))
+		self.assertNotIn("language", metaField)
+		validField = info._normalizeFormatField(textInfos.FormatField({"language": "en-GB"}))
+		self.assertEqual(validField["language"], "en_GB")
+
+		self.assertIsNone(languageHandler.getLanguageDescription(None))
+
+		seq = [LangChangeCommand("x-western"), "Hello"]
+		mockSynth = MagicMock()
+		speechState = SimpleNamespace(lastReportedLanguage=None)
+		keys = ("reportLanguage", "autoLanguageSwitching", "autoDialectSwitching")
+		savedConf = {k: config.conf["speech"][k] for k in keys}
+		try:
+			for autoDialect in (False, True):
+				config.conf["speech"]["reportLanguage"] = True
+				config.conf["speech"]["autoLanguageSwitching"] = True
+				config.conf["speech"]["autoDialectSwitching"] = autoDialect
+				with (
+					patch("speech.languageHandling.synthDriverHandler.getSynth", return_value=mockSynth),
+					patch("speech.languageHandling.speech._speechState", speechState),
+				):
+					self.assertEqual(getSpeechSequenceWithLangs(seq), seq)
+		finally:
+			for k, v in savedConf.items():
+				config.conf["speech"][k] = v
+
 
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestAtSpiBufferFormatting)
 buf = io.StringIO()
@@ -241,7 +279,7 @@ result = res.testsRun
 def test_atspiBufferFormattingUnitTests(tmp_path: Path):
 	done = harness.runChild(tmp_path, UNIT_TESTS_CHILD, timeout=60)
 	done.assertClean()
-	assert done.value == 6
+	assert done.value == 7
 
 
 def _step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:

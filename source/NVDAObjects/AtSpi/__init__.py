@@ -1309,6 +1309,9 @@ class AtSpi(NVDAObject):
 		return "tag" in attrs or "xml-roles" in attrs
 
 	def _get_shouldCreateTreeInterceptor(self) -> bool:
+		if self.atspiRole in ("document text", "document spreadsheet", "document presentation"):
+			# LibreOffice documents start in editing mode and enter browse mode via NVDA+Space.
+			return False
 		if self._isWebApplication():
 			# As ia2Web.Application on Windows: stay out of browse mode until NVDA+Space forces it.
 			return False
@@ -1766,7 +1769,48 @@ class SpreadsheetCell(AtSpi):
 	"""A cell of a spreadsheet document such as LibreOffice Calc: speaks the active cell's
 	coordinates from its accessible name rather than redundant row/column numbers, exposes its
 	text content through AtspiTextInfo, and silences the editable, multi-line and single-cell
-	unselected states."""
+	unselected states until inline cell editing begins."""
+
+	def event_gainFocus(self) -> None:
+		self._editingOnCell = False
+		self.invalidateCache()
+		super().event_gainFocus()
+
+	def event_loseFocus(self) -> None:
+		self._editingOnCell = False
+		self.invalidateCache()
+		super().event_loseFocus()
+
+	def event_caret(self) -> None:
+		self._editingOnCell = True
+		self.invalidateCache()
+		super().event_caret()
+
+	def event_textChange(self) -> None:
+		self._editingOnCell = True
+		self.invalidateCache()
+		if (nxt := getattr(super(), "event_textChange", None)) is not None:
+			nxt()
+
+	def event_textInsert(self) -> None:
+		self._editingOnCell = True
+		self.invalidateCache()
+		if (nxt := getattr(super(), "event_textInsert", None)) is not None:
+			nxt()
+
+	def _get__isEditing(self) -> bool:
+		"""Whether this Calc cell is currently in inline edit mode."""
+		if "Text" not in self.atspiInterfaces:
+			return False
+		if not (getattr(self, "_editingOnCell", False) or "active" in self.atspiStates):
+			return False
+		try:
+			return _client().caretOffset(self.node) >= 0
+		except NodeGone:
+			return False
+
+	def _get__hasNavigableText(self) -> bool:
+		return bool(self._isEditing)
 
 	def _get_cellCoordsText(self) -> str | None:
 		return self.atspiName or None
@@ -1795,7 +1839,8 @@ class SpreadsheetCell(AtSpi):
 	def _get_states(self) -> set[State]:
 		states = super().states
 		states.discard(State.MULTILINE)
-		states.discard(State.EDITABLE)
+		if not self._isEditing:
+			states.discard(State.EDITABLE)
 		if State.SELECTED not in states and State.FOCUSED in states:
 			# LibreOffice Calc omits the selected state on a singly focused cell while keeping
 			# selectable, which would otherwise announce "not selected" on every cell move.

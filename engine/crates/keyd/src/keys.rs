@@ -35,6 +35,8 @@ pub const ABS_BRAKE: u16 = 0x0a;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT3Y: u16 = 0x17;
 pub const ABS_VOLUME: u16 = 0x20;
+pub const ABS_MISC: u16 = 0x28;
+pub const ABS_RESERVED: u16 = 0x2e;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
 
@@ -141,6 +143,15 @@ pub fn is_consumer_control(kind: u16, code: u16) -> bool {
         EV_KEY => CONSUMER_BUTTONS.contains(&code),
         _ => false,
     }
+}
+
+/// Whether `code` is an unmapped consumer-control absolute axis (`ABS_MISC`..=`ABS_RESERVED`,
+/// `0x28..=0x2e`). Linux's `hid-input` maps otherwise unmapped variable/array consumer usages
+/// on Bluetooth keyboards to `ABS_MISC` (`0x28`), which is never a pointer or touch axis;
+/// keyboards carrying these bits are accepted while those axes are ignored rather than passed
+/// on to the virtual keyboard (issue #154).
+pub fn is_ignored_consumer_abs(code: u16) -> bool {
+    (ABS_MISC..=ABS_RESERVED).contains(&code)
 }
 
 /// The top of the range of ABS_VOLUME on the virtual keyboard, whose bottom is 0: fine enough that
@@ -330,9 +341,11 @@ pub fn assess(d: &Description) -> Assessment {
     if d.seat.as_deref().is_some_and(|s| s != "seat0") {
         return Assessment::Ignored(Ignored::OtherSeat);
     }
-    let axes =
-        |kind: u16, mask: u64| (0..64).any(|c| mask & 1 << c != 0 && !is_consumer_control(kind, c));
-    if axes(EV_REL, d.rel) || axes(EV_ABS, d.abs) {
+    let bad_rel = (0..64).any(|c| d.rel & 1 << c != 0 && !is_consumer_control(EV_REL, c));
+    let bad_abs = (0..64).any(|c| {
+        d.abs & 1 << c != 0 && !is_consumer_control(EV_ABS, c) && !is_ignored_consumer_abs(c)
+    });
+    if bad_rel || bad_abs {
         return Assessment::Ignored(Ignored::Pointer);
     }
     if has(EV_SW) {
@@ -578,6 +591,10 @@ pub mod tests {
                 "{rel:#x} {abs:#x} {button:?}"
             );
         }
+        // Bluetooth keyboards often expose ABS_MISC from unmapped consumer-control usages (#154).
+        let mut bt = consumer_keyboard("Bluetooth keyboard");
+        bt.abs |= 1 << ABS_MISC | 1 << ABS_RESERVED;
+        assert_eq!(assess(&bt), Assessment::Keyboard);
     }
 
     #[test]

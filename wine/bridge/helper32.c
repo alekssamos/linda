@@ -19,6 +19,7 @@ static HMODULE g_hook32_mod = NULL;
 static HOOKPROC g_hook32_proc = NULL;
 static HWND g_bridge_sink = NULL;
 static HANDLE g_parent_proc = NULL;
+static HANDLE g_sys_exit_event = NULL;
 static thread_hook_t g_hooks[MAX_HOOKED_THREADS];
 
 static bool thread_ended(HANDLE thread) {
@@ -26,7 +27,8 @@ static bool thread_ended(HANDLE thread) {
 }
 
 static void clear_hook(size_t i, bool unhook) {
-	if (unhook && g_hooks[i].hhook) {
+	if (unhook && g_hooks[i].hhook && !thread_ended(g_sys_exit_event) &&
+		!thread_ended(g_hooks[i].thread)) {
 		UnhookWindowsHookEx(g_hooks[i].hhook);
 	}
 	if (g_hooks[i].thread) {
@@ -107,6 +109,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 	/* Mark helper32 as a Wine system process before any user32/desktop calls so it never
 	 * keeps wineserver alive after all non-system Wine/Proton apps exit (issue #107). */
 	HANDLE sys_exit_event = linda_wine_make_process_system();
+	g_sys_exit_event = sys_exit_event;
 	memset(g_hooks, 0, sizeof(g_hooks));
 
 	if (lpCmdLine && lpCmdLine[0]) {

@@ -91,8 +91,8 @@ class WaylandRoute(RoutedKeySource):
 		self._hinted = False
 		self._saidUnheard = False
 		self._saidNoKeyboard = False
-		#: (when, status) of the helper's notes on keyboards not yet said, from the kernel source's thread.
-		self._deviceNotes: collections.deque[tuple[float, int]] = collections.deque()
+		#: (when, status, detail) of the helper's notes on keyboards not yet said, from the kernel thread.
+		self._deviceNotes: collections.deque[tuple[float, int, int]] = collections.deque()
 		#: What wakes the route as the oldest of those settles; None once it has.
 		self._settleTimer: threading.Timer | None = None
 		self._saidNotices: set[str] = set()
@@ -416,11 +416,11 @@ class WaylandRoute(RoutedKeySource):
 				_("If typing stops reaching programs, hold Backspace, Escape and Enter together."),
 			)
 
-	def _onDevice(self, status: int) -> None:
+	def _onDevice(self, status: int, detail: int = 0) -> None:
 		"""On the thread that answers keys, so it only records and wakes the route, which times the settling."""
 		unheard = (keydClient.DEVICE_BUSY, keydClient.DEVICE_IGNORED, keydClient.DEVICE_WAITING)
 		if status in unheard and not self._saidUnheard:
-			self._deviceNotes.append((time.monotonic(), status))
+			self._deviceNotes.append((time.monotonic(), status, detail))
 			self._wake.set()
 
 	def _settled(self) -> None:
@@ -431,9 +431,14 @@ class WaylandRoute(RoutedKeySource):
 		"""Say, on the route's own thread, what the notes on keyboards that have settled add up to."""
 		notes = self._deviceNotes
 		now = time.monotonic()
+		kernel = self._kernel
+		isHolding = kernel is not None and getattr(kernel, "isHolding", False)
 		statuses = set()
 		while notes and notes[0][0] + DEVICE_SETTLE <= now:
-			statuses.add(notes.popleft()[1])
+			_when, status, detail = notes.popleft()
+			if status == keydClient.DEVICE_IGNORED and detail == keydClient.IGNORED_VIRTUAL and isHolding:
+				continue
+			statuses.add(status)
 		if notes and self._settleTimer is None:
 			# Notes come in order, so one timer for the oldest serves; when it fires, the next is started.
 			timer = self._settleTimer = threading.Timer(notes[0][0] + DEVICE_SETTLE - now, self._settled)
@@ -442,7 +447,6 @@ class WaylandRoute(RoutedKeySource):
 		if self._saidUnheard or not statuses & {keydClient.DEVICE_BUSY, keydClient.DEVICE_IGNORED}:
 			return
 		self._saidUnheard = True
-		kernel = self._kernel
 		if (
 			statuses == {keydClient.DEVICE_IGNORED}
 			and kernel is not None

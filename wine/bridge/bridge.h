@@ -418,6 +418,7 @@ bool events_is_activatable_foreground_root(HWND hwnd);
 HWND events_resolve_effective_foreground(HWND hwnd);
 bool events_get_active_menu_snapshot(DWORD win_pid, bridge_snapshot_t *out_snap);
 void events_emit_foreground(HWND hwnd);
+void events_poll_foreground_alive(void);
 void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id);
 void events_set_caret_probe_hwnd(HWND hwnd);
 void events_handle_hook_menu(const linda_hook_menu_msg_t *msg);

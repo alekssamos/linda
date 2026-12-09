@@ -184,9 +184,10 @@ fake = FakeClient()
 
 
 class FakeTextSource:
-	def __init__(self, node: Node, unit: str) -> None:
+	def __init__(self, node: Node, unit: str, toolkit: str = "") -> None:
 		self.node = node
 		self.unit = unit
+		self.toolkit = toolkit
 
 	def characterCount(self) -> int:
 		return fake.characterCount(self.node)

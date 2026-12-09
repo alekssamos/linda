@@ -1,653 +1,455 @@
 # A part of NonVisual Desktop Access (NVDA)
-# Copyright (C) 2006-2025 NV Access Limited, Bill Dengler, Leonard de Ruijter, Cyrille Bougot
+# Copyright (C) 2006-2026 NV Access Limited, Bill Dengler, Leonard de Ruijter, Cyrille Bougot
 # This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
 # For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
 
+"""App module for LibreOffice (``soffice.bin``) over AT-SPI on Linux."""
 
-from comtypes import COMError  # noqa: I001
-import comtypes.client
-import oleacc
 import time
-from IAccessibleHandler import IA2, splitIA2Attribs
-import appModuleHandler
-import controlTypes
-from controlTypes import TextPosition
-import textInfos
-import colors
-from compoundDocuments import CompoundDocument, TreeCompoundTextInfo, CompoundTextLeafTextInfo
-from NVDAObjects import NVDAObject
-from NVDAObjects.IAccessible import IAccessible, IA2TextTextInfo
-from NVDAObjects.behaviors import EditableText
-from logHandler import log
-from scriptHandler import script
-import speech
+
 import api
-import braille
-import inputCore
-import keyboardHandler
-import languageHandler
-import ui
-import vision
+import appModuleHandler
+import config
+import eventHandler
+import speech
+import textInfos
+from config.configFlags import OutputMode
+from controlTypes import OutputReason, Role, State, TextPosition
+from linuxPlatform.atspi import handler
+from linuxPlatform.atspi.client import Node, NodeGone
+from NVDAObjects import NVDAObject
+from NVDAObjects.AtSpi import AtSpi, _client
+from NVDAObjects.behaviors import EditableTextBase
+from scriptHandler import script
+
+#: How long ``script_changeTextFormatting`` waits for LibreOffice to update attributes after a shortcut.
+_FORMAT_POLL_TIMEOUT = 0.15
+_FORMAT_POLL_INTERVAL = 0.02
+#: Children visited at most when reading text inside an Impress slide shape.
+_SHAPE_CHILD_LIMIT = 32
+#: AT-SPI roles treated as static text runs when walking children of a slide shape.
+_SHAPE_TEXT_ROLES = frozenset({"paragraph", "heading", "list item", "static", "label"})
+
+#: Mapping from formatting shortcut main key (lower-cased) to the FormatField key it changes.
+_SHORTCUT_FORMAT_ATTR: dict[str, str] = {
+	"b": "bold",
+	"i": "italic",
+	"u": "underline",
+	"d": "underline",
+	"p": "text-position",
+	"l": "text-align",
+	"e": "text-align",
+	"r": "text-align",
+	"j": "text-align",
+	"[": "font-size",
+	"]": "font-size",
+}
 
 
-class SymphonyUtils:
-	"""Helper class providing utility methods."""
-
-	@staticmethod
-	def is_toolbar_item(obj: NVDAObject) -> bool:
-		"""Whether the given object is part of a toolbar."""
-		parent = obj.parent
-		while parent:
-			if parent.role == controlTypes.Role.TOOLBAR:
-				return True
-			parent = parent.parent
-		return False
-
-	@staticmethod
-	def get_id(obj: NVDAObject) -> str | None:
-		"""Get value of the "id" object attribute, if set."""
-		if not hasattr(obj, "IA2Attributes"):
-			return None
-		return obj.IA2Attributes.get("id")
+def _formattingConfig() -> dict[str, object]:
+	"""Document formatting configuration with every attribute enabled for change announcements."""
+	fmt = config.conf["documentFormatting"].copy()
+	fmt["fontAttributeReporting"] = OutputMode.SPEECH
+	fmt["reportFontName"] = True
+	fmt["reportFontSize"] = True
+	fmt["reportStyle"] = True
+	fmt["reportColor"] = True
+	fmt["reportSuperscriptsAndSubscripts"] = True
+	fmt["reportAlignment"] = True
+	fmt["reportHeadings"] = True
+	return fmt
 
 
-class SymphonyTextInfo(IA2TextTextInfo, CompoundTextLeafTextInfo):
-	# C901 '_getFormatFieldFromLegacyAttributesString' is too complex
-	# Note: when working on _getFormatFieldFromLegacyAttributesString, look for opportunities to simplify
-	# and move logic out into smaller helper functions.
-	# This is legacy code, kept for compatibility reasons.
-	def _getFormatFieldFromLegacyAttributesString(
-		self,
-		attribsString: str,
-		offset: int,
-	) -> textInfos.FormatField:
-		"""Get format field with information retrieved from a text
-		attributes string containing LibreOffice's legacy custom text
-		attributes (used by LibreOffice <= 7.6), instead of attributes
-		according to the IAccessible2 text attributes specification
-		(used by LibreOffice >= 24.2).
-
-		:param attribsString: Legacy text attributes string.
-		:param offset: Character offset for which to retrieve the
-		                           attributes.
-		:return: Format field containing the text attribute information.
-		"""
-		formatField = textInfos.FormatField()
-		if attribsString:
-			formatField.update(splitIA2Attribs(attribsString))
-
-		try:
-			escapement = int(formatField["CharEscapement"])
-			if escapement < 0:
-				formatField["text-position"] = TextPosition.SUBSCRIPT
-			elif escapement > 0:
-				formatField["text-position"] = TextPosition.SUPERSCRIPT
-			else:
-				formatField["text-position"] = TextPosition.BASELINE
-		except KeyError:
-			pass
-		try:
-			formatField["font-name"] = formatField["CharFontName"]
-		except KeyError:
-			pass
-		try:
-			# Translators: Abbreviation for points, a measurement of font size.
-			formatField["font-size"] = pgettext("font size", "%s pt") % formatField["CharHeight"]
-		except KeyError:
-			pass
-		try:
-			formatField["italic"] = formatField["CharPosture"] == "2"
-		except KeyError:
-			pass
-		try:
-			formatField["strikethrough"] = formatField["CharStrikeout"] == "1"
-		except KeyError:
-			pass
-		try:
-			underline = formatField["CharUnderline"]
-			if underline == "10":
-				# Symphony doesn't provide for semantic communication of spelling errors, so we have to rely on the WAVE underline type.
-				formatField["invalid-spelling"] = True
-			else:
-				formatField["underline"] = underline != "0"
-		except KeyError:
-			pass
-		try:
-			formatField["bold"] = float(formatField["CharWeight"]) > 100
-		except KeyError:
-			pass
-		try:
-			color = formatField.pop("CharColor")
-		except KeyError:
-			color = None
-		if color:
-			formatField["color"] = colors.RGB.fromString(color)
-		try:
-			backgroundColor = formatField.pop("CharBackColor")
-		except KeyError:
-			backgroundColor = None
-		if backgroundColor:
-			formatField["background-color"] = colors.RGB.fromString(backgroundColor)
-
-		if offset == 0:
-			# Only include the list item prefix on the first line of the paragraph.
-			numbering = formatField.get("Numbering")
-			if numbering:
-				formatField["line-prefix"] = numbering.get("NumberingPrefix") or numbering.get("BulletChar")
-
-		return formatField
-
-	def _getFormatFieldAndOffsetsFromAttributes(
-		self,
-		offset: int,
-		formatConfig: dict | None,
-		calculateOffsets: bool,
-	) -> tuple[textInfos.FormatField, tuple[int, int]]:
-		"""Get format field and offset information from either
-		attributes according to the IAccessible2 specification
-		(for LibreOffice >= 24.2) or from legacy custom
-		text attributes (used by LibreOffice <= 7.6 and Apache OpenOffice).
-		:param offset: Character offset for which to retrieve the
-		                           attributes.
-		:param formatConfig: Format configuration.
-		:param calculateOffsets: Whether to calculate offsets.
-		:return: Format field containing the text attribute information
-				 and start and end offset of the attribute run.
-		"""
-		obj = self.obj
-		try:
-			startOffset, endOffset, attribsString = obj.IAccessibleTextObject.attributes(offset)
-		except COMError:
-			log.debugWarning("could not get attributes", exc_info=True)
-			return textInfos.FormatField(), (self._startOffset, self._endOffset)
-
-		if not attribsString and offset > 0:
-			try:
-				attribsString = obj.IAccessibleTextObject.attributes(offset - 1)[2]
-			except COMError:
-				pass
-
-		# LibreOffice >= 24.2 uses IAccessible2 text attributes, earlier versions use
-		# custom attributes, with the attributes string starting with "Version:1;"
-		if attribsString and attribsString.startswith("Version:1;"):
-			formatField = self._getFormatFieldFromLegacyAttributesString(
-				attribsString,
-				offset,
-			)
+def _flattenSpeech(sequence) -> list[object]:
+	out: list[object] = []
+	for item in sequence:
+		if isinstance(item, list):
+			out.extend(item)
 		else:
-			formatField, (startOffset, endOffset) = super()._getFormatFieldAndOffsets(
-				offset,
-				formatConfig,
-				calculateOffsets,
-			)
+			out.append(item)
+	return out
 
-		return formatField, (startOffset, endOffset)
 
-	def _getFormatFieldAndOffsets(
+def _childParagraphText(root: Node, limit: int = _SHAPE_CHILD_LIMIT) -> str | None:
+	"""Text inside an Impress slide shape or text box collected from its descendant paragraphs."""
+	c = _client()
+	lines: list[str] = []
+	try:
+		stack: list[tuple[Node, int]] = [(child, 1) for child in reversed(c.children(root)[:limit])]
+	except NodeGone:
+		return None
+	visited = 0
+	while stack and visited < limit:
+		node, depth = stack.pop()
+		visited += 1
+		try:
+			ifaces = c.interfaces(node)
+			text = c.text(node).strip() if "Text" in ifaces else ""
+			if text:
+				lines.append(text)
+				continue
+			name = c.name(node).strip()
+			if name and c.role(node) in _SHAPE_TEXT_ROLES:
+				lines.append(name)
+			elif depth < 2:
+				for child in reversed(c.children(node)[:limit]):
+					stack.append((child, depth + 1))
+		except NodeGone:
+			continue
+	return "\n".join(lines) if lines else None
+
+
+class LibreOfficeText(NVDAObject):
+	"""Editable text in LibreOffice with formatting shortcut announcements (issue #148)."""
+
+	def _snapshotCaretFormat(
 		self,
-		offset: int,
-		formatConfig: dict | None,
-		calculateOffsets: bool = True,
-	) -> tuple[textInfos.FormatField, tuple[int, int]]:
-		formatField, (startOffset, endOffset) = self._getFormatFieldAndOffsetsFromAttributes(
-			offset,
-			formatConfig,
-			calculateOffsets,
-		)
-		obj = self.obj
-
-		# optimisation: Assume a hyperlink occupies a full attribute run.
+		formatConfig: dict[str, object] | None = None,
+	) -> tuple[textInfos.FormatField, Role, int | None]:
+		cfg = formatConfig if formatConfig is not None else _formattingConfig()
+		field = textInfos.FormatField()
 		try:
-			if (
-				obj.IAccessibleTextObject.QueryInterface(
-					IA2.IAccessibleHypertext,
-				).hyperlinkIndex(offset)
-				!= -1
-			):
-				formatField["link"] = True
-		except COMError:
-			pass
-
-		if obj.hasFocus:
-			# Symphony exposes some information for the caret position as attributes on the document object.
-			# optimisation: Use the tree interceptor to get the document.
+			info = self.makeTextInfo(textInfos.POSITION_CARET)
+		except (RuntimeError, NotImplementedError, LookupError):
 			try:
-				docAttribs = obj.treeInterceptor.rootNVDAObject.IA2Attributes
-			except AttributeError:
-				# No tree interceptor, so we can't efficiently fetch this info.
+				info = self.makeTextInfo(textInfos.POSITION_FIRST)
+			except (RuntimeError, NotImplementedError, LookupError):
+				info = None
+		if info is not None:
+			try:
+				info.expand(textInfos.UNIT_CHARACTER)
+				for item in info.getTextWithFields(cfg):
+					if isinstance(item, textInfos.FieldCommand) and item.command == "formatChange":
+						if isinstance(item.field, textInfos.FormatField):
+							field = textInfos.FormatField(item.field)
+						break
+				else:
+					if hasattr(info, "_getFormatFieldAndOffsets"):
+						f, _ = info._getFormatFieldAndOffsets(
+							info._startOffset,
+							cfg,
+							calculateOffsets=False,
+						)
+						field = textInfos.FormatField(f)
+			except (RuntimeError, NotImplementedError, LookupError):
 				pass
-			else:
-				try:
-					formatField["page-number"] = docAttribs["page-number"]
-				except KeyError:
-					pass
-				try:
-					formatField["line-number"] = docAttribs["line-number"]
-				except KeyError:
-					pass
+		role = self.role
+		level = self.positionInfo.get("level") if role == Role.HEADING else None
+		return (field, role, level)
 
-		return formatField, (startOffset, endOffset)
+	def event_gainFocus(self) -> None:
+		self._lastCaretFormat = self._snapshotCaretFormat()
+		super().event_gainFocus()
 
-	def _getLineOffsets(self, offset):
-		start, end = super()._getLineOffsets(offset)
-		if offset == 0 and start == 0 and end == 0:
-			# HACK: Symphony doesn't expose any characters at all on empty lines, but this means we don't ever fetch the list item prefix in this case.
-			# Fake a character so that the list item prefix will be spoken on empty lines.
-			# Note: Observations in LibreOffice revealed that this might no longer be necessary.
-			return (0, 1)
-		return start, end
+	def event_caret(self) -> None:
+		self._lastCaretFormat = self._snapshotCaretFormat()
+		super().event_caret()
 
-	def _getStoryLength(self):
-		# HACK: Account for the character faked in _getLineOffsets() so that move() will work.
-		return max(super()._getStoryLength(), 1)
-
-
-class SymphonyText(IAccessible, EditableText):
-	TextInfo = SymphonyTextInfo
-
-	def _get_positionInfo(self):
-		# LibreOffice versions >= 5.0 report the "level" attribute that's
-		# handled in the base class, but Apache OpenOffice doesn't,
-		# so check for the custom "heading-level" attribute first
-		level = self.IA2Attributes.get("heading-level")
-		if level:
-			return {"level": int(level)}
-		return super().positionInfo
-
-	def event_valueChange(self) -> None:
-		# announce new value to indicate formatting change if registered gesture
-		# triggered the change in toolbar item's value/text
-		if SymphonyDocument.isFormattingChangeAnnouncementEnabled(self):
-			message = self.IAccessibleTextObject.text(0, -1)
-			ui.message(message)
-			# disable announcement until next registered keypress enables it again
-			SymphonyDocument.announceFormattingGestureChange = False
-
-		return super().event_valueChange()
-
-
-class SymphonyTableCell(IAccessible):
-	"""Silences particular states, and redundant column/row numbers"""
-
-	TextInfo = SymphonyTextInfo
-
-	def _get_cellCoordsText(self):
-		return super().name
-
-	name = None
-
-	def _get_hasSelection(self):
-		return self.selectionContainer and 1 < self.selectionContainer.getSelectedItemsCount()
-
-	def _get_states(self):
-		states = super().states
-		states.discard(controlTypes.State.MULTILINE)
-		states.discard(controlTypes.State.EDITABLE)
-		if controlTypes.State.SELECTED not in states and controlTypes.State.FOCUSED in states:
-			# #8988: Cells in Libre Office do not have the selected state when a single cell is selected (i.e. has focus).
-			# Since #8898, the negative selected state is announced for table cells with the selectable state.
-			if self.hasSelection:
-				# The selected state is never added to a focused object, even though it is selected.
-				# We assume our focus is in the selection.
-				states.add(controlTypes.State.SELECTED)
-			else:
-				# Remove SELECTABLE to ensure the negative SELECTED state isn't spoken for focused cells.
-				states.discard(controlTypes.State.SELECTABLE)
-		if self.IA2Attributes.get("Formula"):
-			# #860: Recent versions of Calc expose has formula state via IAccessible 2.
-			states.add(controlTypes.State.HASFORMULA)
-		return states
-
-
-class SymphonyIATableCell(SymphonyTableCell):
-	"""An overlay class for cells implementing IAccessibleTableCell"""
-
-	def event_selectionAdd(self):
-		curFocus = api.getFocusObject()
-		if (
-			self.table
-			and self.table == curFocus.table
-			and self.table.IAccessibleTable2Object.nSelectedCells > 0
-		):
-			curFocus.announceSelectionChange()
-
-	def event_selectionRemove(self):
-		self.event_selectionAdd()
-
-	def announceSelectionChange(self):
-		if self is api.getFocusObject():
-			speech.speakObjectProperties(
-				self,
-				states=True,
-				cellCoordsText=True,
-				reason=controlTypes.OutputReason.CHANGE,
-			)
-		braille.handler.handleUpdate(self)
-		vision.handler.handleUpdate(self, property="states")
-
-	def _get_cellCoordsText(self):
-		if self.hasSelection and controlTypes.State.FOCUSED in self.states:
-			count = self.table.IAccessibleTable2Object.nSelectedCells
-			selection = self.table.IAccessibleObject.accSelection
-			enumObj = selection.QueryInterface(oleacc.IEnumVARIANT)
-			firstChild: int | comtypes.client.dynamic._Dispatch
-			firstChild, _retrievedCount = enumObj.Next(1)
-			# skip over all except the last element
-			enumObj.Skip(count - 2)
-			lastChild: int | comtypes.client.dynamic._Dispatch
-			lastChild, _retrieveCount = enumObj.Next(1)
-			# in LibreOffice 7.3.0, the IEnumVARIANT returns a child ID,
-			# in LibreOffice >= 7.4, it returns an IDispatch
-			if isinstance(firstChild, int):
-				tableAccessible = self.table.IAccessibleTable2Object.QueryInterface(IA2.IAccessible2)
-				firstAccessible = tableAccessible.accChild(firstChild).QueryInterface(IA2.IAccessible2)
-				lastAccessible = tableAccessible.accChild(lastChild).QueryInterface(IA2.IAccessible2)
-			elif isinstance(firstChild, comtypes.client.dynamic._Dispatch):
-				firstAccessible = firstChild.QueryInterface(IA2.IAccessible2)
-				lastAccessible = lastChild.QueryInterface(IA2.IAccessible2)
-			else:
-				raise RuntimeError(f"Unexpected LibreOffice object {firstChild}, type: {type(firstChild)}")
-			firstAddress = firstAccessible.accName(0)
-			firstValue = firstAccessible.accValue(0) or ""
-			lastAddress = lastAccessible.accName(0)
-			lastValue = lastAccessible.accValue(0) or ""
-			# Translators: LibreOffice, report selected range of cell coordinates with their values
-			return _("{firstAddress} {firstValue} through {lastAddress} {lastValue}").format(
-				firstAddress=firstAddress,
-				firstValue=firstValue,
-				lastAddress=lastAddress,
-				lastValue=lastValue,
-			)
-		elif self.rowSpan > 1 or self.columnSpan > 1:
-			lastSelected = (
-				(self.rowNumber - 1) + (self.rowSpan - 1),
-				(self.columnNumber - 1) + (self.columnSpan - 1),
-			)
-			lastCellUnknown = self.table.IAccessibleTable2Object.cellAt(*lastSelected)
-			lastAccessible = lastCellUnknown.QueryInterface(IA2.IAccessible2)
-			lastAddress = lastAccessible.accName(0)
-			# Translators: LibreOffice, report range of cell coordinates
-			return _("{firstAddress} through {lastAddress}").format(
-				firstAddress=self._get_name(),
-				lastAddress=lastAddress,
-			)
-		return super().cellCoordsText
-
-
-class SymphonyTable(IAccessible):
-	def event_selectionWithIn(self):
-		curFocus = api.getFocusObject()
-		if self == curFocus.table:
-			curFocus.announceSelectionChange()
-
-
-class SymphonyButton(IAccessible):
-	def event_stateChange(self) -> None:
-		# announce new state of toggled toolbar button to indicate formatting change
-		# if registered gesture resulted in button state change
-		if SymphonyDocument.isFormattingChangeAnnouncementEnabled(self):
-			states = self.states
-			enabled = controlTypes.State.PRESSED in states or controlTypes.State.CHECKED in states
-			# button's accessible name is the font attribute, e.g. "Bold", "Italic"
-			if enabled:
-				# Translators: a message when toggling formatting (e.g. bold, italic) in LibreOffice
-				message = _("{textAttribute} on").format(textAttribute=self.name)
-			else:
-				# Translators: a message when toggling formatting (e.g. bold, italic) in LibreOffice
-				message = _("{textAttribute} off").format(textAttribute=self.name)
-			ui.message(message)
-			# disable announcement until next registered keypress enables it again
-			SymphonyDocument.announceFormattingGestureChange = False
-
-		return super().event_stateChange()
-
-
-class SymphonyParagraph(SymphonyText):
-	"""Removes redundant information that can be retreaved in other ways."""
-
-	value = None
-	description = None
-
-
-def getDistanceTextForTwips(twips):
-	"""Returns a text representation of the distance given in twips,
-	converted to the local measurement unit."""
-	if languageHandler.useImperialMeasurements():
-		val = twips / 1440.0
-		valText = ngettext(
-			# Translators: a measurement in inches
-			"{val:.2f} inch",
-			"{val:.2f} inches",
-			val,
-		).format(val=val)
-	else:
-		val = twips * 0.0017638889
-		valText = ngettext(
-			# Translators: a measurement in centimetres
-			"{val:.2f} centimetre",
-			"{val:.2f} centimetres",
-			val,
-		).format(val=val)
-	return valText
-
-
-class SymphonyDocumentTextInfo(TreeCompoundTextInfo):
-	def _get_locationText(self):
-		try:
-			# if present, use document attributes to get cursor position relative to page
-			docAttribs = self.obj.rootNVDAObject.IA2Attributes
-			horizontalPos = int(docAttribs["cursor-position-in-page-horizontal"])
-			horizontalDistanceText = getDistanceTextForTwips(horizontalPos)
-			verticalPos = int(docAttribs["cursor-position-in-page-vertical"])
-			verticalDistanceText = getDistanceTextForTwips(verticalPos)
-			return _(
-				# Translators: LibreOffice, report cursor position in the current page
-				"cursor positioned {horizontalDistance} from left edge of page, {verticalDistance} from top edge of page",
-			).format(horizontalDistance=horizontalDistanceText, verticalDistance=verticalDistanceText)
-		except (AttributeError, KeyError):
-			return super()._get_locationText()
-
-
-class SymphonyDocument(CompoundDocument):
-	TextInfo = SymphonyDocumentTextInfo
-
-	# variables used for handling announcements resulting from gestures
-	GESTURE_ANNOUNCEMENT_TIMEOUT: float = 2.0  # Seconds
-	announceFormattingGestureChange: bool = False
-	formattingGestureObjectIds: list[str] = []  # noqa: RUF012
-	lastFormattingGestureEventTime: float = 0
-
-	@staticmethod
-	def isFormattingChangeAnnouncementEnabled(obj: NVDAObject) -> bool:
-		if not SymphonyDocument.announceFormattingGestureChange:
-			return False
-
-		# don't announce if too much time has passed since last gesture
-		if time.time() > (
-			SymphonyDocument.lastFormattingGestureEventTime + SymphonyDocument.GESTURE_ANNOUNCEMENT_TIMEOUT
-		):
-			return False
-
-		# only toolbar items are of interest
-		if not SymphonyUtils.is_toolbar_item(obj):
-			return False
-
-		# If announcement is restricted to objects with specific IDs, check whether
-		# object or its parent has an ID that matches.
-		# (For editable comboboxes, the value change event is triggered for the edit
-		# that's a child of the combobox which has the corresponding ID.)
-		if (  # noqa: SIM103
-			SymphonyDocument.formattingGestureObjectIds
-			and (SymphonyUtils.get_id(obj) not in SymphonyDocument.formattingGestureObjectIds)
-			and (SymphonyUtils.get_id(obj.parent) not in SymphonyDocument.formattingGestureObjectIds)
-		):
-			return False
-
-		return True
-
-	# override base class implementation because that one assumes
-	# that the text retrieved from the text info for the text unit
-	# is the same as the text that actually gets removed, which at
-	# least isn't true for Writer paragraphs when removing a word
-	# followed by whitespace using Ctrl+Backspace
-	def _backspaceScriptHelper(self, unit: str, gesture: inputCore.InputGesture):
-		try:
-			oldInfo = self.makeTextInfo(textInfos.POSITION_CARET)
-			ia2TextObj = oldInfo._start.obj.IAccessibleTextObject
-			oldCaretOffset = ia2TextObj.caretOffset
-			oldText = ia2TextObj.text(0, ia2TextObj.nCharacters)
-		except NotImplementedError:
-			gesture.send()
-			return
-
-		gesture.send()
-
-		newInfo = self.makeTextInfo(textInfos.POSITION_CARET)
-		ia2TextObj = newInfo._start.obj.IAccessibleTextObject
-		newCaretOffset = ia2TextObj.caretOffset
-		newText = ia2TextObj.text(0, ia2TextObj.nCharacters)
-
-		# double-check check that text between previous and current
-		# caret position was deleted and announce it
-		deletedText = oldText[newCaretOffset:oldCaretOffset]
-		if newText == oldText[0:newCaretOffset] + oldText[oldCaretOffset:]:
-			if len(deletedText) > 1:
-				speech.speakMessage(deletedText)
-			else:
-				speech.speakSpelling(deletedText)
-				self._caretScriptPostMovedHelper(None, gesture, newInfo)
+	def _fallbackCacheForShortcut(
+		self,
+		gesture,
+		afterField: textInfos.FormatField,
+		afterRole: Role,
+		afterLevel: int | None,
+	) -> tuple[textInfos.FormatField, Role, int | None]:
+		mainKey = (getattr(gesture, "mainKeyName", "") or "").lower()
+		mods = {str(m).lower() for m in getattr(gesture, "modifierNames", ())}
+		if mainKey in ("1", "2", "3", "4", "5") and afterRole == Role.HEADING:
+			return (afterField, Role.PARAGRAPH, None)
+		if mainKey == "0" and afterRole == Role.PARAGRAPH:
+			return (afterField, Role.HEADING, 1)
+		if mainKey == "b" and "shift" in mods:
+			attr = "text-position"
 		else:
-			log.warning("Backspace did not remove text as expected.")
+			attr = _SHORTCUT_FORMAT_ATTR.get(mainKey)
+		if not attr:
+			return (afterField, afterRole, afterLevel)
+		cache = textInfos.FormatField(afterField)
+		if attr in ("bold", "italic", "underline"):
+			cache[attr] = not bool(afterField.get(attr))
+		elif attr == "text-position":
+			curPos = afterField.get("text-position", TextPosition.UNDEFINED)
+			if curPos in (TextPosition.SUPERSCRIPT, TextPosition.SUBSCRIPT):
+				cache[attr] = TextPosition.BASELINE
+			else:
+				cache[attr] = TextPosition.SUPERSCRIPT if mainKey == "p" else TextPosition.SUBSCRIPT
+				if curPos == TextPosition.UNDEFINED:
+					afterField[attr] = TextPosition.BASELINE
+		elif attr in ("text-align", "font-size"):
+			cache.pop(attr, None)
+		return (cache, afterRole, afterLevel)
 
 	@script(
 		gestures=[
-			# paragraph style: Body Text
-			"kb:control+0",
-			# paragraph style: Heading 1
-			"kb:control+1",
-			# paragraph style: Heading 2
-			"kb:control+2",
-			# paragraph style: Heading 3
-			"kb:control+3",
-			# paragraph style: Heading 4
-			"kb:control+4",
-			# paragraph style: Heading 5
-			"kb:control+5",
-			# bold
 			"kb:control+b",
-			# double underline
-			"kb:control+d",
-			# italic
 			"kb:control+i",
-			# underline
 			"kb:control+u",
-			# superscript
+			"kb:control+d",
 			"kb:control+shift+p",
-			# subscript
 			"kb:control+shift+b",
-			# align left
 			"kb:control+l",
-			# align center
 			"kb:control+e",
-			# align right
 			"kb:control+r",
-			# justified
 			"kb:control+j",
-			# decrease font size
+			"kb:control+0",
+			"kb:control+1",
+			"kb:control+2",
+			"kb:control+3",
+			"kb:control+4",
+			"kb:control+5",
 			"kb:control+[",
-			# increase font size
 			"kb:control+]",
 		],
 	)
-	def script_changeTextFormatting(self, gesture: inputCore.InputGesture):
-		"""Reset time and enable announcement of newly changed state/text of toolbar
-		items related to text formatting.
-		See also :func:`SymphonyButton.event_stateChange` and
-		:func:`SymphonyText.event_valueChange`.
-		"""
-		SymphonyDocument.announceFormattingGestureChange = True
-
-		# changing paragraph style can imply more related formatting changes (e.g. font size, bold,...);
-		# restrict announcement to the paragraph style combobox via its ID
-		if (
-			isinstance(gesture, keyboardHandler.KeyboardInputGesture)
-			and gesture.modifierNames == ["control"]
-			and gesture.mainKeyName in ["1", "2", "3", "4", "5", "0"]
-		):
-			SymphonyDocument.formattingGestureObjectIds = ["applystyle"]
-		else:
-			SymphonyDocument.formattingGestureObjectIds = []
-
-		SymphonyDocument.lastFormattingGestureEventTime = time.time()
-		# send gesture
+	def script_changeTextFormatting(self, gesture) -> None:
+		"""Pass a formatting shortcut to LibreOffice and announce the resulting change."""
+		fmtConfig = _formattingConfig()
+		before = self._snapshotCaretFormat(fmtConfig)
+		lastKnown = getattr(self, "_lastCaretFormat", None)
 		gesture.send()
+		deadline = time.monotonic() + _FORMAT_POLL_TIMEOUT
+		self.invalidateCache()
+		after = self._snapshotCaretFormat(fmtConfig)
+		while after == before and time.monotonic() < deadline:
+			time.sleep(_FORMAT_POLL_INTERVAL)
+			self.invalidateCache()
+			after = self._snapshotCaretFormat(fmtConfig)
+		if after == before and lastKnown is not None and lastKnown != after:
+			before = lastKnown
+		self._lastCaretFormat = after
+
+		beforeField, beforeRole, beforeLevel = before
+		afterField, afterRole, afterLevel = after
+		if before == after:
+			beforeField, beforeRole, beforeLevel = self._fallbackCacheForShortcut(
+				gesture,
+				afterField,
+				afterRole,
+				afterLevel,
+			)
+
+		sequence: list[object] = []
+		if (afterRole, afterLevel) != (beforeRole, beforeLevel):
+			if afterRole == Role.HEADING:
+				sequence.extend(
+					speech.getObjectPropertiesSpeech(
+						self,
+						reason=OutputReason.FOCUS,
+						role=True,
+						positionInfo_level=True,
+					),
+				)
+			elif afterRole == Role.PARAGRAPH:
+				sequence.append(Role.PARAGRAPH.displayString)
+		sequence.extend(
+			speech.getFormatFieldSpeech(
+				textInfos.FormatField(afterField),
+				attrsCache=beforeField,
+				formatConfig=fmtConfig,
+			),
+		)
+		if sequence:
+			speech.speak(sequence)
+
+
+class LibreOfficeParagraph(LibreOfficeText):
+	"""A paragraph, heading, or block quote in LibreOffice Writer (issue #147):
+
+	Speaks the line at the caret on focus (plus role/level only on headings and block quotes),
+	omits redundant multiline chatter, and avoids repeating the old paragraph when crossing into
+	another paragraph.
+	"""
+
+	def _get_states(self) -> set[State]:
+		states = super().states
+		states.discard(State.MULTILINE)
+		return states
+
+	def reportFocus(self) -> None:
+		speech.getObjectPropertiesSpeech(self, reason=OutputReason.ONLYCACHE)
+		sequence: list[object] = []
+		if self.role == Role.HEADING:
+			sequence.extend(
+				speech.getObjectPropertiesSpeech(
+					self,
+					reason=OutputReason.FOCUS,
+					role=True,
+					positionInfo_level=True,
+				),
+			)
+		elif self.role == Role.BLOCKQUOTE:
+			sequence.extend(
+				speech.getObjectPropertiesSpeech(
+					self,
+					reason=OutputReason.FOCUS,
+					role=True,
+				),
+			)
+		try:
+			info = self.makeTextInfo(textInfos.POSITION_SELECTION)
+		except (NotImplementedError, RuntimeError):
+			try:
+				info = self.makeTextInfo(textInfos.POSITION_FIRST)
+			except (NotImplementedError, RuntimeError):
+				info = None
+		if info is not None:
+			if not info.isCollapsed:
+				sequence.extend(speech.getPreselectedTextSpeech(info.text))
+			else:
+				info.expand(textInfos.UNIT_LINE)
+				sequence.extend(
+					_flattenSpeech(
+						speech.getTextInfoSpeech(
+							info,
+							unit=textInfos.UNIT_LINE,
+							reason=OutputReason.CARET,
+						),
+					),
+				)
+		if sequence:
+			speech.speak(sequence)
+
+	def _hasCaretMoved(self, bookmark, retryInterval=0.01, timeout=None, origWord=None):
+		if handler.isBlurred(self.node) or eventHandler.isPendingEvents("gainFocus"):
+			return (False, None)
+		try:
+			self.makeTextInfo(textInfos.POSITION_CARET)
+		except RuntimeError:
+			return (False, None)
+		return super()._hasCaretMoved(
+			bookmark,
+			retryInterval=retryInterval,
+			timeout=timeout,
+			origWord=origWord,
+		)
+
+	def _caretMovementScriptHelper(self, gesture, unit) -> None:
+		try:
+			info = self.makeTextInfo(textInfos.POSITION_CARET)
+		except Exception:  # noqa: BLE001
+			gesture.send()
+			return
+		bookmark = info.bookmark
+		gesture.send()
+		caretMoved, newInfo = self._hasCaretMoved(bookmark)
+		if newInfo is None or handler.isBlurred(self.node) or eventHandler.isPendingEvents("gainFocus"):
+			return
+		if not caretMoved and self.shouldFireCaretMovementFailedEvents:
+			eventHandler.executeEvent("caretMovementFailed", self, gesture=gesture)
+		self._caretScriptPostMovedHelper(unit, gesture, newInfo)
+
+
+class CalcCellOverlay(EditableTextBase, LibreOfficeText):
+	"""In-place editing overlay for LibreOffice Calc spreadsheet cells (issue #149):
+
+	Passes navigation keys straight through while moving across cells, and enables character/word
+	caret reading and formatting announcements once inline editing is active.
+	"""
+
+	def initOverlayClass(self) -> None:
+		# Enter commits the cell edit in Calc rather than inserting a newline inside it.
+		pass
+
+	def script_caret_newLine(self, gesture) -> None:
+		gesture.send()
+
+	def script_changeTextFormatting(self, gesture) -> None:
+		if not self._isEditing:
+			gesture.send()
+			return
+		super().script_changeTextFormatting(gesture)
+
+	def _caretMovementScriptHelper(self, gesture, unit) -> None:
+		if not self._isEditing:
+			gesture.send()
+			return
+		super()._caretMovementScriptHelper(gesture, unit)
+
+	def _caretMoveBySentenceHelper(self, gesture, direction: int) -> None:
+		if not self._isEditing:
+			gesture.send()
+			return
+		super()._caretMoveBySentenceHelper(gesture, direction)
+
+	def _backspaceScriptHelper(self, unit, gesture) -> None:
+		if not self._isEditing:
+			gesture.send()
+			return
+		super()._backspaceScriptHelper(unit, gesture)
+
+	def _deleteScriptHelper(self, unit, gesture) -> None:
+		if not self._isEditing:
+			gesture.send()
+			return
+		super()._deleteScriptHelper(unit, gesture)
+
+
+class ImpressShape(NVDAObject):
+	"""A shape, drawing frame, or text box on an Impress slide (issue #150)."""
+
+	def _get_role(self) -> Role:
+		raw = self.atspiRole
+		if raw in ("shape", "drawing frame"):
+			return Role.SHAPE
+		if raw == "text frame":
+			return Role.TEXTFRAME
+		return super().role
+
+	def _get_states(self) -> set[State]:
+		states = super().states
+		states.discard(State.EDITABLE)
+		states.discard(State.MULTILINE)
+		return states
+
+	def _get__hasNavigableText(self) -> bool:
+		return False
+
+	def _get_value(self) -> str | None:
+		childText = _childParagraphText(self.node)
+		if childText:
+			return childText
+		return super().value
 
 
 class AppModule(appModuleHandler.AppModule):
-	def chooseNVDAObjectOverlayClasses(self, obj, clsList):
-		role = obj.role
-		windowClassName = obj.windowClassName
-		if isinstance(obj, IAccessible) and windowClassName in ("SALTMPSUBFRAME", "SALSUBFRAME", "SALFRAME"):
-			if role == controlTypes.Role.TABLECELL:
-				if obj._IATableCell:
-					clsList.insert(0, SymphonyIATableCell)
-				else:
-					clsList.insert(0, SymphonyTableCell)
-			elif role in {controlTypes.Role.BUTTON, controlTypes.Role.DROPDOWNBUTTON}:
-				clsList.insert(0, SymphonyButton)
-			elif role == controlTypes.Role.TABLE and (
-				hasattr(obj, "IAccessibleTable2Object") or hasattr(obj, "IAccessibleTableObject")
-			):
-				clsList.insert(0, SymphonyTable)
-			elif hasattr(obj, "IAccessibleTextObject") and role in {
-				controlTypes.Role.EDITABLETEXT,
-				controlTypes.Role.HEADING,
-			}:
-				clsList.insert(0, SymphonyText)
-			if role in {controlTypes.Role.BLOCKQUOTE, controlTypes.Role.PARAGRAPH}:
-				clsList.insert(0, SymphonyParagraph)
-
-	def event_NVDAObject_init(self, obj):
-		windowClass = obj.windowClassName
-		if (
-			windowClass in ("SALTMPSUBFRAME", "SALFRAME")
-			and obj.role in (controlTypes.Role.DOCUMENT, controlTypes.Role.TEXTFRAME)
-			and obj.description
+	def chooseNVDAObjectOverlayClasses(self, obj, clsList) -> None:
+		if not isinstance(obj, AtSpi):
+			return
+		if obj._isSpreadsheetCell:
+			clsList.insert(0, CalcCellOverlay)
+		elif obj.atspiRole in ("shape", "drawing frame", "text frame") or (
+			obj.atspiParentRole == "document presentation"
+			and obj.role not in (Role.PARAGRAPH, Role.HEADING, Role.EDITABLETEXT, Role.TABLE, Role.TABLECELL)
 		):
-			# This is a word processor document.
-			obj.description = None
-			obj.treeInterceptorClass = SymphonyDocument
+			clsList.insert(0, ImpressShape)
+		elif "Text" in obj.atspiInterfaces and (
+			"editable" in obj.atspiStates or obj.role == Role.EDITABLETEXT
+		):
+			if obj.role in (Role.PARAGRAPH, Role.HEADING, Role.BLOCKQUOTE):
+				clsList.insert(0, LibreOfficeParagraph)
+			else:
+				clsList.insert(0, LibreOfficeText)
 
 	def searchStatusBar(self, obj: NVDAObject, max_depth: int = 5) -> NVDAObject | None:
-		"""Searches for and returns the status bar object
-		if either the object itself or one of its recursive children
-		(up to the given depth) has the corresponding role."""
-		if obj.role == controlTypes.Role.STATUSBAR:
+		"""Searches for and returns the status bar object among *obj*'s descendants."""
+		if obj.role == Role.STATUSBAR:
 			return obj
 		if max_depth < 1 or obj.role not in {
-			controlTypes.Role.DIALOG,
-			controlTypes.Role.FRAME,
-			controlTypes.Role.OPTIONPANE,
-			controlTypes.Role.ROOTPANE,
-			controlTypes.Role.WINDOW,
+			Role.DIALOG,
+			Role.FRAME,
+			Role.OPTIONPANE,
+			Role.ROOTPANE,
+			Role.WINDOW,
 		}:
 			return None
 		for child in obj.children:
-			status_bar = self.searchStatusBar(child, max_depth - 1)
-			if status_bar:
-				return status_bar
+			if (statusBar := self.searchStatusBar(child, max_depth - 1)) is not None:
+				return statusBar
 		return None
 
 	def _get_statusBar(self) -> NVDAObject | None:
 		return self.searchStatusBar(api.getForegroundObject())
 
 	def getStatusBarText(self, obj: NVDAObject) -> str:
-		text = ""
-		for child in obj.children:
-			if hasattr(child, "IAccessibleTextObject"):
-				textObj = child.IAccessibleTextObject
-				if textObj:
-					if text:
-						text += " "
-					text += textObj.textAtOffset(0, IA2.IA2_TEXT_BOUNDARY_ALL)[2]
-		return text
+		parts = [child.name or child.value for child in obj.children if child.name or child.value]
+		return " ".join(part for part in parts if part)

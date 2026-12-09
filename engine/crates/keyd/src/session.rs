@@ -62,6 +62,10 @@ pub trait Login {
     fn session(&mut self, path: &str) -> Result<SessionInfo, String>;
     /// The session in front on seat0.
     fn front(&mut self) -> Result<Front, String>;
+    /// The object path of the active session on seat0, if any.
+    fn front_path(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Whether polkit allows the process the action, without asking anyone.
     fn authorized(&mut self, peer: &Peer, start_time: u64) -> Result<bool, String>;
     /// The same, for the process the pidfd given refers to when there is one.
@@ -174,19 +178,50 @@ fn admit_judging(
             ),
         ));
     }
-    let path = match login.session_of_pid(peer.pid).map_err(no_answer)? {
-        Some(p) => p,
-        None => login
-            .display_of_user(peer.uid)
-            .map_err(no_answer)?
-            .ok_or_else(|| {
-                not_in_front(format!(
-                    "process {} is in no session, and its user has no graphical one",
-                    peer.pid
-                ))
-            })?,
+    let (s, front) = match login.session_of_pid(peer.pid).map_err(no_answer)? {
+        Some(p) => (
+            login.session(&p).map_err(no_answer)?,
+            login.front().map_err(no_answer)?,
+        ),
+        None => {
+            // Processes started under user@.service (such as GNOME Wayland apps) belong to no
+            // logind session scope. When logging out of one desktop into another, User.Display
+            // may still point to the closing session (or none) even while seat0's ActiveSession
+            // already holds this user's new session (issue #168).
+            let display_path = login.display_of_user(peer.uid).map_err(no_answer)?;
+            let front_s_fallback = |login: &mut dyn Login| -> Result<Option<SessionInfo>, Refusal> {
+                let Some(fp) = login.front_path().map_err(no_answer)? else {
+                    return Ok(None);
+                };
+                let fs = login.session(&fp).map_err(no_answer)?;
+                Ok((fs.uid == peer.uid).then_some(fs))
+            };
+            match display_path {
+                Some(p) => {
+                    let ds = login.session(&p).map_err(no_answer)?;
+                    let front = login.front().map_err(no_answer)?;
+                    let ds_in_front = ds.active
+                        && matches!(&front, Front::Session { id, .. } if *id == ds.id);
+                    if ds_in_front {
+                        (ds, front)
+                    } else if let Some(fs) = front_s_fallback(login)? {
+                        (fs, front)
+                    } else {
+                        (ds, front)
+                    }
+                }
+                None => match front_s_fallback(login)? {
+                    Some(fs) => (fs, login.front().map_err(no_answer)?),
+                    None => {
+                        return Err(not_in_front(format!(
+                            "process {} is in no session, and its user has no graphical one",
+                            peer.pid
+                        )));
+                    }
+                },
+            }
+        }
     };
-    let s = login.session(&path).map_err(no_answer)?;
     if s.uid != peer.uid {
         return Err(not_in_front(format!(
             "session {} is of user {}, not of user {}",
@@ -206,7 +241,6 @@ fn admit_judging(
             s.id, s.class
         )));
     }
-    let front = login.front().map_err(no_answer)?;
     if !s.active || !matches!(&front, Front::Session { id, .. } if *id == s.id) {
         return Err(not_in_front(format!("session {} is not in front", s.id)));
     }
@@ -543,6 +577,16 @@ impl Login for SystemBus {
         })
     }
 
+    fn front_path(&mut self) -> Result<Option<String>, String> {
+        self.run("asking logind which session is in front", |c| async move {
+            let (id, path): (String, OwnedObjectPath) =
+                get(&c, SEAT0_PATH, SEAT, "ActiveSession")
+                    .await?
+                    .try_into()?;
+            Ok((!id.is_empty()).then(|| path.to_string()))
+        })
+    }
+
     fn authorized(&mut self, peer: &Peer, start_time: u64) -> Result<bool, String> {
         self.authorized_process(peer, start_time, None)
     }
@@ -840,6 +884,7 @@ mod tests {
     struct Fake {
         by_pid: Result<Option<String>, String>,
         display: Option<String>,
+        front_path: Option<String>,
         sessions: HashMap<String, SessionInfo>,
         front: Front,
         allowed: Result<bool, String>,
@@ -852,6 +897,7 @@ mod tests {
             Fake {
                 by_pid: Ok(Some(path.clone())),
                 display: None,
+                front_path: None,
                 sessions: HashMap::from([(
                     path,
                     SessionInfo {
@@ -891,6 +937,9 @@ mod tests {
         fn front(&mut self) -> Result<Front, String> {
             Ok(self.front.clone())
         }
+        fn front_path(&mut self) -> Result<Option<String>, String> {
+            Ok(self.front_path.clone())
+        }
         fn authorized(&mut self, _: &Peer, start: u64) -> Result<bool, String> {
             assert_eq!(start, 77);
             self.asked_polkit = true;
@@ -918,6 +967,38 @@ mod tests {
         f.display = None;
         let e = admit_in(&mut f, IN_SESSION).unwrap_err();
         assert_eq!(e.0, Goodbye::NotInFront);
+    }
+
+    #[test]
+    fn a_process_outside_any_session_uses_seat0_front_when_user_display_is_stale_or_empty() {
+        let mut f = Fake::usual();
+        let stale_path = "/org/freedesktop/login1/session/_31".to_owned();
+        let active_path = "/org/freedesktop/login1/session/_32".to_owned();
+        f.sessions.insert(
+            stale_path.clone(),
+            SessionInfo {
+                id: "1".into(),
+                uid: 1000,
+                seat: "seat0".into(),
+                active: false,
+                remote: false,
+                class: "user".into(),
+            },
+        );
+        f.by_pid = Ok(None);
+        f.display = Some(stale_path);
+        f.front_path = Some(active_path.clone());
+        assert_eq!(admit_in(&mut f, IN_SESSION), Ok("2".into()));
+
+        f.display = None;
+        assert_eq!(admit_in(&mut f, IN_SESSION), Ok("2".into()));
+
+        // Another user's active session on seat0 is never used as a fallback.
+        f.sessions.get_mut(&active_path).unwrap().uid = 1001;
+        f.asked_polkit = false;
+        let e = admit_in(&mut f, IN_SESSION).unwrap_err();
+        assert_eq!(e.0, Goodbye::NotInFront);
+        assert!(!f.asked_polkit);
     }
 
     #[test]
@@ -1288,6 +1369,9 @@ mod tests {
         }
         fn front(&mut self) -> Result<Front, String> {
             self.fake.front()
+        }
+        fn front_path(&mut self) -> Result<Option<String>, String> {
+            self.fake.front_path()
         }
         fn authorized(&mut self, _: &Peer, _: u64) -> Result<bool, String> {
             panic!("polkit is asked with the process")

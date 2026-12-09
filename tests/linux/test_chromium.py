@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import cairo
 import chromiumSession
 import desktopSession
 import harness
@@ -975,3 +976,68 @@ class TestChromiumSpaTabSwitch:
 		finally:
 			server.shutdown()
 			server.server_close()
+
+
+def _writePdf(path: Path, pages: tuple[tuple[str, str], ...]) -> None:
+	surface = cairo.PDFSurface(str(path), 595, 842)
+	context = cairo.Context(surface)
+	context.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+	context.set_font_size(14)
+	for heading, body in pages:
+		context.move_to(72, 100)
+		context.show_text(heading)
+		context.move_to(72, 130)
+		context.show_text(body)
+		context.show_page()
+	surface.finish()
+
+
+def test_builtInPdfViewerReadsPagesAndLandmarks(tmp_path: Path):
+	webSession.requireBrowseLibraries()
+	pdf = tmp_path / "Two pages.pdf"
+	_writePdf(
+		pdf,
+		(
+			("Chapter one", "The first page holds this sentence."),
+			("Chapter two", "The second page says something else."),
+		),
+	)
+	directory = tmp_path / "run"
+	profile = directory / "chromium-profile"
+	profile.mkdir(parents=True)
+	with DesktopSession(directory / "desktop") as desktop:
+		chromiumSession.clearAccessibilityStatus()
+		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
+		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
+		browser = chromiumSession._start(
+			desktop,
+			[
+				"chromium",
+				f"--user-data-dir={profile}",
+				*chromiumSession.CHROMIUM_SWITCHES,
+				*chromiumSession._platformSwitches(),
+				pdf.as_uri(),
+			],
+			window=f"{pdf.name}{chromiumSession.CHROMIUM_TITLE_SUFFIX}",
+			logName="chromiumPdf.stderr.txt",
+		)
+		session = Session(desktop, nvda, browser, directory)
+		desktop.expect(
+			"Page 1 region Chapter one",
+			"The first page holds this sentence.",
+			"Page 2 region Chapter two",
+			"The second page says something else.",
+			since=0,
+			timeout=STARTUP_BOUND,
+		)
+		stopReading(session)
+		step(session, "ctrl+Home", "out of region button expanded Toggle sidebar")
+		step(session, "d", "Page 1 region Chapter one…")
+		step(session, "Down", "The first page holds this sentence.")
+		step(session, "d", "Page 2 region Chapter two…")
+		step(session, "Down", "The second page says something else.")
+		step(session, "Insert+q", "Exit Linda…")
+		desktop.press("Return")
+		nvda.waitForExit(EXIT_BOUND)
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))

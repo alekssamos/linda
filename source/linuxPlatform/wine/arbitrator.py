@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import select
 import socket
 import struct
 import threading
@@ -51,6 +53,10 @@ _stateVersion = 0
 _xDisplay: Any = None
 _x11Lock = threading.RLock()
 _swayTreeCache: tuple[float, dict[str, Any] | None] = (0.0, None)
+_gamescopeWatcherStop: threading.Event | None = None
+_gamescopeWatcherThread: threading.Thread | None = None
+_gamescopeWakeRead: int = -1
+_gamescopeWakeWrite: int = -1
 
 
 def stateVersion() -> int:
@@ -199,16 +205,19 @@ def _x11WindowInfo(winId: int) -> tuple[int | None, tuple[str, ...]]:
 		if d is None:
 			return None, ()
 		try:
-			from Xlib import Xatom
+			from Xlib import X, Xatom
 
 			win = d.create_resource_object("window", winId)
+			attrs = win.get_attributes()
+			if attrs is None or attrs.map_state != X.IsViewable:
+				return 0, ()
 			pidAtom = d.intern_atom("_NET_WM_PID")
 			prop = win.get_full_property(pidAtom, Xatom.CARDINAL)
 			pid = int(prop.value[0]) if prop and prop.value else None
 			wmClass = win.get_wm_class() or ()
 			return pid, tuple(str(c) for c in wmClass)
 		except Exception:  # noqa: BLE001
-			return None, ()
+			return 0, ()
 
 
 def _x11ActiveWindowInfo() -> tuple[int | None, tuple[str, ...]] | None:
@@ -220,6 +229,10 @@ def _x11ActiveWindowInfo() -> tuple[int | None, tuple[str, ...]] | None:
 			from Xlib import Xatom
 
 			root = d.screen().root
+			if displayServer.isGamescope():
+				gpid = _gamescopeFocusedPid(d, root)
+				if gpid is not None:
+					return gpid, ()
 			atom = d.intern_atom("_NET_ACTIVE_WINDOW")
 			prop = root.get_full_property(atom, Xatom.WINDOW)
 			if not prop or not prop.value:
@@ -555,6 +568,15 @@ def _notifyInputHookCapture() -> None:
 		pass
 
 
+def _notifyAtspiForegroundReleased() -> None:
+	try:
+		from linuxPlatform.atspi import handler as atspiHandler
+
+		atspiHandler._onX11Change("active")
+	except Exception:  # noqa: BLE001, S110
+		pass
+
+
 def onWineForegroundWindow(sessionId: int, params: dict[str, Any]) -> None:
 	global _wineForegroundActive, _preOwnGuiWineActive, _pendingWineRefocus
 	global _wineForegroundSessionId, _wineForegroundHwnd, _wineFocusHwnd
@@ -567,6 +589,7 @@ def onWineForegroundWindow(sessionId: int, params: dict[str, Any]) -> None:
 	linuxPid = params.get("linuxPid")
 	if isinstance(linuxPid, int) and not isinstance(linuxPid, bool) and linuxPid > 0:
 		manager.registerWineLinuxPid(linuxPid, sessionId=sessionId)
+	releasedForeground = False
 	with _lock:
 		if active:
 			_wineForegroundActive = True
@@ -579,6 +602,7 @@ def onWineForegroundWindow(sessionId: int, params: dict[str, Any]) -> None:
 		elif _wineForegroundSessionId == sessionId and (
 			not hwnd or hwnd in (_wineForegroundHwnd, _wineFocusHwnd)
 		):
+			releasedForeground = _wineForegroundActive
 			_wineForegroundActive = False
 			_preOwnGuiWineActive = False
 			_pendingWineRefocus = False
@@ -589,6 +613,8 @@ def onWineForegroundWindow(sessionId: int, params: dict[str, Any]) -> None:
 		with _lock:
 			_pendingWineRefocus = True
 	_notifyInputHookCapture()
+	if releasedForeground:
+		_notifyAtspiForegroundReleased()
 	if active and displayServer.isWayland() and displayServer.compositor() == "sway":
 		tree = _swayQueryTree()
 		if tree is not None:
@@ -634,12 +660,14 @@ def onWineFocus(sessionId: int, snapshot: dict[str, Any]) -> None:
 def onWineWindowDestroyed(sessionId: int, hwnd: int) -> None:
 	global _wineForegroundActive, _preOwnGuiWineActive, _pendingWineRefocus
 	global _wineForegroundHwnd, _wineFocusHwnd, _stateVersion
+	releasedForeground = False
 	with _lock:
 		if _wineForegroundSessionId == sessionId:
 			matchedFocus = hwnd == _wineFocusHwnd
 			if matchedFocus:
 				_wineFocusHwnd = 0
 			if hwnd == _wineForegroundHwnd or (_wineForegroundHwnd == 0 and matchedFocus):
+				releasedForeground = _wineForegroundActive
 				_wineForegroundActive = False
 				_preOwnGuiWineActive = False
 				_pendingWineRefocus = False
@@ -647,14 +675,18 @@ def onWineWindowDestroyed(sessionId: int, hwnd: int) -> None:
 				_wineFocusHwnd = 0
 		_stateVersion += 1
 	_notifyInputHookCapture()
+	if releasedForeground:
+		_notifyAtspiForegroundReleased()
 
 
 def onSessionClosed(sessionId: int) -> None:
 	global _wineForegroundActive, _preOwnGuiWineActive, _pendingWineRefocus
 	global _wineForegroundSessionId, _wineForegroundHwnd, _wineFocusHwnd
 	global _stateVersion
+	releasedForeground = False
 	with _lock:
 		if _wineForegroundSessionId == sessionId:
+			releasedForeground = _wineForegroundActive
 			_wineForegroundActive = False
 			_preOwnGuiWineActive = False
 			_pendingWineRefocus = False
@@ -663,6 +695,8 @@ def onSessionClosed(sessionId: int) -> None:
 			_wineFocusHwnd = 0
 		_stateVersion += 1
 	_notifyInputHookCapture()
+	if releasedForeground:
+		_notifyAtspiForegroundReleased()
 
 
 def onAtspiNativeWindowActivated(pid: int | None) -> None:
@@ -764,16 +798,236 @@ def resolveRelation(relation: Any) -> dict[str, Any] | None:
 	return None
 
 
+def _readGamescopeFocus(root: Any, focusedAtom: Any, focusableAtom: Any) -> tuple[int | None, int | None]:
+	"""Return ``(windowId, pid)`` from Gamescope's X11 root focus properties."""
+	from Xlib import X
+
+	focused = root.get_full_property(focusedAtom, X.AnyPropertyType)
+	if not focused or not focused.value:
+		return None, None
+	winId = int(focused.value[0])
+	if not winId:
+		return 0, None
+	focusable = root.get_full_property(focusableAtom, X.AnyPropertyType)
+	values = list(focusable.value) if focusable and focusable.value else []
+	for i in range(0, len(values) - 2, 3):
+		if int(values[i]) == winId:
+			pid = int(values[i + 2])
+			return winId, (pid if pid > 0 else None)
+	return winId, None
+
+
+def _gamescopeFocusedPid(d: Any, root: Any) -> int | None:
+	"""Return the PID of Gamescope's currently focused window, or ``None``."""
+	focusedAtom = d.intern_atom("GAMESCOPE_FOCUSED_WINDOW", True)
+	focusableAtom = d.intern_atom("GAMESCOPE_FOCUSABLE_WINDOWS", True)
+	if not focusedAtom or not focusableAtom:
+		return None
+	_, pid = _readGamescopeFocus(root, focusedAtom, focusableAtom)
+	return pid
+
+
+def _enqueueGamescopeFocusPid(pid: int) -> None:
+	import queueHandler
+
+	queueHandler.queueFunction(queueHandler.eventQueue, _onGamescopeFocusPid, pid)
+
+
+def _onGamescopeFocusPid(pid: int) -> None:
+	"""Update Wine arbitration or native AT-SPI focus after a Gamescope switch."""
+	with _lock:
+		if not _initialized:
+			return
+	if pid <= 0:
+		return
+	if isWineLinuxPid(pid):
+		refocusWineIfActive()
+		_scheduleRefocusWine()
+		return
+	onAtspiNativeWindowActivated(pid)
+	try:
+		import eventHandler
+
+		from ..atspi import handler as atspiHandler
+
+		client = atspiHandler.client()
+		if client is None:
+			return
+		for app in atspiHandler.applications():
+			try:
+				if atspiHandler.processIDOf(app) != pid:
+					continue
+				windows = list(client.children(app))
+			except Exception:
+				log.debug("Gamescope AT-SPI app lookup failed for pid %d", pid, exc_info=True)
+				continue
+			if not windows:
+				return
+
+			def _isActiveWindow(win: Any, _client: Any = client) -> bool:
+				try:
+					return "active" in _client.states(win)
+				except Exception:  # noqa: BLE001
+					return False
+
+			for win in sorted(windows, key=lambda w: not _isActiveWindow(w)):
+				try:
+					node = atspiHandler._focusIn(win)
+				except Exception:  # noqa: BLE001
+					node = None
+				if node is not None:
+					eventHandler.queueEvent("gainFocus", atspiHandler.getObject(node))
+					return
+			eventHandler.queueEvent("gainFocus", atspiHandler.getObject(windows[0]))
+			return
+	except Exception:
+		log.debug("Gamescope native focus follow failed for pid %d", pid, exc_info=True)
+
+
+def _drainGamescopePropertyEvents(
+	d: Any,
+	stopEvent: threading.Event,
+	focusedAtom: Any,
+	focusableAtom: Any,
+) -> bool:
+	"""Drain queued X11 events, pulling one first when the queue appears empty."""
+	from Xlib import X
+
+	changed = False
+	if not d.pending_events() and not stopEvent.is_set():
+		event = d.next_event()
+		if event.type == X.PropertyNotify and event.atom in (focusedAtom, focusableAtom):
+			changed = True
+	while not stopEvent.is_set() and d.pending_events():
+		event = d.next_event()
+		if event.type == X.PropertyNotify and event.atom in (focusedAtom, focusableAtom):
+			changed = True
+	return changed
+
+
+def _gamescopeWatchLoop(stopEvent: threading.Event, wakeRead: int) -> None:
+	d: Any = None
+	try:
+		from Xlib import X, display
+
+		d = display.Display(os.environ.get("DISPLAY"))
+		root = d.screen().root
+		focusedAtom = d.intern_atom("GAMESCOPE_FOCUSED_WINDOW")
+		focusableAtom = d.intern_atom("GAMESCOPE_FOCUSABLE_WINDOWS")
+		root.change_attributes(event_mask=X.PropertyChangeMask)
+		d.sync()
+
+		lastWin: int | None = None
+		lastPid: int | None = None
+		winId, pid = _readGamescopeFocus(root, focusedAtom, focusableAtom)
+		lastWin = winId
+		if pid is not None and pid > 0:
+			lastPid = pid
+			_enqueueGamescopeFocusPid(pid)
+
+		while not stopEvent.is_set():
+			if not d.pending_events():
+				rlist = [d.fileno()]
+				if wakeRead >= 0:
+					rlist.append(wakeRead)
+				readable, _, _ = select.select(rlist, [], [], 0.5)
+				if stopEvent.is_set() or (wakeRead >= 0 and wakeRead in readable):
+					break
+				if d.fileno() not in readable:
+					continue
+
+			if not _drainGamescopePropertyEvents(d, stopEvent, focusedAtom, focusableAtom):
+				continue
+			if stopEvent.is_set():
+				break
+			winId, pid = _readGamescopeFocus(root, focusedAtom, focusableAtom)
+			if winId is None:
+				continue
+			if pid is not None and pid > 0 and (winId != lastWin or pid != lastPid):
+				lastWin = winId
+				lastPid = pid
+				_enqueueGamescopeFocusPid(pid)
+			elif winId != lastWin:
+				lastWin = winId
+				lastPid = None
+	except Exception:
+		log.debug("Gamescope focus watcher stopped", exc_info=True)
+	finally:
+		if d is not None:
+			with contextlib.suppress(Exception):
+				d.close()
+		if wakeRead >= 0:
+			with contextlib.suppress(OSError):
+				os.close(wakeRead)
+
+
+def _startGamescopeWatcher() -> None:
+	global _gamescopeWatcherStop, _gamescopeWatcherThread, _gamescopeWakeRead, _gamescopeWakeWrite
+	if _gamescopeWatcherThread is not None and _gamescopeWatcherThread.is_alive():
+		return
+	stopEvent = threading.Event()
+	try:
+		wakeRead, wakeWrite = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+	except OSError:
+		wakeRead, wakeWrite = -1, -1
+	_gamescopeWatcherStop = stopEvent
+	_gamescopeWakeRead = wakeRead
+	_gamescopeWakeWrite = wakeWrite
+	thread = threading.Thread(
+		target=_gamescopeWatchLoop,
+		args=(stopEvent, wakeRead),
+		name="GamescopeFocusWatcher",
+		daemon=True,
+	)
+	try:
+		thread.start()
+	except Exception:
+		log.debug("Could not start Gamescope focus watcher", exc_info=True)
+		_gamescopeWatcherStop = None
+		_gamescopeWatcherThread = None
+		_gamescopeWakeRead = -1
+		_gamescopeWakeWrite = -1
+		for fd in (wakeRead, wakeWrite):
+			if fd >= 0:
+				with contextlib.suppress(OSError):
+					os.close(fd)
+		return
+	_gamescopeWatcherThread = thread
+
+
+def _stopGamescopeWatcher() -> None:
+	global _gamescopeWatcherStop, _gamescopeWatcherThread, _gamescopeWakeRead, _gamescopeWakeWrite
+	stopEvent = _gamescopeWatcherStop
+	thread = _gamescopeWatcherThread
+	wakeWrite = _gamescopeWakeWrite
+	_gamescopeWatcherStop = None
+	_gamescopeWatcherThread = None
+	_gamescopeWakeRead = -1
+	_gamescopeWakeWrite = -1
+	if stopEvent is not None:
+		stopEvent.set()
+	if wakeWrite >= 0:
+		with contextlib.suppress(OSError):
+			os.write(wakeWrite, b"x")
+		with contextlib.suppress(OSError):
+			os.close(wakeWrite)
+	if thread is not None:
+		thread.join(timeout=1.0)
+
+
 def initialize() -> None:
 	global _initialized
 	with _lock:
 		_initialized = True
+	if displayServer.isGamescope() and os.environ.get("DISPLAY"):
+		_startGamescopeWatcher()
 
 
 def terminate() -> None:
 	global _initialized, _wineForegroundActive, _preOwnGuiWineActive, _pendingWineRefocus
 	global _wineForegroundSessionId, _wineForegroundHwnd, _wineFocusHwnd
 	global _nativeFocusedAt, _nativeFocusPid, _stateVersion, _swayTreeCache
+	_stopGamescopeWatcher()
 	_closeXDisplay()
 	with _lock:
 		_initialized = False

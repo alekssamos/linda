@@ -27,6 +27,209 @@ static volatile LONG g_rpc_stop = 0;
 static volatile LONG64 g_vbuf_update_gen = 0;
 static HANDLE g_sys_exit_event = NULL;
 
+#define LINDA_BRIDGE_POLL_TIMER_ID 2u
+#define LINDA_BRIDGE_POLL_MS 500u
+#define BRIDGE_MAX_HANDOFFS 8u
+
+static bool g_switch_to_default_desktop = true;
+static bool g_desktop_worker_mode = false;
+static DWORD g_worker_parent_pid = 0;
+static unsigned int g_worker_handoff = 0;
+static HANDLE g_worker_parent_proc = NULL;
+static HANDLE g_worker_stop_event = NULL;
+static HANDLE g_inst_mutex = NULL;
+static bool g_initial_fg_seen = false;
+
+static bool is_on_winsta0(void) {
+	wchar_t ws_name[128] = L"";
+	DWORD needed = 0;
+	HWINSTA cur_ws = GetProcessWindowStation();
+	if (!cur_ws ||
+	    !GetUserObjectInformationW(cur_ws, UOI_NAME, ws_name, sizeof(ws_name), &needed) ||
+	    _wcsicmp(ws_name, L"WinSta0") != 0) {
+		return false;
+	}
+	return true;
+}
+
+static bool is_on_interactive_desktop(void) {
+	if (!is_on_winsta0()) {
+		return false;
+	}
+	wchar_t desk_name[128] = L"";
+	DWORD needed = 0;
+	HDESK cur_desk = GetThreadDesktop(GetCurrentThreadId());
+	if (!cur_desk ||
+	    !GetUserObjectInformationW(cur_desk, UOI_NAME, desk_name, sizeof(desk_name), &needed) ||
+	    _wcsicmp(desk_name, L"Default") != 0) {
+		return false;
+	}
+	return true;
+}
+
+static bool ensure_interactive_desktop(void) {
+	if (!is_on_winsta0()) {
+		HWINSTA ws = OpenWindowStationW(L"WinSta0", FALSE, WINSTA_ALL_ACCESS);
+		if (!ws) {
+			ws = OpenWindowStationW(L"WinSta0", FALSE, MAXIMUM_ALLOWED);
+		}
+		if (ws) {
+			if (!SetProcessWindowStation(ws)) {
+				CloseWindowStation(ws);
+			}
+		}
+		if (!is_on_winsta0()) {
+			return false;
+		}
+	}
+
+	HDESK desk = OpenDesktopW(
+		L"Default",
+		0,
+		FALSE,
+		DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS | DESKTOP_READOBJECTS | DESKTOP_ENUMERATE |
+			DESKTOP_HOOKCONTROL
+	);
+	if (!desk) {
+		desk = OpenDesktopW(L"Default", 0, FALSE, MAXIMUM_ALLOWED);
+	}
+	if (desk) {
+		SetThreadDesktop(desk);
+		CloseDesktop(desk);
+	}
+	return is_on_interactive_desktop();
+}
+
+static HANDLE acquire_desktop_bridge_mutex(void) {
+	HWND desk_hwnd = GetDesktopWindow();
+	wchar_t desk_name[64] = L"Default";
+	DWORD needed = 0;
+	HDESK cur_desk = GetThreadDesktop(GetCurrentThreadId());
+	if (cur_desk) {
+		GetUserObjectInformationW(cur_desk, UOI_NAME, desk_name, sizeof(desk_name), &needed);
+		desk_name[63] = L'\0';
+	}
+	for (wchar_t *p = desk_name; *p; ++p) {
+		if (*p == L'\\' || *p == L'/') {
+			*p = L'_';
+		}
+	}
+	wchar_t mtx_name[160];
+	_snwprintf(
+		mtx_name,
+		160,
+		L"Local\\LindaWineBridgeInstance.%ls.%llx",
+		desk_name,
+		(unsigned long long)(uintptr_t)desk_hwnd
+	);
+	mtx_name[159] = L'\0';
+	HANDLE mtx = CreateMutexW(NULL, FALSE, mtx_name);
+	if (mtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+		CloseHandle(mtx);
+		return NULL;
+	}
+	return mtx;
+}
+
+static BOOL CALLBACK enum_find_sink_cb(HWND hwnd, LPARAM lp) {
+	wchar_t cls[64] = L"";
+	if (GetClassNameW(hwnd, cls, 64) > 0 && wcscmp(cls, LINDA_SINK_WINDOW_CLASS) == 0) {
+		*(bool *)lp = true;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static bool desktop_has_sink_window(HDESK desk) {
+	if (!desk) {
+		return false;
+	}
+	bool found = false;
+	EnumDesktopWindows(desk, enum_find_sink_cb, (LPARAM)&found);
+	return found;
+}
+
+static bool default_desktop_lacks_sink(void) {
+	HDESK own_desk = GetThreadDesktop(GetCurrentThreadId());
+	if (own_desk && !desktop_has_sink_window(own_desk)) {
+		return true;
+	}
+	HDESK cur_default = OpenDesktopW(L"Default", 0, FALSE, DESKTOP_ENUMERATE | DESKTOP_READOBJECTS);
+	if (!cur_default) {
+		return FindWindowW(LINDA_SINK_WINDOW_CLASS, NULL) == NULL;
+	}
+	bool has_sink = desktop_has_sink_window(cur_default);
+	CloseDesktop(cur_default);
+	return !has_sink;
+}
+
+static bool spawn_bridge_worker_child(
+	DWORD parent_pid,
+	unsigned int handoff,
+	HANDLE *out_proc,
+	HANDLE *out_stop_evt
+) {
+	if (out_proc) {
+		*out_proc = NULL;
+	}
+	if (out_stop_evt) {
+		*out_stop_evt = NULL;
+	}
+	wchar_t exe_path[MAX_PATH];
+	DWORD n = GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH) {
+		return false;
+	}
+	HANDLE stop_evt = NULL;
+	if (parent_pid != 0 && out_stop_evt != NULL) {
+		wchar_t stop_name[128];
+		_snwprintf(stop_name, 128, L"Local\\LindaWineBridgeWorkerStop.%lu", (unsigned long)parent_pid);
+		stop_name[127] = L'\0';
+		stop_evt = CreateEventW(NULL, TRUE, FALSE, stop_name);
+		if (!stop_evt) {
+			return false;
+		}
+		ResetEvent(stop_evt);
+	}
+
+	wchar_t cmd[MAX_PATH + 96];
+	_snwprintf(
+		cmd,
+		MAX_PATH + 96,
+		L"\"%ls\" --desktop-worker --parent-pid %lu --handoff %u",
+		exe_path,
+		(unsigned long)parent_pid,
+		handoff
+	);
+	cmd[MAX_PATH + 95] = L'\0';
+
+	wchar_t desktop[] = L"WinSta0\\Default";
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	si.lpDesktop = desktop;
+	if (!CreateProcessW(exe_path, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		if (stop_evt) {
+			CloseHandle(stop_evt);
+		}
+		return false;
+	}
+	CloseHandle(pi.hThread);
+	if (out_proc) {
+		*out_proc = pi.hProcess;
+	} else {
+		CloseHandle(pi.hProcess);
+	}
+	if (out_stop_evt) {
+		*out_stop_evt = stop_evt;
+	} else if (stop_evt) {
+		CloseHandle(stop_evt);
+	}
+	return true;
+}
+
 #define MAX_PROC_CACHE 256u
 #define MAX_HOOK_TIDS 256u
 #define MAX_UIA_SLOTS 32u
@@ -168,9 +371,7 @@ bool bridge_is_hwnd_password(HWND hwnd) {
 	GetClassNameW(hwnd, raw_cls, 64);
 	char cls[BRIDGE_CLASS_MAX];
 	bridge_normalize_class_name(raw_cls, cls, sizeof(cls));
-	if (_stricmp(cls, "Edit") == 0 || _stricmp(cls, "RICHEDIT50W") == 0 ||
-		_stricmp(cls, "RichEdit20W") == 0 || _stricmp(cls, "RichEdit20A") == 0 ||
-		_stricmp(cls, "RichEdit") == 0) {
+	if (_stricmp(cls, "Edit") == 0 || _strnicmp(cls, "RichEdit", 8) == 0) {
 		DWORD_PTR pw_char = 0;
 		if (SendMessageTimeoutW(hwnd, EM_GETPASSWORDCHAR, 0, 0, SMTO_ABORTIFHUNG, 150, &pw_char) &&
 			pw_char != 0) {
@@ -625,7 +826,8 @@ static BOOL CALLBACK poke_thread_wnd_cb(HWND hwnd, LPARAM lParam) {
 
 /* A hook on a thread that has ended went with it, so its slot is only cleared */
 static void clear_hook64_slot(size_t i, bool unhook) {
-	if (unhook && g_hook64_slots[i].hhook) {
+	if (unhook && g_hook64_slots[i].hhook && !handle_signaled(g_sys_exit_event) &&
+		!handle_signaled(g_hook64_slots[i].thread)) {
 		UnhookWindowsHookEx(g_hook64_slots[i].hhook);
 	}
 	if (g_hook64_slots[i].thread) {
@@ -2314,6 +2516,9 @@ static LRESULT CALLBACK vbuf_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
 static DWORD WINAPI vbuf_thread_proc(LPVOID param) {
 	HINSTANCE hinst = (HINSTANCE)param;
+	if (g_switch_to_default_desktop || !is_on_winsta0()) {
+		ensure_interactive_desktop();
+	}
 	HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	WNDCLASSEXW wc;
 	memset(&wc, 0, sizeof(wc));
@@ -2874,6 +3079,39 @@ static LRESULT CALLBACK sink_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 		PostQuitMessage(0);
 		return 0;
 	}
+	if (msg == WM_TIMER && wParam == LINDA_BRIDGE_POLL_TIMER_ID) {
+		if (!g_ipc_client) {
+			return 0;
+		}
+		events_poll_foreground_alive();
+		if (!g_initial_fg_seen) {
+			HWND fg = GetForegroundWindow();
+			if (fg && IsWindow(fg)) {
+				g_initial_fg_seen = true;
+				events_emit_foreground(fg);
+				GUITHREADINFO gti;
+				memset(&gti, 0, sizeof(gti));
+				gti.cbSize = sizeof(gti);
+				DWORD tid = GetWindowThreadProcessId(fg, NULL);
+				if (tid && GetGUIThreadInfo(tid, &gti) && gti.hwndFocus && IsWindow(gti.hwndFocus)) {
+					events_emit_focus_hwnd(gti.hwndFocus, OBJID_CLIENT, 0);
+				}
+			}
+		}
+		if (g_desktop_worker_mode && g_worker_handoff < BRIDGE_MAX_HANDOFFS && default_desktop_lacks_sink()) {
+			if (g_inst_mutex) {
+				CloseHandle(g_inst_mutex);
+				g_inst_mutex = NULL;
+			}
+			if (spawn_bridge_worker_child(g_worker_parent_pid, g_worker_handoff + 1, NULL, NULL)) {
+				KillTimer(hwnd, LINDA_BRIDGE_POLL_TIMER_ID);
+				PostQuitMessage(0);
+				return 0;
+			}
+			g_inst_mutex = acquire_desktop_bridge_mutex();
+		}
+		return 0;
+	}
 	if (msg == WM_LINDA_DEFERRED_UIA_EV && lParam != 0) {
 		linda_hook_uia_msg_t *ev = (linda_hook_uia_msg_t *)lParam;
 		events_handle_hook_uia(ev);
@@ -3009,10 +3247,44 @@ static void spawn_sibling_ncalrpc_host(void) {
 	}
 }
 
+static void close_bridge_worker_handles(void) {
+	if (g_inst_mutex) {
+		CloseHandle(g_inst_mutex);
+		g_inst_mutex = NULL;
+	}
+	if (g_worker_stop_event) {
+		CloseHandle(g_worker_stop_event);
+		g_worker_stop_event = NULL;
+	}
+	if (g_worker_parent_proc) {
+		CloseHandle(g_worker_parent_proc);
+		g_worker_parent_proc = NULL;
+	}
+}
+
 static int bridge_run(HINSTANCE hInstance) {
-	HANDLE inst_mutex = CreateMutexW(NULL, FALSE, L"Local\\LindaWineBridgeInstance");
-	if (inst_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-		CloseHandle(inst_mutex);
+	if ((g_switch_to_default_desktop || !is_on_winsta0()) && !ensure_interactive_desktop()) {
+		return 1;
+	}
+	if (g_worker_parent_pid != 0) {
+		g_worker_parent_proc = OpenProcess(SYNCHRONIZE, FALSE, g_worker_parent_pid);
+		if (!g_worker_parent_proc) {
+			return 0;
+		}
+		wchar_t stop_name[128];
+		_snwprintf(
+			stop_name, 128, L"Local\\LindaWineBridgeWorkerStop.%lu", (unsigned long)g_worker_parent_pid
+		);
+		stop_name[127] = L'\0';
+		g_worker_stop_event = CreateEventW(NULL, TRUE, FALSE, stop_name);
+		if (g_worker_stop_event && WaitForSingleObject(g_worker_stop_event, 0) == WAIT_OBJECT_0) {
+			close_bridge_worker_handles();
+			return 0;
+		}
+	}
+	g_inst_mutex = acquire_desktop_bridge_mutex();
+	if (!g_inst_mutex) {
+		close_bridge_worker_handles();
 		return 0;
 	}
 
@@ -3049,9 +3321,10 @@ static int bridge_run(HINSTANCE hInstance) {
 		uia_shutdown();
 		obj_cache_shutdown();
 		if (SUCCEEDED(hr_co)) CoUninitialize();
-		if (inst_mutex) CloseHandle(inst_mutex);
+		close_bridge_worker_handles();
 		return 1;
 	}
+	SetTimer(g_sink_hwnd, LINDA_BRIDGE_POLL_TIMER_ID, LINDA_BRIDGE_POLL_MS, NULL);
 
 	InitializeCriticalSection(&g_vbuf_reply_cs);
 	InterlockedExchange(&g_vbuf_reply_cs_init, 1);
@@ -3081,6 +3354,7 @@ static int bridge_run(HINSTANCE hInstance) {
 			g_vbuf_ready_event = NULL;
 		}
 		browse_bridge_shutdown();
+		KillTimer(g_sink_hwnd, LINDA_BRIDGE_POLL_TIMER_ID);
 		DestroyWindow(g_sink_hwnd);
 		g_sink_hwnd = NULL;
 		if (InterlockedCompareExchange(&g_vbuf_reply_cs_init, 0, 1) == 1) {
@@ -3089,7 +3363,7 @@ static int bridge_run(HINSTANCE hInstance) {
 		uia_shutdown();
 		obj_cache_shutdown();
 		if (SUCCEEDED(hr_co)) CoUninitialize();
-		if (inst_mutex) CloseHandle(inst_mutex);
+		close_bridge_worker_handles();
 		return 2;
 	}
 	linda_ipc_config_t cfg;
@@ -3112,6 +3386,7 @@ static int bridge_run(HINSTANCE hInstance) {
 			g_vbuf_ready_event = NULL;
 		}
 		browse_bridge_shutdown();
+		KillTimer(g_sink_hwnd, LINDA_BRIDGE_POLL_TIMER_ID);
 		DestroyWindow(g_sink_hwnd);
 		g_sink_hwnd = NULL;
 		if (InterlockedCompareExchange(&g_vbuf_reply_cs_init, 0, 1) == 1) {
@@ -3120,7 +3395,7 @@ static int bridge_run(HINSTANCE hInstance) {
 		uia_shutdown();
 		obj_cache_shutdown();
 		if (SUCCEEDED(hr_co)) CoUninitialize();
-		if (inst_mutex) CloseHandle(inst_mutex);
+		close_bridge_worker_handles();
 		return 3;
 	}
 	g_session_id = linda_ipc_session_id(g_ipc_client);
@@ -3153,8 +3428,10 @@ static int bridge_run(HINSTANCE hInstance) {
 	}
 
 	/* Emit initial foreground + focus state if a Wine window is already active */
+	g_initial_fg_seen = false;
 	HWND init_fg = GetForegroundWindow();
 	if (init_fg && IsWindow(init_fg)) {
+		g_initial_fg_seen = true;
 		events_emit_foreground(init_fg);
 		GUITHREADINFO gti;
 		memset(&gti, 0, sizeof(gti));
@@ -3165,7 +3442,18 @@ static int bridge_run(HINSTANCE hInstance) {
 		}
 	}
 
+	HANDLE waits[3];
+	DWORD n_waits = 0;
 	if (g_sys_exit_event) {
+		waits[n_waits++] = g_sys_exit_event;
+	}
+	if (g_worker_stop_event) {
+		waits[n_waits++] = g_worker_stop_event;
+	}
+	if (g_worker_parent_proc) {
+		waits[n_waits++] = g_worker_parent_proc;
+	}
+	if (n_waits > 0) {
 		bool running = true;
 		while (running) {
 			MSG msg;
@@ -3180,8 +3468,8 @@ static int bridge_run(HINSTANCE hInstance) {
 			if (!running) {
 				break;
 			}
-			DWORD wr = MsgWaitForMultipleObjects(1, &g_sys_exit_event, FALSE, INFINITE, QS_ALLINPUT);
-			if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED) {
+			DWORD wr = MsgWaitForMultipleObjects(n_waits, waits, FALSE, INFINITE, QS_ALLINPUT);
+			if (wr < WAIT_OBJECT_0 + n_waits || wr == WAIT_FAILED) {
 				break;
 			}
 		}
@@ -3232,6 +3520,7 @@ static int bridge_run(HINSTANCE hInstance) {
 		g_hook64_mod = NULL;
 	}
 	if (g_sink_hwnd) {
+		KillTimer(g_sink_hwnd, LINDA_BRIDGE_POLL_TIMER_ID);
 		MSG drain;
 		while (PeekMessageW(&drain, g_sink_hwnd, WM_LINDA_RPC, WM_LINDA_RPC, PM_REMOVE)) {
 			pending_rpc_t *rpc = (pending_rpc_t *)drain.lParam;
@@ -3293,15 +3582,16 @@ static int bridge_run(HINSTANCE hInstance) {
 	if (SUCCEEDED(hr_co)) {
 		CoUninitialize();
 	}
-	if (inst_mutex) {
-		CloseHandle(inst_mutex);
-	}
+	close_bridge_worker_handles();
 	return 0;
 }
 
 static HINSTANCE g_service_hinst = NULL;
 static SERVICE_STATUS_HANDLE g_service_status_handle = NULL;
 static SERVICE_STATUS g_service_status;
+static HANDLE g_service_stop_event = NULL;
+static HANDLE g_service_worker_proc = NULL;
+static HANDLE g_service_worker_stop = NULL;
 
 static void bridge_report_service_state(DWORD state, DWORD exit_code, DWORD wait_hint) {
 	if (!g_service_status_handle) {
@@ -3319,6 +3609,12 @@ static void bridge_report_service_state(DWORD state, DWORD exit_code, DWORD wait
 static void WINAPI bridge_service_ctrl_handler(DWORD ctrl) {
 	if (ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN) {
 		bridge_report_service_state(SERVICE_STOP_PENDING, 0, 2000);
+		if (g_service_worker_stop) {
+			SetEvent(g_service_worker_stop);
+		}
+		if (g_service_stop_event) {
+			SetEvent(g_service_stop_event);
+		}
 		if (g_sink_hwnd) {
 			PostMessageW(g_sink_hwnd, WM_APP + 111, 0, 0);
 		} else if (g_sta_thread_id) {
@@ -3335,17 +3631,93 @@ static void WINAPI bridge_service_main(DWORD argc, LPWSTR *argv) {
 		return;
 	}
 	memset(&g_service_status, 0, sizeof(g_service_status));
+	g_service_stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!g_service_stop_event) {
+		bridge_report_service_state(SERVICE_STOPPED, ERROR_OUTOFMEMORY, 0);
+		return;
+	}
 	bridge_report_service_state(SERVICE_RUNNING, 0, 0);
-	int rc = bridge_run(g_service_hinst ? g_service_hinst : GetModuleHandleW(NULL));
+	bool spawned = spawn_bridge_worker_child(
+		GetCurrentProcessId(), 0, &g_service_worker_proc, &g_service_worker_stop
+	);
+	int rc = 0;
+	if (spawned) {
+		WaitForSingleObject(g_service_stop_event, INFINITE);
+		if (g_service_worker_stop) {
+			SetEvent(g_service_worker_stop);
+		}
+		if (g_service_worker_proc) {
+			WaitForSingleObject(g_service_worker_proc, 2000);
+			CloseHandle(g_service_worker_proc);
+			g_service_worker_proc = NULL;
+		}
+		if (g_service_worker_stop) {
+			CloseHandle(g_service_worker_stop);
+			g_service_worker_stop = NULL;
+		}
+	} else {
+		rc = bridge_run(g_service_hinst ? g_service_hinst : GetModuleHandleW(NULL));
+	}
+	CloseHandle(g_service_stop_event);
+	g_service_stop_event = NULL;
 	bridge_report_service_state(SERVICE_STOPPED, (rc == 0) ? 0 : ERROR_SERVICE_SPECIFIC_ERROR, 0);
+}
+
+static bool cmdline_has_flag(const wchar_t *cmdline, const wchar_t *flag) {
+	if (!cmdline || !flag) {
+		return false;
+	}
+	size_t flen = wcslen(flag);
+	const wchar_t *p = wcsstr(cmdline, flag);
+	while (p) {
+		if ((p == cmdline || p[-1] == L' ' || p[-1] == L'\t') &&
+		    (p[flen] == L'\0' || p[flen] == L' ' || p[flen] == L'\t' || p[flen] == L'=')) {
+			return true;
+		}
+		p = wcsstr(p + flen, flag);
+	}
+	return false;
+}
+
+static bool cmdline_has_u32_flag(const wchar_t *cmdline, const wchar_t *flag, unsigned long *out_val) {
+	if (!cmdline || !flag || !out_val) {
+		return false;
+	}
+	size_t flen = wcslen(flag);
+	const wchar_t *p = wcsstr(cmdline, flag);
+	while (p) {
+		if ((p == cmdline || p[-1] == L' ' || p[-1] == L'\t') &&
+		    (p[flen] == L' ' || p[flen] == L'\t' || p[flen] == L'=')) {
+			const wchar_t *v = p + flen;
+			while (*v == L' ' || *v == L'\t' || *v == L'=') {
+				++v;
+			}
+			if (*v >= L'0' && *v <= L'9') {
+				*out_val = wcstoul(v, NULL, 10);
+				return true;
+			}
+		}
+		p = wcsstr(p + flen, flag);
+	}
+	return false;
 }
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
 	(void)hPrevInstance;
 	(void)nCmdShow;
-	bool service_mode = (lpCmdLine && wcsstr(lpCmdLine, L"--service") != NULL);
-	bool system_mode = (lpCmdLine && wcsstr(lpCmdLine, L"--system") != NULL);
-	bool with_ncalrpc = (lpCmdLine && wcsstr(lpCmdLine, L"--with-ncalrpc") != NULL);
+	bool service_mode = cmdline_has_flag(lpCmdLine, L"--service");
+	bool system_mode = cmdline_has_flag(lpCmdLine, L"--system");
+	bool desktop_worker_mode = cmdline_has_flag(lpCmdLine, L"--desktop-worker");
+	bool with_ncalrpc = cmdline_has_flag(lpCmdLine, L"--with-ncalrpc");
+	unsigned long val = 0;
+	if (cmdline_has_u32_flag(lpCmdLine, L"--parent-pid", &val)) {
+		g_worker_parent_pid = (DWORD)val;
+	}
+	if (cmdline_has_u32_flag(lpCmdLine, L"--handoff", &val)) {
+		g_worker_handoff = (unsigned int)val;
+	}
+	g_desktop_worker_mode = desktop_worker_mode;
+	g_switch_to_default_desktop = !system_mode;
 	if (service_mode) {
 		g_service_hinst = hInstance;
 		static wchar_t svc_name[] = L"LindaWineBridge";
@@ -3360,7 +3732,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 			return 1;
 		}
 	}
-	if (system_mode) {
+	if (system_mode || desktop_worker_mode) {
 		/* Mark as Wine system process before creating windows so Proton's launch wrapper
 		 * and wineserver -w never wait on Linda once the game exits (issue #107). */
 		g_sys_exit_event = linda_wine_make_process_system();

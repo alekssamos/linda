@@ -23,20 +23,22 @@ def getSpeechSequenceWithLangs(speechSequence: SpeechSequence) -> SpeechSequence
 	curSynth = synthDriverHandler.getSynth()
 	filteredSpeechSequence = list()  # noqa: C408
 	for index, item in enumerate(speechSequence):
+		langToReport = (
+			getLangToReport(item.lang) if isinstance(item, LangChangeCommand) and not item.isDefault else None
+		)
 		if (
-			not isinstance(item, LangChangeCommand)
-			or item.isDefault
-			or getLangToReport(item.lang) == speech._speechState.lastReportedLanguage
+			not langToReport
+			or langToReport == speech._speechState.lastReportedLanguage
 			or index == len(speechSequence) - 1
 		):
 			filteredSpeechSequence.append(item)
 			continue
-		langDesc = languageHandler.getLanguageDescription(getLangToReport(item.lang))
+		langDesc = languageHandler.getLanguageDescription(langToReport)
 		if langDesc is None:
-			langDesc = getLangToReport(item.lang)
+			langDesc = langToReport
 		# Ensure that the language description is pronnounced in the default language.
 		filteredSpeechSequence.append(LangChangeCommand(None))
-		if shouldReportNotSupported() and not curSynth.languageIsSupported(getLangToReport(item.lang)):
+		if shouldReportNotSupported() and not curSynth.languageIsSupported(langToReport):
 			if config.conf["speech"]["reportNotSupportedLanguage"] == ReportNotSupportedLanguage.SPEECH.value:
 				filteredSpeechSequence.append(
 					# Translators: Reported when the language of the text being read is not supported by the current synthesizer.
@@ -47,7 +49,7 @@ def getSpeechSequenceWithLangs(speechSequence: SpeechSequence) -> SpeechSequence
 				filteredSpeechSequence.append(BeepCommand(500, 50))
 		elif config.conf["speech"]["reportLanguage"]:
 			filteredSpeechSequence.append(langDesc)
-		speech._speechState.lastReportedLanguage = getLangToReport(item.lang)
+		speech._speechState.lastReportedLanguage = langToReport
 		filteredSpeechSequence.append(item)
 	return filteredSpeechSequence
 
@@ -70,7 +72,7 @@ def shouldReportNotSupported() -> bool:
 	)
 
 
-def getLangToReport(lang: str) -> str:
+def getLangToReport(lang: str) -> str | None:
 	"""Gets the language to report by NVDA, according to speech settings.
 
 	:param lang: A language code corresponding to the text been read.
@@ -79,6 +81,10 @@ def getLangToReport(lang: str) -> str:
 	# Ensure the language is in a standard form of xx[_YY],
 	# E.g. en_AU rather than en-au.
 	lang = languageHandler.normalizeLanguage(lang)
-	if config.conf["speech"]["autoLanguageSwitching"] and not config.conf["speech"]["autoDialectSwitching"]:
+	if (
+		lang
+		and config.conf["speech"]["autoLanguageSwitching"]
+		and not config.conf["speech"]["autoDialectSwitching"]
+	):
 		return lang.split("_")[0]
 	return lang

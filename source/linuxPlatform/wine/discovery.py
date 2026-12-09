@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 	from .server import WineBridgeServer
 
 SCAN_INTERVAL = 0.25
+IDLE_SCAN_INTERVAL = 1.5
 SETUP_SERVICE_GRACE = 2.5
 IDLE_CLEANUP_GRACE = 5.0
 SHORT_LIVED_HELPER_SEC = 2.0
@@ -181,14 +182,17 @@ def _readLinkSafe(path: str) -> str:
 		return ""
 
 
-def _readStatState(pid: int) -> str | None:
+def _readStatInfo(pid: int) -> tuple[str, bytes] | None:
 	raw = _readBytes(f"/proc/{pid}/stat")
 	if not raw:
 		return None
-	tail = raw.rpartition(b")")[2].split()
-	if not tail:
+	rparen = raw.rfind(b")")
+	if rparen < 0:
 		return None
-	return tail[0].decode("ascii", errors="replace")
+	tail = raw[rparen + 1 :].split()
+	if len(tail) < 20:
+		return None
+	return tail[0].decode("ascii", errors="replace"), tail[19]
 
 
 def _parseEnviron(raw: bytes | None) -> dict[str, str]:
@@ -710,6 +714,8 @@ class WinePrefixDiscovery:
 		self._loggedMissingAssets = False
 		self._knownAssetHashes: set[str] = set()
 		self._statPrefixCache: dict[tuple[int, int], str] = {}
+		self._nonWineCache: dict[int, tuple[bytes, str, str]] = {}
+		self._hasActiveWine = False
 
 	def start(self) -> None:
 		with self._lock:
@@ -820,7 +826,8 @@ class WinePrefixDiscovery:
 				self.scanOnce()
 			except Exception as e:  # noqa: BLE001
 				log.debugWarning(f"Wine prefix discovery scan error: {e}")
-			self._wakeEvent.wait(SCAN_INTERVAL)
+			interval = SCAN_INTERVAL if (self._hasActiveWine or self._managed) else IDLE_SCAN_INTERVAL
+			self._wakeEvent.wait(interval)
 
 	def _scanProc(self) -> list[_ProcEntry]:
 		uid = os.getuid()
@@ -834,6 +841,7 @@ class WinePrefixDiscovery:
 		except OSError:
 			return entries
 
+		livePids: set[int] = set()
 		for name in procNames:
 			if not name.isdigit():
 				continue
@@ -846,20 +854,46 @@ class WinePrefixDiscovery:
 					continue
 			except OSError:
 				continue
-			state = _readStatState(pid)
-			if state is None or state in ("Z", "X"):
+			statInfo = _readStatInfo(pid)
+			if statInfo is None:
 				continue
+			state, startTime = statInfo
+			if state in ("Z", "X"):
+				continue
+			livePids.add(pid)
 			commBytes = _readBytes(f"{procDir}/comm")
 			comm = commBytes.decode("utf-8", errors="surrogateescape").rstrip("\n") if commBytes else ""
 			exe = _readLinkSafe(f"{procDir}/exe")
+			cacheKey = (startTime, comm, exe)
+			if self._nonWineCache.get(pid) == cacheKey:
+				continue
+			self._nonWineCache.pop(pid, None)
 			cmdline = _parseCmdline(_readBytes(f"{procDir}/cmdline"))
-			rawEnv = _readBytes(f"{procDir}/environ")
-			envReadable = rawEnv is not None
-			env = _parseEnviron(rawEnv)
 
 			lindaExe = _extractLindaExe(cmdline, comm)
+			exeBase = os.path.basename(exe).lower()
+			commLow = comm.lower()
+			exeLow = exe.lower()
+			needsEnv = (
+				lindaExe is not None
+				or commLow == "wineserver"
+				or commLow in _WINE_CLIENT_COMMS
+				or exeBase.startswith("wine")
+				or "/proton" in exeLow
+				or "/runners/wine" in exeLow
+				or any(arg.lower().endswith(".exe") for arg in cmdline)
+			)
+			if needsEnv:
+				rawEnv = _readBytes(f"{procDir}/environ")
+				envReadable = rawEnv is not None
+				env = _parseEnviron(rawEnv)
+			else:
+				envReadable = True
+				env = {}
+
 			isWine, isWineserver = _isWineProcess(comm, exe, cmdline, env, envReadable=envReadable)
 			if not isWine and lindaExe is None:
+				self._nonWineCache[pid] = cacheKey
 				continue
 			mntNs = _readLinkSafe(f"{procDir}/ns/mnt") or None
 			entries.append(
@@ -875,10 +909,16 @@ class WinePrefixDiscovery:
 					envReadable=envReadable,
 				)
 			)
+		for cachedPid in list(self._nonWineCache):
+			if cachedPid not in livePids:
+				del self._nonWineCache[cachedPid]
 		return entries
 
 	def _discoverPrefixes(self) -> list[DiscoveredPrefix]:
 		entries = self._scanProc()
+		self._hasActiveWine = bool(entries)
+		if not entries:
+			return []
 		wineserverPids = [e.pid for e in entries if e.isWineserver]
 		liveSocketStats, wsToStat = _liveWineServerSocketStats(wineserverPids)
 		activeWinPid = _activeWindowPid()

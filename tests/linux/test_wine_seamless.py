@@ -55,6 +55,7 @@ import braille
 import braille.extensions
 import globalPluginHandler
 from braille.display import DisplayDimensions
+from linuxPlatform.wine import manager as wineManager
 from linuxPlatform.wine import server as wineServer
 
 
@@ -87,17 +88,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	def _writeLoop(self) -> None:
 		while not self._stop.is_set():
-			sessions = [
-				{
-					"sessionId": s.sessionId,
-					"prefixId": s.prefixId,
-					"arch": s.arch,
-					"exeName": s.exeName,
-					"winePid": s.winePid,
-				}
-				for s in wineServer.getSessions()
-				if not s.isClosed()
-			]
+			sessions = []
+			for s in wineServer.getSessions():
+				if s.isClosed():
+					continue
+				st = wineManager._sessions.get(s.sessionId)
+				sessions.append(
+					{
+						"sessionId": s.sessionId,
+						"prefixId": s.prefixId,
+						"arch": s.arch,
+						"exeName": s.exeName,
+						"winePid": s.winePid,
+						"foregroundHwnd": st.foregroundHwnd if st is not None else 0,
+						"foregroundActive": st.foregroundActive if st is not None else False,
+					}
+				)
 			tmp = self._statusPath.with_suffix(".tmp")
 			try:
 				tmp.write_text(json.dumps({"sessions": sessions}), encoding="utf-8")
@@ -3246,3 +3252,341 @@ def test_sentinelWindowSurvivesExplorerRestartAndSystemHostLaunch(
 			_killWineserver(prefix)
 			desktop.close()
 			nvda.assertClean()
+
+
+def test_serviceModeSessionSelectionFallsBackToForegroundSession() -> None:
+	"""Verify manager selects active foreground sessions over an idle primary session."""
+	import builtins
+	import gettext
+	from unittest import mock
+
+	if not all(k in builtins.__dict__ for k in ("_", "pgettext", "ngettext", "npgettext")):
+		gettext.NullTranslations().install(names=["pgettext", "npgettext", "ngettext"])
+	_ensureSourceOnPath()
+	from linuxPlatform.wine import manager as wineManager
+
+	origSessions = dict(wineManager._sessions)
+	origLastActive = wineManager._lastActiveSessionId
+	s1 = mock.Mock(sessionId=1, winePid=0, isClosed=lambda: False)
+	s2 = mock.Mock(sessionId=2, winePid=0, isClosed=lambda: False)
+	try:
+		with wineManager._lock:
+			wineManager._sessions.clear()
+			wineManager._sessions[1] = wineManager.BridgeSessionState(
+				sessionId=1,
+				session=s1,
+				foregroundActive=False,
+				foregroundHwnd=0,
+				focusedSnapshot=None,
+			)
+			wineManager._sessions[2] = wineManager.BridgeSessionState(
+				sessionId=2,
+				session=s2,
+				foregroundActive=True,
+				foregroundHwnd=0x400F2,
+				focusedSnapshot=None,
+			)
+			wineManager._lastActiveSessionId = 1
+
+		with mock.patch.object(wineManager.wineServer, "getSessions", return_value=[s1, s2]):
+			assert wineManager._selectSessionId() == 2
+
+			with wineManager._lock:
+				wineManager._sessions[2].foregroundActive = False
+				wineManager._sessions[2].foregroundHwnd = 0
+				wineManager._lastActiveSessionId = 1
+
+			with mock.patch.object(
+				wineManager,
+				"_callSession",
+				side_effect=lambda sid, _method, _params: (
+					{
+						"snapshot": {
+							"id": "w:400f2:-4:0",
+							"hwnd": 0x400F2,
+							"role": "BUTTON",
+							"name": "Apply Action",
+						}
+					}
+					if sid == 2
+					else {"snapshot": None}
+				),
+			):
+				snap = wineManager.getFocusedSnapshot()
+			assert snap is not None and snap["hwnd"] == 0x400F2
+			assert wineManager._lastActiveSessionId == 2
+	finally:
+		with wineManager._lock:
+			wineManager._sessions.clear()
+			wineManager._sessions.update(origSessions)
+			wineManager._lastActiveSessionId = origLastActive
+
+
+def _waitForForegroundSession(statusPath: Path, *, timeout: float = 30.0) -> dict:
+	deadline = time.monotonic() + timeout
+	while time.monotonic() < deadline:
+		if statusPath.is_file():
+			try:
+				data = json.loads(statusPath.read_text(encoding="utf-8"))
+				for s in data.get("sessions", []):
+					if s.get("foregroundHwnd") and s.get("foregroundActive"):
+						return s
+			except (OSError, json.JSONDecodeError):
+				pass
+		time.sleep(0.1)
+	raise AssertionError(f"Timed out waiting for foreground bridge session in {statusPath}")
+
+
+def test_serviceModeBridgeTracksForegroundAndSurvivesExplorerRestart(
+	tmp_path: Path,
+	seamlessApps: SeamlessApps,
+) -> None:
+	"""Verify LindaWineBridge --service runs a desktop worker on WinSta0\\Default, tracks
+	foreground windows across explorer.exe restarts, and coexists cleanly with --system
+	(issue #167)."""
+	prefix = tmp_path / "svc-bridge-pfx"
+	d = tmp_path / "svc-bridge-run"
+	d.mkdir()
+	statusPath = d / "status.json"
+	hooks = _prepareHooksDir(d / "hooks")
+
+	rSetup = _runCli(["--setup-wine", str(prefix), "--json"], env=WINE_ENV_DEFAULTS)
+	assert rSetup.returncode == 0, rSetup.stderr
+
+	wineEnv = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(prefix)}
+	rReg = subprocess.run(
+		[
+			"wine",
+			"reg",
+			"add",
+			r"HKLM\System\CurrentControlSet\Services\LindaWineBridge",
+			"/v",
+			"Type",
+			"/t",
+			"REG_DWORD",
+			"/d",
+			"16",
+			"/f",
+		],
+		env=wineEnv,
+		stdin=subprocess.DEVNULL,
+		stdout=subprocess.DEVNULL,
+		stderr=subprocess.DEVNULL,
+		timeout=30.0,
+		check=False,
+	)
+	assert rReg.returncode == 0, f"reg add failed with rc={rReg.returncode}"
+	_killWineserver(prefix)
+
+	bridge64 = prefix / "drive_c" / "Program Files" / "Linda" / "linda_wine_bridge64.exe"
+	assert bridge64.is_file(), bridge64
+
+	with _desktopSession(d) as desktop:
+		nvda = desktop.startNVDA(
+			SESSION_CONFIG,
+			env={
+				"LINDA_WINE_DISABLE_DISCOVERY": "1",
+				"LINDA_TEST_HOOKS_DIR": str(hooks),
+				"LINDA_SEAMLESS_STATUS": str(statusPath),
+			},
+		)
+		uiProc: subprocess.Popen | None = None
+		sysBridgeProc: subprocess.Popen | None = None
+		try:
+			_waitForBridgeSession(statusPath, minCount=0, timeout=15.0)
+			mark = desktop.mark()
+			uiProc = subprocess.Popen(
+				["wine", str(seamlessApps.win32_64)],
+				env=wineEnv,
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+			)
+			_activateWineWindow("Seamless Win32 Demo")
+			fgSess = _waitForForegroundSession(statusPath, timeout=30.0)
+			assert fgSess["foregroundHwnd"] != 0
+			assert fgSess["foregroundActive"] is True
+			_waitForSpoken(desktop, "Apply Action", since=mark, timeout=15.0)
+
+			_stopProc(uiProc)
+			uiProc = None
+			subprocess.run(
+				["wine", "taskkill", "/f", "/im", "explorer.exe"],
+				env=wineEnv,
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+				timeout=20.0,
+				check=False,
+			)
+			markRestart = desktop.mark()
+			uiProc = subprocess.Popen(
+				["wine", str(seamlessApps.win32_64)],
+				env=wineEnv,
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+			)
+			sysBridgeProc = subprocess.Popen(
+				["wine", str(bridge64), "--system"],
+				env=wineEnv,
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+			)
+			_activateWineWindow("Seamless Win32 Demo")
+			fgRestart = _waitForForegroundSession(statusPath, timeout=30.0)
+			assert fgRestart["foregroundHwnd"] != 0
+			assert fgRestart["foregroundActive"] is True
+			try:
+				_waitForSpoken(desktop, "Apply Action", since=markRestart, timeout=15.0)
+				markTab = desktop.mark()
+				desktop.press("Tab")
+				_waitForSpoken(desktop, "Enable Option", since=markTab, timeout=10.0)
+			except AssertionError as err:
+				statusDump = statusPath.read_text(encoding="utf-8", errors="replace")
+				logTail = nvda.text("nvda.log")[-4000:]
+				raise AssertionError(f"{err}\nstatus={statusDump}\nnvda.log tail:\n{logTail}") from err
+
+			_stopProc(uiProc)
+			uiProc = None
+			_stopProc(sysBridgeProc)
+			sysBridgeProc = None
+			ws = subprocess.run(
+				["wineserver", "-w"],
+				env=wineEnv,
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+				timeout=20.0,
+				check=False,
+			)
+			assert ws.returncode == 0, f"wineserver -w hung or failed: rc={ws.returncode}"
+		finally:
+			_stopProc(sysBridgeProc)
+			_stopProc(uiProc)
+			_killWineserver(prefix)
+			desktop.close()
+			nvda.assertClean()
+
+
+def test_discoveryNonWineCacheSkipsEnvironAndSocketScan(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Verify _nonWineCache skips repeated cmdline/environ reads and empty scans skip socket/X11 queries."""
+	_ensureSourceOnPath()
+	import types
+	from unittest import mock
+
+	from linuxPlatform.wine import discovery
+
+	srv = mock.MagicMock()
+	srv.infoPath = "/tmp/unused-bridge.json"
+	srv.getSessions.return_value = []
+	disc = discovery.WinePrefixDiscovery(srv)
+
+	procData: dict[int, dict[str, object]] = {
+		200: {
+			"uid": os.getuid(),
+			"stat": (b"200 (bash) S 1 200 200 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 1000 1 1 0"),
+			"comm": b"bash\n",
+			"exe": "/usr/bin/bash",
+			"cmdline": b"/usr/bin/bash\x00",
+			"environ": b"HOME=/tmp\x00",
+		},
+		201: {
+			"uid": os.getuid(),
+			"stat": (b"201 (python3) S 1 201 201 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 2000 1 1 0"),
+			"comm": b"python3\n",
+			"exe": "/usr/bin/python3",
+			"cmdline": b"python3\x00helper.exe\x00",
+			"environ": b"PATH=/usr/bin\x00",
+		},
+	}
+	readCalls: list[str] = []
+	origListdir = os.listdir
+	origStat = os.stat
+
+	def fakeListdir(path: object = "/proc") -> list[str]:
+		if str(path) == "/proc":
+			return [str(p) for p in procData]
+		return origListdir(path)  # type: ignore[arg-type]
+
+	def fakeStat(path: object, *args: object, **kwargs: object) -> object:
+		parts = str(path).split("/")
+		if len(parts) == 3 and parts[1] == "proc" and parts[2].isdigit():
+			pid = int(parts[2])
+			if pid in procData:
+				return types.SimpleNamespace(st_uid=procData[pid]["uid"])
+			raise FileNotFoundError(str(path))
+		return origStat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+	def fakeReadBytes(path: str) -> bytes | None:
+		readCalls.append(path)
+		parts = path.split("/")
+		if len(parts) == 4 and parts[1] == "proc":
+			pid = int(parts[2])
+			return procData.get(pid, {}).get(parts[3])  # type: ignore[return-value]
+		return None
+
+	def fakeReadLinkSafe(path: str) -> str:
+		parts = path.split("/")
+		if len(parts) == 4 and parts[1] == "proc":
+			pid = int(parts[2])
+			return str(procData.get(pid, {}).get(parts[3], ""))
+		return ""
+
+	monkeypatch.setattr(os, "listdir", fakeListdir)
+	monkeypatch.setattr(os, "stat", fakeStat)
+	monkeypatch.setattr(discovery, "_readBytes", fakeReadBytes)
+	monkeypatch.setattr(discovery, "_readLinkSafe", fakeReadLinkSafe)
+
+	parseCmdlineSpy = mock.MagicMock(wraps=discovery._parseCmdline)
+	parseEnvironSpy = mock.MagicMock(wraps=discovery._parseEnviron)
+	monkeypatch.setattr(discovery, "_parseCmdline", parseCmdlineSpy)
+	monkeypatch.setattr(discovery, "_parseEnviron", parseEnvironSpy)
+
+	# 1. Initial scan: bash does not need environ; python3 with .exe arg checks environ once.
+	assert disc._scanProc() == []
+	assert set(disc._nonWineCache) == {200, 201}
+	assert "/proc/200/environ" not in readCalls
+	assert "/proc/201/environ" in readCalls
+	assert parseCmdlineSpy.call_count == 2
+	assert parseEnvironSpy.call_count == 1
+
+	# 2. Second scan: cached non-Wine processes skip both cmdline and environ reads/parsing.
+	readCalls.clear()
+	parseCmdlineSpy.reset_mock()
+	parseEnvironSpy.reset_mock()
+	assert disc._scanProc() == []
+	assert not any(p.endswith(("/cmdline", "/environ")) for p in readCalls)
+	assert parseCmdlineSpy.call_count == 0
+	assert parseEnvironSpy.call_count == 0
+
+	# 3. Changing (startTime, comm, exe) for cached pid 201 invalidates cache and detects Wine.
+	procData[201] = {
+		"uid": os.getuid(),
+		"stat": (b"201 (wine64) S 1 201 201 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 2000 1 1 0"),
+		"comm": b"wine64\n",
+		"exe": "/usr/bin/wine64",
+		"cmdline": b"wine64\x00app.exe\x00",
+		"environ": b"WINEPREFIX=/tmp/pfx\x00",
+	}
+	entries = disc._scanProc()
+	assert [e.pid for e in entries] == [201]
+	assert 201 not in disc._nonWineCache
+	assert 200 in disc._nonWineCache
+
+	# 4. Exited PIDs are pruned from _nonWineCache.
+	procData.clear()
+	assert disc._scanProc() == []
+	assert disc._nonWineCache == {}
+
+	# 5. _discoverPrefixes returns [] cleanly without querying sockets or X11 when no Wine is running.
+	disc._hasActiveWine = True
+	socketSpy = mock.MagicMock(side_effect=AssertionError("_liveWineServerSocketStats should not run"))
+	activeWinSpy = mock.MagicMock(side_effect=AssertionError("_activeWindowPid should not run"))
+	monkeypatch.setattr(discovery, "_liveWineServerSocketStats", socketSpy)
+	monkeypatch.setattr(discovery, "_activeWindowPid", activeWinSpy)
+	assert disc._discoverPrefixes() == []
+	assert disc._hasActiveWine is False
+	socketSpy.assert_not_called()
+	activeWinSpy.assert_not_called()

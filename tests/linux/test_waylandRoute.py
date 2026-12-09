@@ -635,6 +635,37 @@ def test_oneOfTwoKeyboardsLeftAloneIsUnheard(tmp_path: Path):
 	assert value["startedByReader"] == []
 
 
+VIRTUAL_IGNORED_CHILD = r"""
+from linuxPlatform.keys import keydClient
+
+source = startRoute()
+with keyboard._lock:
+	keyboard._sendDevice(DEVICE_IGNORED, device=40, detail=keydClient.IGNORED_VIRTUAL)
+time.sleep(0.5)
+afterVirtual = list(said)
+with keyboard._lock:
+	keyboard._sendDevice(DEVICE_IGNORED, device=41, detail=keydClient.IGNORED_POINTER)
+time.sleep(0.5)
+afterPointer = list(said)
+source.stop()
+result = {"afterVirtual": afterVirtual, "afterPointer": afterPointer}
+"""
+
+
+def test_virtualKeyboardLeftAloneWhileHoldingIsSilent(tmp_path: Path):
+	"""A virtual uinput keyboard left alone alongside a held physical keyboard does not warn as an
+	unheard physical keyboard, whereas an ignored pointer keyboard still warns (#154, #168)."""
+	value = runRouteChild(
+		tmp_path,
+		f"DEVICE_IGNORED = {DEVICE_IGNORED}\n" + VIRTUAL_IGNORED_CHILD,
+		standIn={},
+	)
+	assert value == {
+		"afterVirtual": [HINT],
+		"afterPointer": [HINT, UNHEARD],
+	}, value
+
+
 #: The stand-in's capture with a keyboard 2 left alone and its own still waiting for a key to come up.
 WAITING_CHILD = r"""
 def scan():

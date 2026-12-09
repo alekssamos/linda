@@ -327,6 +327,14 @@ def main() -> NoReturn:
 			_fail(f"cannot take {lock.path}: {e}")
 		if not isLockTaken:
 			_fail(f"another copy still holds {lock.path}")
+	from linuxPlatform import session
+
+	if session.greeterActiveForOtherUser():
+		_tell(
+			"another user's display manager greeter is active on seat0; "
+			"run Linda as the greeter user inside the greeter session",
+		)
+		sys.exit(0)
 	# Before anything else can fail: a copy killed with the screen curtain on, its guard with it, left
 	# the screen black. Only in an X session: in a Wayland one the recorded display is at most Xwayland,
 	# whose ramps are not the screen's, and on GNOME connecting to it would start it.

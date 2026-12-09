@@ -301,3 +301,128 @@ def test_virtualEchoSwallowsExpectedGamescopeKeysOnly(tmp_path: Path):
 		"unexpectedRelease": False,
 		"xtestPress": False,
 	}
+
+
+GAMESCOPE_ARBITRATOR_CHILD = r"""
+import time
+from unittest import mock
+
+from Xlib import X, Xatom, display
+
+import queueHandler
+from linuxPlatform.wine import arbitrator, manager
+
+d = display.Display()
+root = d.screen().root
+nativeWin = root.create_window(0, 0, 10, 10, 0, X.CopyFromParent)
+wineWin = root.create_window(0, 0, 10, 10, 0, X.CopyFromParent)
+nativePid = 910001
+winePid = 920002
+
+netWmPidAtom = d.intern_atom("_NET_WM_PID")
+netActiveAtom = d.intern_atom("_NET_ACTIVE_WINDOW")
+focusedAtom = d.intern_atom("GAMESCOPE_FOCUSED_WINDOW")
+focusableAtom = d.intern_atom("GAMESCOPE_FOCUSABLE_WINDOWS")
+
+nativeWin.change_property(netWmPidAtom, Xatom.CARDINAL, 32, [nativePid])
+root.change_property(netActiveAtom, Xatom.WINDOW, 32, [nativeWin.id])
+root.change_property(
+	focusableAtom,
+	Xatom.CARDINAL,
+	32,
+	[nativeWin.id, 769, nativePid, wineWin.id, 1145360, winePid],
+)
+root.change_property(focusedAtom, Xatom.CARDINAL, 32, [nativeWin.id])
+d.sync()
+
+arbitrator.terminate()
+manager.registerWineLinuxPid(winePid, sessionId=1)
+
+calls = []
+queueHandler.flushQueue(queueHandler.eventQueue)
+
+def _waitForCall(expected):
+	deadline = time.monotonic() + 3.0
+	while time.monotonic() < deadline:
+		queueHandler.flushQueue(queueHandler.eventQueue)
+		if expected in calls:
+			return True
+		time.sleep(0.02)
+	return False
+
+try:
+	with mock.patch.object(manager, "hasActiveSessions", return_value=True):
+		nativeActiveInfo = arbitrator._x11ActiveWindowInfo()
+		nativeWineFg = arbitrator.isWineForeground()
+
+		root.change_property(focusedAtom, Xatom.CARDINAL, 32, [wineWin.id])
+		d.sync()
+		wineActiveInfo = arbitrator._x11ActiveWindowInfo()
+		wineFg = arbitrator.isWineForeground()
+
+		root.change_property(focusedAtom, Xatom.CARDINAL, 32, [nativeWin.id])
+		d.sync()
+
+		with (
+			mock.patch.object(
+				arbitrator,
+				"refocusWineIfActive",
+				side_effect=lambda: calls.append(("refocus", None)) or True,
+			),
+			mock.patch.object(
+				arbitrator,
+				"_scheduleRefocusWine",
+				side_effect=lambda: calls.append(("schedule", None)),
+			),
+			mock.patch.object(
+				arbitrator,
+				"onAtspiNativeWindowActivated",
+				side_effect=lambda p: calls.append(("native", p)),
+			),
+		):
+			arbitrator.initialize()
+			initialNativeCalled = _waitForCall(("native", nativePid))
+			calls.clear()
+
+			root.change_property(focusedAtom, Xatom.CARDINAL, 32, [wineWin.id])
+			d.sync()
+			wineRefocused = _waitForCall(("refocus", None))
+			wineScheduled = _waitForCall(("schedule", None))
+			calls.clear()
+
+			root.change_property(focusedAtom, Xatom.CARDINAL, 32, [nativeWin.id])
+			d.sync()
+			switchedNativeCalled = _waitForCall(("native", nativePid))
+finally:
+	arbitrator.terminate()
+	watcherStopped = arbitrator._gamescopeWatcherThread is None
+	d.close()
+
+result = {
+	"nativeActiveInfo": list(nativeActiveInfo) if nativeActiveInfo else None,
+	"nativeWineFg": nativeWineFg,
+	"wineActiveInfo": list(wineActiveInfo) if wineActiveInfo else None,
+	"wineFg": wineFg,
+	"initialNativeCalled": initialNativeCalled,
+	"wineRefocused": wineRefocused,
+	"wineScheduled": wineScheduled,
+	"switchedNativeCalled": switchedNativeCalled,
+	"watcherStopped": watcherStopped,
+}
+"""
+
+
+def test_gamescopeArbitratorUsesFocusedWindowProperty(tmp_path: Path):
+	done = harness.runChild(tmp_path, GAMESCOPE_ARBITRATOR_CHILD, env=GAMESCOPE_ENV, timeout=30)
+	done.assertClean()
+	assert done.value == {
+		"nativeActiveInfo": [910001, []],
+		"nativeWineFg": False,
+		"wineActiveInfo": [920002, []],
+		"wineFg": True,
+		"initialNativeCalled": True,
+		"wineRefocused": True,
+		"wineScheduled": True,
+		"switchedNativeCalled": True,
+		"watcherStopped": True,
+	}

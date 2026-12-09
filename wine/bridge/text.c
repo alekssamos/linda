@@ -121,10 +121,7 @@ static bool send_edit_msg(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *ou
 }
 
 static bool is_richedit_cls(const char *cls) {
-	return _stricmp(cls, "RICHEDIT50W") == 0 ||
-		_stricmp(cls, "RichEdit20W") == 0 ||
-		_stricmp(cls, "RichEdit20A") == 0 ||
-		_stricmp(cls, "RichEdit") == 0;
+	return _strnicmp(cls, "RichEdit", 8) == 0;
 }
 
 static bool is_edit_cls(const char *cls) {

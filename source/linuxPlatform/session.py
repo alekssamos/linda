@@ -16,6 +16,49 @@ def isGreeter() -> bool:
 	return os.environ.get("XDG_SESSION_CLASS") == "greeter"
 
 
+def _systemdKeyValues(path: str) -> dict[str, str]:
+	with open(path, encoding="utf-8") as handle:
+		values: dict[str, str] = {}
+		for rawLine in handle:
+			line = rawLine.strip()
+			if not line or line.startswith("#"):
+				continue
+			key, sep, value = line.partition("=")
+			if sep:
+				values[key.strip()] = value.strip()
+		return values
+
+
+def greeterActiveForOtherUser(
+	uid: int | None = None,
+	seatsDir: str = "/run/systemd/seats",
+	sessionsDir: str = "/run/systemd/sessions",
+) -> bool:
+	"""Whether another user's display manager greeter session is currently active on seat0.
+
+	Used when Linda is started outside a greeter session (for example by a systemd unit pointed at
+	the display before login): connecting to the greeter's AT-SPI bus is refused for another user, so
+	detecting this lets Linda exit cleanly instead of entering a restart loop.
+	"""
+	if isGreeter() or os.environ.get("AT_SPI_BUS_ADDRESS"):
+		return False
+	try:
+		sessionId = _systemdKeyValues(os.path.join(seatsDir, "seat0")).get("ACTIVE", "")
+		if not sessionId or "/" in sessionId:
+			return False
+		ownSession = os.environ.get("XDG_SESSION_ID")
+		if ownSession and ownSession != sessionId and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+			return False
+		props = _systemdKeyValues(os.path.join(sessionsDir, sessionId))
+		if props.get("CLASS") != "greeter":
+			return False
+		greeterUid = int(props["UID"])
+	except (OSError, KeyError, ValueError):
+		return False
+	currentUid = os.getuid() if uid is None else uid
+	return greeterUid != currentUid
+
+
 def isBelowLockScreen(obj: object) -> bool:
 	"""Whether obj lies below the screen locker, so that NVDA must not present it while the session is
 	locked. utils.security asks this only while winAPI.sessionTracking reports the session locked.

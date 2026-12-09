@@ -316,10 +316,7 @@ static bool is_known_cls_name(const char *cls) {
 	return _stricmp(cls, "Button") == 0 ||
 		_stricmp(cls, "Static") == 0 ||
 		_stricmp(cls, "Edit") == 0 ||
-		_stricmp(cls, "RICHEDIT50W") == 0 ||
-		_stricmp(cls, "RichEdit20W") == 0 ||
-		_stricmp(cls, "RichEdit20A") == 0 ||
-		_stricmp(cls, "RichEdit") == 0 ||
+		_strnicmp(cls, "RichEdit", 8) == 0 ||
 		_stricmp(cls, "ListBox") == 0 ||
 		_stricmp(cls, "ComboLBox") == 0 ||
 		_stricmp(cls, "ComboBox") == 0 ||
@@ -1294,9 +1291,7 @@ bool win32_enrich_snapshot(HWND hwnd, LONG obj_id, LONG child_id, uint64_t htree
 	if (strcmp(cls, "Static") == 0) {
 		return enrich_static(hwnd, snap);
 	}
-	if (_stricmp(cls, "Edit") == 0 || _stricmp(cls, "RICHEDIT50W") == 0 ||
-		_stricmp(cls, "RichEdit20W") == 0 || _stricmp(cls, "RichEdit20A") == 0 ||
-		_stricmp(cls, "RichEdit") == 0) {
+	if (_stricmp(cls, "Edit") == 0 || _strnicmp(cls, "RichEdit", 8) == 0) {
 		return enrich_edit(hwnd, snap);
 	}
 	if (strcmp(cls, "ListBox") == 0 || strcmp(cls, "ComboLBox") == 0) {
@@ -1558,9 +1553,7 @@ bool win32_set_value(const bridge_cached_obj_t *obj, const wchar_t *value) {
 	HWND hwnd = obj->hwnd;
 	char cls[BRIDGE_CLASS_MAX];
 	normalize_cls_w(hwnd, cls, sizeof(cls));
-	if (_stricmp(cls, "Edit") == 0 || _stricmp(cls, "RICHEDIT50W") == 0 ||
-		_stricmp(cls, "RichEdit20W") == 0 || _stricmp(cls, "RichEdit20A") == 0 ||
-		_stricmp(cls, "RichEdit") == 0) {
+	if (_stricmp(cls, "Edit") == 0 || _strnicmp(cls, "RichEdit", 8) == 0) {
 		if (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_READONLY) {
 			return false;
 		}
