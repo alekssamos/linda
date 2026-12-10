@@ -186,7 +186,7 @@ class TestChromium:
 	def test_linesWordsAndCharacters(self, session: Session):
 		step(session, "ctrl+Home", "heading level 1 Welcome")
 		step(session, "Down", "This page tests browse mode.")
-		step(session, "Down", "Read link the news…")
+		step(session, "Down", "Read same page link the news…")
 		step(session, "Up", "This page tests browse mode.")
 		step(session, "Right", "h")
 		step(session, "ctrl+Right", "page")
@@ -198,7 +198,7 @@ class TestChromium:
 			"Insert+Down",
 			"heading level 1 Welcome",
 			"This page tests browse mode.",
-			"Read link the news…",
+			"Read same page link the news…",
 			"heading level 2 News",
 			"Nothing new today.",
 			"form Your name…",
@@ -217,7 +217,7 @@ class TestChromium:
 
 	def test_samePageLinkMovesTheReader(self, session: Session):
 		step(session, "ctrl+Home", "heading level 1 Welcome")
-		step(session, "k", "the news link")
+		step(session, "k", "the news same page link")
 		mark = session.desktop.mark()
 		session.desktop.press("Insert+k")
 		waitForRecord(
@@ -352,7 +352,7 @@ def toTop(session: Session) -> None:
 	session.desktop.press("ctrl+Home")
 	waitForRecord(
 		session,
-		lambda spoken: spoken.endswith("bullet link general"),
+		lambda spoken: spoken.endswith("bullet same page link general"),
 		since=mark,
 		timeout=STEP_BOUND,
 		what="the top of the page",
@@ -380,21 +380,21 @@ class TestElectron:
 		session.desktop.expect(
 			"Chat fixture",
 			"Chat fixture",
-			"Channels navigation landmark list with 2 items bullet link general",
+			"Channels navigation landmark list with 2 items bullet same page link general",
 			since=0,
 			timeout=STARTUP_BOUND,
 		)
 		stopReading(session)
 
 	def test_linesAndQuickNavigation(self, session: Session):
-		step(session, "ctrl+Home", "bullet link general")
-		step(session, "Down", "bullet link random")
+		step(session, "ctrl+Home", "bullet same page link general")
+		step(session, "Down", "bullet same page link random")
 		step(session, "Down", "out of list main landmark heading level 1 general")
 		step(session, "Down", "Messages list with 2 items 1. Ala: Hello everyone")
 		step(
 			session,
 			"ctrl+Home",
-			"out of list Channels navigation landmark list with 2 items bullet link general",
+			"out of list Channels navigation landmark list with 2 items bullet same page link general",
 		)
 		step(session, "h", "main landmark general heading level 1")
 		step(session, "l", "Messages list with 2 items 1. Ala: Hello everyone")
@@ -714,7 +714,7 @@ class TestChromiumChunkedLoad:
 				time.sleep(SETTLE)
 				mark = desktop.mark()
 				desktop.press("Return")
-				desktop.expect("link Skip to main content…", since=mark, timeout=STEP_BOUND * 2)
+				desktop.expect("same page link Skip to main content…", since=mark, timeout=STEP_BOUND * 2)
 				deadline = time.monotonic() + STEP_BOUND * 2
 				while not any(
 					"Update for " in line and "'loadComplete'" in line and url in line
@@ -730,7 +730,7 @@ class TestChromiumChunkedLoad:
 				assert renderedLines and "'busy': True" in renderedLines[0], renderedLines
 				desktop.press("Control_L")
 				time.sleep(SETTLE)
-				step(session, "ctrl+Home", "link Skip to main content…")
+				step(session, "ctrl+Home", "same page link Skip to main content…")
 				step(session, "Return", "main landmark AI Overview heading level 2")
 				step(session, "Down", "Result one.")
 				step(session, "h", "More results heading level 2")
@@ -1036,6 +1036,167 @@ def test_builtInPdfViewerReadsPagesAndLandmarks(tmp_path: Path):
 		step(session, "Down", "The first page holds this sentence.")
 		step(session, "d", "Page 2 region Chapter two…")
 		step(session, "Down", "The second page says something else.")
+		step(session, "Insert+q", "Exit Linda…")
+		desktop.press("Return")
+		nvda.waitForExit(EXIT_BOUND)
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+def _startChromiumUri(
+	desktop: DesktopSession,
+	directory: Path,
+	uri: str,
+	title: str,
+	logName: str,
+) -> webSession.FirefoxProcess:
+	profile = directory / "chromium-profile"
+	profile.mkdir(parents=True, exist_ok=True)
+	return chromiumSession._start(
+		desktop,
+		[
+			"chromium",
+			f"--user-data-dir={profile}",
+			*chromiumSession.CHROMIUM_SWITCHES,
+			*chromiumSession._platformSwitches(),
+			uri,
+		],
+		window=f"{title}{chromiumSession.CHROMIUM_TITLE_SUFFIX}",
+		logName=logName,
+	)
+
+
+def test_placeholderReportedInBrowseAndFocusMode(tmp_path: Path):
+	"""Empty web inputs in Chromium report their AT-SPI placeholder in browse and focus mode (#183)."""
+	webSession.requireBrowseLibraries()
+	page = tmp_path / "placeholder.html"
+	page.write_text(
+		"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Placeholder page</title></head>
+<body>
+<h1>Placeholder</h1>
+<p><label for="a">City</label> <input id="a" type="text" placeholder="for example Utrecht"></p>
+<p><label for="b">Note</label> <textarea id="b" placeholder="type a note"></textarea></p>
+<p><label for="c">Search</label> <input id="c" type="search" placeholder="search terms"></p>
+</body></html>
+""",
+		encoding="utf-8",
+	)
+	directory = tmp_path / "run"
+	with DesktopSession(directory / "desktop") as desktop:
+		chromiumSession.clearAccessibilityStatus()
+		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
+		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
+		browser = _startChromiumUri(
+			desktop,
+			directory,
+			page.as_uri(),
+			"Placeholder page",
+			"chromiumPlaceholder.stderr.txt",
+		)
+		session = Session(desktop, nvda, browser, directory)
+		desktop.expect("heading level 1 Placeholder", since=0, timeout=STARTUP_BOUND)
+		stopReading(session)
+		step(session, "ctrl+Home", "heading level 1 Placeholder")
+		step(session, "e", "City edit for example Utrecht")
+		step(session, "e", "Note edit multi line type a note")
+		step(session, "e", "Search edit search terms")
+		step(session, "ctrl+Home", "heading level 1 Placeholder")
+		step(session, "Tab", "City edit for example Utrecht blank")
+		step(session, "Tab", "Note edit multi line type a note blank")
+		step(session, "Insert+q", "Exit Linda…")
+		desktop.press("Return")
+		nvda.waitForExit(EXIT_BOUND)
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+def test_samePageLinksInChromium(tmp_path: Path):
+	"""Links to the current document are announced as 'same page' while other-page links are not (#184)."""
+	webSession.requireBrowseLibraries()
+	page = tmp_path / "samePage.html"
+	page.write_text(
+		"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Same page links</title></head><body>
+<h1>Links</h1>
+<p><a href="#target">Fragment link</a></p>
+<p><a href="samePage.html">Same file link</a></p>
+<p><a href="samePage.html#target">Same file with fragment</a></p>
+<p><a href="other.html">Other page link</a></p>
+<p><a href="#">Hash only link</a></p>
+<h2 id="target">Target</h2><p>End.</p></body></html>
+""",
+		encoding="utf-8",
+	)
+	directory = tmp_path / "run"
+	with DesktopSession(directory / "desktop") as desktop:
+		chromiumSession.clearAccessibilityStatus()
+		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
+		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
+		browser = _startChromiumUri(
+			desktop,
+			directory,
+			page.as_uri(),
+			"Same page links",
+			"chromiumSamePage.stderr.txt",
+		)
+		session = Session(desktop, nvda, browser, directory)
+		desktop.expect("heading level 1 Links", since=0, timeout=STARTUP_BOUND)
+		stopReading(session)
+		step(session, "ctrl+Home", "heading level 1 Links")
+		step(session, "k", "Fragment link same page link")
+		step(session, "k", "Same file link same page link")
+		step(session, "k", "Same file with fragment same page link")
+		step(session, "k", "Other page link link")
+		step(session, "k", "Hash only link same page link")
+		step(session, "Insert+q", "Exit Linda…")
+		desktop.press("Return")
+		nvda.waitForExit(EXIT_BOUND)
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+def test_textareaLastLineReadWhenCaretMovesToEndOfTextContent(tmp_path: Path):
+	"""Moving to the end of a non-newline-terminated final line reads that line instead of 'blank' (#185)."""
+	webSession.requireBrowseLibraries()
+	page = tmp_path / "lastLine.html"
+	page.write_text(
+		"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Last line editor</title></head>
+<body>
+<h1>Editor</h1>
+<p><label for="ed">Code</label> <textarea id="ed" rows="5" cols="30"></textarea></p>
+</body></html>
+""",
+		encoding="utf-8",
+	)
+	directory = tmp_path / "run"
+	with DesktopSession(directory / "desktop") as desktop:
+		chromiumSession.clearAccessibilityStatus()
+		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
+		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
+		browser = _startChromiumUri(
+			desktop,
+			directory,
+			page.as_uri(),
+			"Last line editor",
+			"chromiumLastLine.stderr.txt",
+		)
+		session = Session(desktop, nvda, browser, directory)
+		desktop.expect("heading level 1 Editor", since=0, timeout=STARTUP_BOUND)
+		stopReading(session)
+		step(session, "e", "Code edit multi line")
+		step(session, "Return", "Focus mode")
+		desktop.typeText("a")
+		desktop.press("Return")
+		desktop.typeText("b")
+		time.sleep(SETTLE)
+		step(session, "Up", "a")
+		desktop.press("End")
+		time.sleep(SETTLE)
+		step(session, "Down", "b")
+		step(session, "Up", "a")
+		step(session, "ctrl+Down", "b")
 		step(session, "Insert+q", "Exit Linda…")
 		desktop.press("Return")
 		nvda.waitForExit(EXIT_BOUND)

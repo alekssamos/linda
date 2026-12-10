@@ -10,6 +10,7 @@ test types little:
 	secret  asks for a password that is not shown, then says how long it was
 	lines N prints N numbered lines
 	spin    turns a spinner in the window title, as Claude Code does while it works, then says done
+	lag MS  runs a shell whose output reaches the screen MS milliseconds late, as over SSH
 """
 
 import os
@@ -30,6 +31,7 @@ FUNCTIONS = {
 	"spin": "for i in 1 2 3; do printf '\\033]0;\\342\\227\\220 Working\\007'; sleep 0.3; "
 	"printf '\\033]0;\\342\\227\\221 Working\\007'; sleep 0.3; done; "
 	"printf '\\033]0;\\342\\234\\263 Working\\007'; echo done",
+	"lag": f"'{sys.executable}' '{HERE / 'terminalLag.py'}' \"$1\" \"$BASH\"",
 }
 
 

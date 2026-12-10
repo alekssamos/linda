@@ -37,7 +37,7 @@ CHAT_TITLE = "Chat fixture"
 #: has.
 USABLE_WALK = (
 	("control+Home", "heading level 1 Welcome"),
-	("k", "the news link"),
+	("k", "the news same page link"),
 	("k", "the second page link"),
 	("h", "News heading level 2"),
 	("h", "Contact heading level 2"),
@@ -46,7 +46,7 @@ USABLE_WALK = (
 	("shift+h", "Contact heading level 2"),
 )
 CHAT_WALK = (
-	("control+Home", "bullet link general"),
+	("control+Home", "bullet same page link general"),
 	("h", "main landmark general heading level 1"),
 	("l", "Messages list with 2 items 1. Ala: Hello everyone"),
 	("i", "2. Bartek: Good morning"),

@@ -68,6 +68,12 @@ GAIL = """
 		def isHung(self, busName):
 			return False
 
+		def applications(self):
+			return [application]
+
+		def name(self, n):
+			return "gtk2-demo"
+
 
 	atspiClient._client = Client()
 

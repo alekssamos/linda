@@ -177,6 +177,40 @@ class Frame(wx.Frame):
 		d.ShowModal()
 		d.Destroy()
 
+	def openListDialog(self):
+		"""A dialog whose list has the focus before it shows, as wx dialogs give it in their constructor."""
+		d = wx.Dialog(self, title=TEXT["listDialogTitle"])
+		s = wx.BoxSizer(wx.VERTICAL)
+		s.Add(wx.StaticText(d, label="&" + TEXT["listLabel"]))
+		lst = wx.ListBox(d, choices=list(TEXT["listItems"]), size=(200, 100))
+		lst.SetSelection(2)
+		s.Add(lst)
+		s.Add(d.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL))
+		d.SetSizerAndFit(s)
+		lst.SetFocus()
+		d.ShowModal()
+		d.Destroy()
+
+	def openLateListDialog(self):
+		"""A dialog whose focused list is filled, and its row selected, only after it shows, as a list
+		read in the background is."""
+		d = wx.Dialog(self, title=TEXT["lateListDialogTitle"])
+		s = wx.BoxSizer(wx.VERTICAL)
+		s.Add(wx.StaticText(d, label="&" + TEXT["listLabel"]))
+		lst = wx.ListBox(d, size=(200, 100))
+		s.Add(lst)
+		s.Add(d.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL))
+		d.SetSizerAndFit(s)
+		lst.SetFocus()
+
+		def fill():
+			lst.Set(list(TEXT["listItems"]))
+			lst.SetSelection(1)
+
+		wx.CallLater(1500, fill)
+		d.ShowModal()
+		d.Destroy()
+
 	def openMessage(self):
 		wx.MessageBox(
 			TEXT["messageText"] + "\n\n" + TEXT["messageDetail"],
@@ -204,6 +238,10 @@ def main():
 			else:
 				blinkTimer.Stop()
 				W["blinker"].Show(True)
+		elif cmd == "listDialog":
+			wx.CallAfter(f.openListDialog)
+		elif cmd == "lateListDialog":
+			wx.CallAfter(f.openLateListDialog)
 		elif cmd == "quit":
 			wx.CallAfter(f.Destroy)
 		else:

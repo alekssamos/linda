@@ -265,9 +265,14 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			attrs["landmark"] = landmark
 		if roleText := attrs.get("roledescription"):
 			attrs["roleText"] = roleText
-		placeholder = self._getPlaceholderAttribute(attrs, "placeholder-text")
+		placeholder = self._getPlaceholderAttribute(
+			attrs,
+			"placeholder-text" if "placeholder-text" in attrs else "placeholder",
+		)
 		if placeholder is not None:
 			attrs["placeholder"] = placeholder
+		else:
+			attrs.pop("placeholder", None)
 		current = attrs.get("current", "false")
 		try:
 			isCurrent = IsCurrent(current)
@@ -277,6 +282,21 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			attrs["current"] = isCurrent
 		if role == Role.TABLE:
 			self._addTableFacts(attrs)
+		if State.LINKED in states:
+			value = attrs.get("value")
+			if not value and hasattr(self.obj, "_linkUriForId"):
+				try:
+					value = self.obj._linkUriForId(
+						int(attrs["controlIdentifier_docHandle"]),
+						int(attrs["controlIdentifier_ID"]),
+					)
+				except (KeyError, TypeError, ValueError):
+					value = ""
+			if value:
+				attrs["value"] = value
+				if hasattr(self.obj, "getLinkTypeInDocument"):
+					if linkType := self.obj.getLinkTypeInDocument(value):
+						states.add(linkType)
 		attrs["role"] = role
 		attrs["states"] = states
 		return super()._normalizeControlField(attrs)
@@ -578,6 +598,8 @@ class AtSpiBuffer(VirtualBuffer):
 		self._terminated = False
 		#: (rows, columns, layout) of each table, by (docHandle, ID), or None when it could not be asked.
 		self._tables: dict[tuple[int, int], tuple[int, int, bool] | None] = {}
+		#: Cached target URI of each link by (docHandle, ID).
+		self._linkUris: dict[tuple[int, int], str] = {}
 		#: Ends the wait for a document still loading when it was rendered; None when not waiting.
 		self._loadHold = None
 		#: time.monotonic() by which that wait ends whatever the page does.
@@ -678,6 +700,7 @@ class AtSpiBuffer(VirtualBuffer):
 		self._docURL = info.get("docURL") or self._docURL
 		self.complete = bool(info.get("complete"))
 		self._tables.clear()
+		self._linkUris.clear()
 		if vbufUpdates is not None:
 			vbufUpdates.register(self)
 		self._takeFocus()
@@ -728,6 +751,7 @@ class AtSpiBuffer(VirtualBuffer):
 		if self._terminated:
 			return
 		self._tables.clear()
+		self._linkUris.clear()
 		if "urlChanged" in events or info.get("docURL"):
 			self._docURL = info.get("docURL") or self._docURL
 		if "complete" in events:
@@ -903,6 +927,7 @@ class AtSpiBuffer(VirtualBuffer):
 			vbufLib.destroy(self.VBufHandle.value)
 		self.VBufHandle = None
 		self._tables.clear()
+		self._linkUris.clear()
 
 	def terminate(self):
 		self._terminated = True
@@ -942,6 +967,25 @@ class AtSpiBuffer(VirtualBuffer):
 			except NodeGone:
 				pass
 		return self._tables[key]
+
+	def _linkUriForId(self, docHandle: int, ID: int) -> str:
+		key = (docHandle, ID)
+		uri = self._linkUris.get(key)
+		if uri is not None:
+			return uri
+		if not self.complete:
+			return ""
+		uri = ""
+		busName = identifiers.busName(docHandle)
+		if busName and ID:
+			node = accessibleFor.nodeFor(busName, identifiers.path(ID))
+			if node is not None:
+				try:
+					uri = handler.client().linkUri(node) or ""
+				except NodeGone:
+					pass
+		self._linkUris[key] = uri
+		return uri
 
 	def _vbufFieldNode(self, node: Node) -> ctypes.c_uint64 | None:
 		if not self.VBufHandle:

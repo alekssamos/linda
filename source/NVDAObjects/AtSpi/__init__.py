@@ -40,6 +40,7 @@ from NVDAObjects.behaviors import (
 	Dialog,
 	EditableTextWithAutoSelectDetection,
 	EditableTextWithoutAutoSelectDetection,
+	FocusableUnfocusableContainer,
 	Notification,
 	ProgressBar,
 	ToolTip,
@@ -440,6 +441,13 @@ class AtSpi(NVDAObject):
 				clsList.append(SpreadsheetCell)
 			if "TableCell" in ifaces:
 				clsList.append(TableCell)
+		if (
+			not isinstance(self, Desktop)
+			and role in (Role.APPLICATION, Role.DIALOG)
+			and "focusable" not in states
+			and self.atspiParentRole != "application"
+		):
+			clsList.append(FocusableUnfocusableContainer)
 		if role == Role.DIALOG and self.atspiRole != "file chooser":
 			# A file chooser's labels are its controls' names, not a message to read as it opens.
 			clsList.append(Dialog)
@@ -922,7 +930,8 @@ class AtSpi(NVDAObject):
 		# Speech asks every focus for it; non-editable controls are short-circuited without D-Bus calls.
 		if self.role not in (Role.EDITABLETEXT, Role.COMBOBOX) and "editable" not in self.atspiStates:
 			return None
-		return self.atspiAttributes.get("placeholder-text") or None
+		attrs = self.atspiAttributes
+		return attrs.get("placeholder-text") or attrs.get("placeholder") or None
 
 	def _get_errorMessage(self) -> str | None:
 		"""The text of what the page names as the error message of a field, as IA2's error relation gives

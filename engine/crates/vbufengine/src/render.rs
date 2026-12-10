@@ -743,13 +743,23 @@ impl<'a> Renderer<'a> {
         }
         if !o.attributes.is_empty() {
             for attr_key in COPIED_ATTRIBUTES {
-                if let Some(v) = o.attr(attr_key) {
+                let v = if attr_key == "placeholder-text" {
+                    o.attr("placeholder-text").or_else(|| o.attr("placeholder"))
+                } else {
+                    o.attr(attr_key)
+                };
+                if let Some(v) = v {
                     push_pair(&mut self.attr_buf, &mut n_attrs, attr_key, v);
                 }
             }
         }
         if !name.is_empty() && !name_is_content {
             push_pair(&mut self.attr_buf, &mut n_attrs, "name", name);
+        }
+        if role == ROLE_LINK
+            && let Some(uri) = o.link_uri.as_deref().filter(|u| !u.is_empty())
+        {
+            push_pair(&mut self.attr_buf, &mut n_attrs, "value", uri);
         }
         if !o.description.is_empty() {
             push_pair(&mut self.attr_buf, &mut n_attrs, "description", &o.description);
@@ -1176,6 +1186,10 @@ mod tests {
         let mut r = Renderer::new(&objs, 7, "/a/1", false, &none);
         r.render("/a/1", Ctx::default());
         let s = decoded(&r.out);
+        assert!(
+            s.contains("5:value27:https://example.com/explore"),
+            "link_uri must be emitted as value on link field: {s}"
+        );
         let name = s
             .find("T7:explore")
             .expect("the link's name from its address");
@@ -1781,6 +1795,26 @@ mod tests {
                 && s.contains("4:name6:Page 1")
                 && s.contains("16:alwaysReportName4:true"),
             "named PDF page landmark must remain a named block landmark with alwaysReportName: {s}"
+        );
+    }
+
+    #[test]
+    fn chromium_placeholder_attribute_falls_back_to_placeholder_text() {
+        let role_id = |name: &str| ROLE_NAMES.iter().position(|r| *r == name).unwrap() as u32;
+        let mut objs = HashMap::new();
+        objs.insert("/a/1".into(), obj(role_id("document web"), None, Some("\u{fffc}"), &["/a/2"]));
+        let mut entry = obj(role_id("entry"), Some("/a/1"), Some(""), &[]);
+        entry.name = "City".into();
+        entry.attributes.push(("placeholder".into(), "for example Utrecht".into()));
+        objs.insert("/a/2".into(), entry);
+
+        let none = HashSet::new();
+        let mut r = Renderer::new(&objs, 1, "/a/1", false, &none);
+        r.render("/a/1", Ctx::default());
+        let s = decoded(&r.out);
+        assert!(
+            s.contains("16:placeholder-text19:for example Utrecht"),
+            "Chromium's placeholder attribute must emit placeholder-text: {s}"
         );
     }
 }

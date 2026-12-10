@@ -406,6 +406,40 @@ def test_wxDialogAndStatusBar(desktop: DesktopSession, tmp_path: Path):
 	nvda.exitCleanly()
 
 
+def test_wxDialogListFocusedBeforeItShowsSaysItsSelectedItem(desktop: DesktopSession, tmp_path: Path):
+	"""A wx dialog that focuses its list before it shows leaves GTK 3's tree view cursor unset, so no
+	row has the focused state; the selected row is the one Windows reports focused, and the one said."""
+	app = _startApp(desktop, "wxfixture", "wx fixture")
+	nvda = Reader(desktop, tmp_path)
+	desktop.expect("wx fixture", since=0, timeout=STARTUP_TIMEOUT)
+	nvda.settle(0)
+	mark = desktop.mark()
+	app.stdin.write("listDialog\n")
+	app.stdin.flush()
+	_giveKeyboard("Pick an item")
+	desktop.expect("Pick an item dialog", "list", "Item 3 3 of 5", since=mark)
+	nvda.settle(mark)
+	nvda.step(_press(desktop, "Down"), "Item 4 4 of 5")
+	nvda.exitCleanly()
+
+
+def test_wxFocusedListFilledLaterSaysItsSelectedItem(desktop: DesktopSession, tmp_path: Path):
+	"""A focused GTK 3 list that is filled and given a selected row later says only that its selection
+	changed; that row is now its focus, as Windows reports a list's new current item."""
+	app = _startApp(desktop, "wxfixture", "wx fixture")
+	nvda = Reader(desktop, tmp_path)
+	desktop.expect("wx fixture", since=0, timeout=STARTUP_TIMEOUT)
+	nvda.settle(0)
+	mark = desktop.mark()
+	app.stdin.write("lateListDialog\n")
+	app.stdin.flush()
+	_giveKeyboard("Items read later")
+	desktop.expect("Items read later dialog", "list", "Item 2 2 of 5", since=mark)
+	nvda.settle(mark)
+	nvda.step(_press(desktop, "Down"), "Item 3 3 of 5")
+	nvda.exitCleanly()
+
+
 def test_gtk4StatusBarAndListItems(desktop: DesktopSession, tmp_path: Path):
 	app = _startApp(desktop, "gtk4", "GTK4 fixture")
 	nvda = Reader(desktop, tmp_path)

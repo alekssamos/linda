@@ -456,7 +456,7 @@ class TestSemantics:
 			"caption Figure caption",
 			"out of caption out of figure Some highlighted marked words out of highlighted here.",
 			"Edits: deleted old text inserted new text done.",
-			"Pages navigation landmark link current page Page one link Page two",
+			"Pages navigation landmark same page link current page Page one same page link Page two",
 			"button Save Saves the draft",
 			# Gecko gives a label the click action, on Windows too.
 			(

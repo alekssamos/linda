@@ -53,6 +53,7 @@ EVENT_TYPES = [
 	"object:text-selection-changed",
 	"object:text-changed",
 	"object:active-descendant-changed",
+	"object:selection-changed",
 	"object:announcement",
 	"window:activate",
 	"window:deactivate",
@@ -501,6 +502,40 @@ def _isX11ActiveWindow(window: Node, states: frozenset[str]) -> bool:
 		return False
 
 
+def _x11ActiveProcesses() -> frozenset[int] | None:
+	"""The processes the window X11's _NET_ACTIVE_WINDOW names may be of: the one it says it is of, and
+	the one the X server has for its client. None where X11 cannot say, as on Wayland, while no window is
+	active, or when a Windows program's window under Wine is, which is found through Wine."""
+	from linuxPlatform import displayServer, x11Windows
+	from linuxPlatform.wine import arbitrator as wineArbitrator
+
+	if displayServer.kind() != "x11":
+		return None
+	windowId = x11Windows.activeWindow()
+	if not windowId:
+		return None
+	said = x11Windows.processID(windowId)
+	if (said and wineArbitrator.isWineLinuxPid(said)) or wineArbitrator._isExeWmClass(
+		x11Windows.windowClass(windowId)
+	):
+		return None
+	found = frozenset(pid for pid in (said, x11Windows.clientProcessID(windowId)) if pid and pid > 0)
+	return found or None
+
+
+def _activeElsewhere(window: Node, x11Active: frozenset[int] | None) -> bool:
+	"""Whether window is a frame that says it is active while the X server has a window of another
+	program active: Chromium and Electron go on saying so of a window hidden to the system tray, as
+	Bitwarden's is, and the focus would be pulled into a program not on the screen.
+
+	:param x11Active: The processes of X11's active window, as _x11ActiveProcesses gives them.
+	"""
+	if x11Active is None or client().role(window) != "frame":
+		return False
+	processID = processIDOf(window)
+	return bool(processID) and processID not in x11Active
+
+
 def _scanForActiveWindow() -> Node | None:
 	"""The top-level that says it is active, asking every application that answers.
 
@@ -509,17 +544,23 @@ def _scanForActiveWindow() -> Node | None:
 	just answered slowly is asked last: marco's switcher is found active after it.
 
 	On X11, if no AT-SPI top-level carries the "active" state (as with GTK 4.14 dialogs such as zenity
-	on Ubuntu 24.04), falls back to a showing top-level belonging to _NET_ACTIVE_WINDOW's PID.
+	on Ubuntu 24.04), falls back to a showing top-level belonging to _NET_ACTIVE_WINDOW's PID. A frame
+	that says it is active while the X server has another program's window active is passed over.
 	"""
 	from linuxPlatform.wine import arbitrator as wineArbitrator
 
 	c = client()
 	apps = applications()
 	apps.sort(key=lambda app: _clientModule.answeredSlowlyWithin(app.busName, BUSY_SECONDS))
+	x11Active = _x11ActiveProcesses()
 	for app in apps:
 		try:
 			for window in c.children(app):
-				if "active" in c.states(window) and not wineArbitrator.shouldSuppressAtspiNode(window):
+				if (
+					"active" in c.states(window)
+					and not wineArbitrator.shouldSuppressAtspiNode(window)
+					and not _activeElsewhere(window, x11Active)
+				):
 					return window
 		except NodeGone:
 			continue
@@ -1165,6 +1206,15 @@ def _onEvent(eventType: str, source: Node | None, detail1: int, detail2: int, an
 	if eventType != "object:state-changed:defunct":
 		_clientModule.heardFrom(source.busName)
 	now = time.monotonic()
+	if eventType == "object:selection-changed":
+		# Only the focused list's selection can change NVDA's focus; every list sends this. One moved
+		# through quickly sends it for every row passed, and each would ask for a pump.
+		previous = _selectionChanges.get(source.key, 0.0)
+		if len(_selectionChanges) > MAX_QUEUED:
+			_selectionChanges.clear()
+		_selectionChanges[source.key] = now
+		if now - previous < DESCENDANT_FLOOD_SECONDS or not _isTheFocus(source):
+			return
 	if eventType.startswith("object:state-changed:"):
 		state = eventType[len("object:state-changed:") :]
 		if state == "focused":
@@ -1326,6 +1376,7 @@ def terminate() -> None:
 	_keyboardWait = False
 	_keyboardLookAt = None
 	_descendantChanges.clear()
+	_selectionChanges.clear()
 	_quickChanges.clear()
 	_floodingUntil.clear()
 	_heldDescendantChanges.clear()
@@ -1653,7 +1704,7 @@ def _rawFocusCandidate(event) -> Node | None:
 		if node is None and role not in _SELECTION_CONTAINERS:
 			# Qt focuses a list or tab bar while one of its items carries the focused state, as Win32
 			# lists fire focus on child 0; IAccessibleHandler asks accFocus there.
-			node = _focusedItemIn(source)
+			node = _focusedItemIn(source) or _onlySelectedItemIn(source)
 		return node or source
 	return source
 
@@ -1980,6 +2031,24 @@ def _focusedItemIn(container: Node) -> Node | None:
 	return found if found is not None and found != container else None
 
 
+def _onlySelectedItemIn(container: Node) -> Node | None:
+	"""The one selected item of a container none of whose items has the focused state. A GTK 3 tree view
+	focused before its window shows, as a wx dialog focuses its list in its constructor, leaves its
+	cursor unset, so no row says it is focused; its selected row is the focus a Win32 list reports.
+	More than one selected item says nothing of which has the focus. GTK 3 only: a GTK 4 list selects
+	its first item while its keyboard focus is still before it, and the first Down lands there."""
+	c = client()
+	try:
+		if c.toolkit(container) != "gtk":
+			return None
+		if "Selection" not in c.interfaces(container) or c.selectedCount(container) != 1:
+			return None
+		found = c.selectedChild(container)
+	except NodeGone:
+		return None
+	return found if found is not None and found != container else None
+
+
 def _isSelectedGtk2MenuItem(node: Node) -> bool:
 	"""Whether node is a GTK 2 menu item that its menu says is selected. GTK 2 marks no menu item selected,
 	and takes the focused state from every item of a menu that a menu item opens, as each of a menu bar's
@@ -2295,6 +2364,40 @@ def _asMenuItemFocus(event) -> tuple:
 	return ("object:state-changed:focused", source, 1, detail2, anyData)
 
 
+def _isTheFocus(node: Node) -> bool:
+	import eventHandler
+
+	return getattr(eventHandler.lastQueuedFocusObject, "node", None) == node
+
+
+def _newestSelectionChanges(events: list) -> list:
+	"""events with only the newest selection change of each container: a list moved through quickly
+	sends one for every row passed, and only where it ends can be the focus."""
+	newest = {event[1].key: i for i, event in enumerate(events) if event[0] == "object:selection-changed"}
+	return [
+		event
+		for i, event in enumerate(events)
+		if event[0] != "object:selection-changed" or newest[event[1].key] == i
+	]
+
+
+def _asSelectedItemFocus(event, now: float) -> tuple | None:
+	"""event, or for the focused container's selection changing while it is still the focus itself, so
+	none of its items has said it has the focus, the focus event on the container that its one selected
+	item now stands for, which _rawFocusCandidate resolves to that item. A GTK 3 tree view filled, and
+	given a selected row, after it took the focus says nothing else, where a Win32 list reports its new
+	current item. Any other selection change is dropped: it moves no focus. So is one from an application
+	that is flooding, whose list moves its cursor, and says so, faster than it answers."""
+	if event[0] != "object:selection-changed":
+		return event
+	source = event[1]
+	if not _isTheFocus(source) or _floodingUntil.get(source.busName, 0.0) > now:
+		return None
+	if _onlySelectedItemIn(source) is None:
+		return None
+	return ("object:state-changed:focused", source, 1, 0, None)
+
+
 def _asJavaMenuReturn(event) -> tuple | None:
 	"""event, or for a Java menu item's disarming, which only that toolkit's is kept for, a focus on its
 	menu if the item was NVDA's focus and its submenu closed with the menu still open: Swing highlights
@@ -2444,6 +2547,8 @@ DESCENDANT_FLOOD_SECONDS = 0.05
 DESCENDANT_HOLD_SECONDS = 1.0
 #: When each container last changed its active descendant, and how long after the change before it.
 _descendantChanges: dict[tuple[str, str], tuple[float, float]] = {}
+#: When each container's selection last changed, by the container's key.
+_selectionChanges: dict[tuple[str, str], float] = {}
 #: The newest active descendant change of each container moved through quickly, waiting for the
 #: container to stand still, and since when each such container has been waited for.
 _heldDescendantChanges: dict[tuple[str, str], tuple] = {}
@@ -2662,6 +2767,8 @@ def pumpAll() -> None:
 	released = _releasedDescendantChanges(now)
 	events = [converted for event in events if (converted := _asWindowEvent(event)) is not None]
 	events = [_asMenuItemFocus(event) for event in events]
+	events = _newestSelectionChanges(events)
+	events = [converted for event in events if (converted := _asSelectedItemFocus(event, now)) is not None]
 	events = [converted for event in events if (converted := _asJavaMenuReturn(event)) is not None]
 	for eventType, source, detail1, _d2, _anyData in events:
 		if (

@@ -130,6 +130,29 @@ def processID(windowId: int) -> int | None:
 	return int(prop.value[0]) if prop is not None and len(prop.value) else None
 
 
+def clientProcessID(windowId: int) -> int | None:
+	"""The process of the X client that made the window, as the X server has it from the client's
+	connection and as this machine numbers it; None where the server cannot say, as for a client over the
+	network or a server without the X-Resource extension. For a program Flatpak runs, _NET_WM_PID is its
+	number inside the sandbox, no process of this machine's."""
+	with _lock:
+		connection = _connection()
+		if connection is None:
+			return None
+		try:
+			from Xlib.ext import res
+
+			if not connection.has_extension(res.extname):
+				return None
+			reply = connection.res_query_client_ids([{"client": windowId, "mask": res.LocalClientPIDMask}])
+		except Exception:  # noqa: BLE001
+			return None
+	for clientId in reply.ids:
+		if clientId.spec.mask == res.LocalClientPIDMask and len(clientId.value):
+			return int(clientId.value[0])
+	return None
+
+
 def windowClass(windowId: int) -> tuple[str, ...]:
 	"""The window's WM_CLASS: its instance and class names."""
 	with _lock:

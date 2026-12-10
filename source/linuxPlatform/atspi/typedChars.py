@@ -32,6 +32,10 @@ TYPING_WINDOW = 0.5
 #: what the key before did, as one that refilters a long list on each key is, inserts it well after
 #: TYPING_WINDOW, often after the next key, a Tab or a Backspace, has gone down.
 LATE_TYPING_WINDOW = 3.0
+#: Seconds after a key goes down within which a character a terminal shows may still be the one it
+#: typed. Over SSH a character shows only once its key has been to the other machine and back, by
+#: when the next keys may have gone down.
+TERMINAL_TYPING_WINDOW = 1.5
 #: Milliseconds to wait for AT-SPI object:text-changed:insert before falling back to keyboard echo
 #: on non-protected, non-terminal controls that never emit text-changed (issue #67).
 KEY_FALLBACK_MS = 80
@@ -406,6 +410,22 @@ def _keyTyping(text: str):
 	return None
 
 
+def _keyTypingInTerminal(removed: str | None, inserted: str):
+	"""The key that typed what a change to a terminal shows: the oldest of the last
+	TERMINAL_TYPING_WINDOW seconds' keys whose character it is, of those after the last key echoed. Over
+	a slow link the character shows only after the next keys have gone down, and each key's after the
+	one before."""
+	now = time.monotonic()
+	for key in list(_typingKeys):
+		if (
+			now - key.time <= TERMINAL_TYPING_WINDOW
+			and (echoedKeyTime is None or key.time > echoedKeyTime)
+			and _typedInTerminal(removed, inserted, key) is not None
+		):
+			return key
+	return None
+
+
 def _typedInTerminal(removed: str | None, inserted: str, key) -> str | None:
 	"""What a key typed in a terminal, out of a change, or None. VTE reports everything from the first
 	to the last difference on its screen as one change, so a typed letter comes with a spinner or a
@@ -620,7 +640,12 @@ def handleTextChange(
 	if time.monotonic() < _syntheticUntil and not typingNow:
 		return
 	terminal = getattr(focus, "role", None) == _terminalRole()
-	typedBy = None if text is None or focus.isProtected or terminal else _keyTyping(text)
+	if text is None or focus.isProtected:
+		typedBy = None
+	elif terminal:
+		typedBy = _keyTypingInTerminal(removed, text)
+	else:
+		typedBy = _keyTyping(text)
 	if typedBy is not None:
 		key = typedBy
 	elif key is not None and (not typingNow or (not terminal and _wasEchoed(key))):

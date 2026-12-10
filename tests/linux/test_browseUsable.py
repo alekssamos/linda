@@ -185,7 +185,7 @@ def test_pageIsReadWhenItLoads(session: Session):
 def test_linesWordsAndCharacters(session: Session):
 	step(session, "ctrl+Home", "heading level 1 Welcome")
 	step(session, "Down", "This page tests browse mode.")
-	step(session, "Down", "Read link the news…")
+	step(session, "Down", "Read same page link the news…")
 	step(session, "Up", "This page tests browse mode.")
 	step(session, "Right", "h")
 	step(session, "ctrl+Right", "page")
@@ -198,7 +198,7 @@ def test_sayAllReadsThePageInOrder(session: Session):
 		"Insert+Down",
 		"heading level 1 Welcome",
 		"This page tests browse mode.",
-		"Read link the news…",
+		"Read same page link the news…",
 		"heading level 2 News",
 		"Nothing new today.",
 		"clickable Your name…",
@@ -219,7 +219,7 @@ def test_headings(session: Session):
 
 def test_samePageLinkMovesTheReader(session: Session):
 	step(session, "ctrl+Home", "heading level 1 Welcome")
-	step(session, "k", "the news link")
+	step(session, "k", "the news same page link")
 	mark = session.desktop.mark()
 	session.desktop.press("Insert+k")
 	waitForRecord(
@@ -236,7 +236,7 @@ def test_samePageLinkMovesTheReader(session: Session):
 def test_linkToAnotherPageAndBack(session: Session):
 	step(session, "ctrl+Home", "heading level 1 Welcome")
 	# Firefox marks the link to a place on the page visited once the step before followed it.
-	step(session, "k", "the news visited link")
+	step(session, "k", "the news visited same page link")
 	step(session, "k", "the second page link")
 	step(
 		session,

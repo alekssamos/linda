@@ -236,7 +236,7 @@ def readsThePage(session: Session) -> None:
 	step(session, "h", "Contact heading level 2")
 	step(session, "shift+h", "News heading level 2")
 	step(session, "ctrl+Home", "heading level 1 Welcome")
-	step(session, "k", "the news link")
+	step(session, "k", "the news same page link")
 	step(session, "k", "the second page link")
 
 

@@ -263,10 +263,17 @@ class AtspiTextInfo(OffsetsTextInfo):
 			start, end, text = self.textSource.stringAtOffset(offset, "line")
 		except NodeGone:
 			return (offset, offset + 1)
+		storyLength = self._storyLengthCached()
+		if start == end and 0 < offset == storyLength:
+			try:
+				before = self.textSource.text(offset - 1, offset)
+				if before and before not in LINE_SEPARATORS:
+					start, end, text = self.textSource.stringAtOffset(offset - 1, "line")
+			except NodeGone:
+				pass
 		if (start == end == 0 and offset > 0) or start > offset or end < offset:
 			# Past the end some toolkits answer an empty range at 0, and Qt -1.
 			return (offset, offset + 1)
-		storyLength = self._storyLengthCached()
 		if end < storyLength and not text.endswith("\n"):
 			# GTK 4 and Qt leave the newline out of the line, and give an empty line as an empty range,
 			# so that the newline belongs to no line and the review cursor and say all stick on it. It
