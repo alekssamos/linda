@@ -83,7 +83,7 @@ def _resolveTableInner(tables: list[str], base: str | None = None) -> Generator[
 	for table in tables:
 		if _isDebug():
 			log.debug(f"Resolving {table!r}")
-		directoriesToSearch = [brailleTables.TABLES_DIR]
+		directoriesToSearch = [brailleTables.TABLES_DIR] if brailleTables.TABLES_DIR else []
 		path = None
 		if base is None:
 			try:

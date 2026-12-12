@@ -638,6 +638,43 @@ def test_keyUnderAHeldBrowseKeyIsDecidedByItself(desktop: DesktopSession, keyboa
 	quitNVDA(desktop, nvda)
 
 
+#: Seconds a table navigation chord is held, so that it repeats, and how long after its release a row
+#: it moved to may still be said: the repeats then in flight, but none NVDA had CAPTURE_EXPIRY late.
+TABLE_HOLD = 1.5
+TABLE_STOP_BOUND = 0.1
+
+
+def test_heldTableChordStopsAsItIsLetGo(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path):
+	"""Control+Alt+Down held in a table moves row by row as its repeats come, and stops as it is let go
+	(#186). Marco grabs the same chord on the root window, which takes the press from the grab of this
+	source that was waited for; each repeat came to NVDA CAPTURE_EXPIRY late as well."""
+	webSession.requireBrowseLibraries()
+	webSession.startFirefox(desktop, "heldTable.html")
+	nvda = desktop.startNVDA(browseConfig(tmp_path), env=probeHooks(tmp_path))
+	nvda.waitForLog("Buffer rendered", BUFFER_BOUND)
+	waitForCapture(nvda, "browse", timeout=BUFFER_BOUND)
+	time.sleep(SETTLE)
+	stepOn(keyboard, desktop, "control+Home", "heading level 1 Held table")
+	stepOn(keyboard, desktop, "Down", "table with 120 rows and 2 columns…")
+	mark = desktop.mark()
+	keyboard.down("control")
+	keyboard.down("alt")
+	keyboard.down("Down")
+	time.sleep(TABLE_HOLD)
+	released = time.monotonic()
+	keyboard.up("Down")
+	keyboard.up("alt")
+	keyboard.up("control")
+	time.sleep(SETTLE * 2)
+	text = harness.transcriptRecords().spokenText
+	rows = [(record["t"], text(record)) for record in nvda.spoken()[mark:] if text(record).startswith("row ")]
+	assert len(rows) >= 5, f"the chord did not repeat: {rows}"
+	late = [(round(when - released, 3), said) for when, said in rows if when > released + TABLE_STOP_BOUND]
+	assert not late, f"rows said after the chord was let go: {late}"
+	waitForCapture(nvda, "browse")
+	quitNVDA(desktop, nvda)
+
+
 def test_keysFollowTheModeAtOnce(desktop: DesktopSession, tmp_path: Path):
 	config = tmp_path / "config"
 	config.mkdir()

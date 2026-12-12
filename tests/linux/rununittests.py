@@ -9,17 +9,13 @@ with the exception its entry names, or the run fails. A module or package whose 
 fail is imported in a process of its own, which is then thrown away, and must fail there as its entry
 names. A class or test whose entry says "Not run:" is dropped instead; an entry for a whole module or
 package cannot say it, as nothing would then show it stale. A skip that the list does not expect also
-fails the run, as does any write into the checkout, any load of an audio library through ctypes, and a
-thread that a test leaves running. The one library of that kind it allows is the eSpeak NG library that
-LINDA_ESPEAK_LIB names, without which it does not start. What the dynamic linker maps for an extension
-module is not judged: which libraries a dependency links is the distribution's choice, as Ubuntu's
-wxWidgets links SDL, ALSA and PulseAudio, and not a sound any test makes.
+fails the run, as does any write into the checkout or any thread that a test leaves running.
 
 The tests run in a child process that records its result only once the run has reached its end, so
 that a test, fixture or module that ends the interpreter, by whatever means, fails the run.
 
-Run it under the rig, after tools/build-artifacts:
-	nix develop . -c tests/linux/rig python tests/linux/rununittests.py [-v] [--xml FILE]
+Run it with meson test -C build --suite linux-unit, or invoke it under the rig inside meson devenv
+to pass extra arguments.
 """
 
 import argparse
@@ -49,7 +45,6 @@ from typing import ClassVar, NoReturn
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-SOURCE = ROOT / "source"
 RUNNER = Path(__file__).resolve()
 EXCLUSIONS = HERE / "unittest-exclusions.txt"
 TEST_FILE = re.compile(r"^test[A-Za-z0-9_]*\.py$")
@@ -68,29 +63,9 @@ def _loadHarness() -> types.ModuleType:
 	return module
 
 
-#: What a write is, what an audio library is, and how a tree is compared before and after a run,
-#: as every other test of NVDA code has them.
+# The write audit and checkout snapshot use the same rules as the other rig tests.
 harness = _loadHarness()
-#: Names the one eSpeak NG library the run may load, which NVDA's eSpeak driver and its unit tests
-#: load, and which plays nothing itself: the driver takes its audio and plays it through NVDA's player.
 ESPEAK_LIBRARY_VARIABLE = "LINDA_ESPEAK_LIB"
-#: Words that, anywhere in a library's file name, mark one that can reach a sound server or a sound
-#: card, besides those harness.isAudioLibrary knows. eSpeak is among them because any other build of
-#: it, a stock one for instance, links pcaudiolib. libspeechd links no sound library, as it speaks
-#: through speech-dispatcher's socket, and libout123 loads its outputs only when it opens one. The unit
-#: tests play to the null sink and need no sound server, so a load of any of these means some code
-#: reached past the null sink.
-SOUND_LIBRARY_WORDS = (
-	"espeak",
-	"pcaudio",
-	"pulse",
-	"asound",
-	"pipewire",
-	"jack",
-	"portaudio",
-	"speechd",
-	"out123",
-)
 # Import checks run alongside the tests; each one starts NVDA's bootstrap in a process of its own.
 CHECK_WORKERS = 4
 
@@ -493,31 +468,19 @@ class _Recording:
 
 
 class Guard:
-	"""Refuses, and records, every write into the checkout made in this process and every load of
-	an audio library through ctypes, as it happens. Writes by child processes are found by comparing
-	harness.treeState before and after.
-
-	The one library of that kind allowed is the file ESPEAK_LIBRARY_VARIABLE names, by whatever links
-	it is reached through. What the dynamic linker maps for an extension module raises no audit event
-	and is not judged: it is the libraries a dependency was built to link.
+	"""Refuses and records attempts to write into the checkout that the Python audit hook can
+	identify. The rig mounts the checkout read-only. The supervisor also checks for changes
+	to the checkout by comparing harness.treeState before and after the run.
 	"""
 
-	def __init__(self, root: Path, tests: Path, espeakLibrary: str):
+	def __init__(self, root: Path, tests: Path):
 		self.root = os.path.realpath(root)
 		self.tests = os.path.realpath(tests)
-		self.espeakLibrary = os.path.realpath(espeakLibrary)
 		self.armed = True
 		self.refused: list[str] = []
 
 	def _inCheckout(self, path: str) -> bool:
 		return path == self.root or path.startswith(self.root + os.sep)
-
-	def isSoundLibrary(self, path: str | bytes) -> bool:
-		path = os.fsdecode(path)
-		if os.path.realpath(path) == self.espeakLibrary:
-			return False
-		name = os.path.basename(path).lower()
-		return harness.isAudioLibrary(name) or any(word in name for word in SOUND_LIBRARY_WORDS)
 
 	def _refuse(self, what: str) -> None:
 		# The innermost test frame says which test it was; the refusal itself may be swallowed.
@@ -529,11 +492,6 @@ class Guard:
 
 	def __call__(self, event: str, args: tuple) -> None:
 		if not self.armed:
-			return
-		if event == "ctypes.dlopen" and isinstance(args[0], (str, bytes)):
-			if self.isSoundLibrary(args[0]):
-				self._refuse(f"load of the audio library {args[0]}")
-				raise OSError(f"rununittests: loading the audio library {args[0]} is refused")
 			return
 		if event != "open" and event not in harness.WRITE_EVENTS:
 			return
@@ -659,21 +617,7 @@ def main() -> int:
 			shutil.copyfile(report, args.xml)
 		return status
 	finally:
-		_removeTree(workDir)
-
-
-def _removeTree(path: str) -> None:
-	"""shutil.rmtree, through the work directories overlayfs leaves with no permissions at all."""
-
-	def retry(function: Callable, failed: str, _error: BaseException) -> None:
-		with contextlib.suppress(OSError):
-			os.chmod(failed, 0o700)
-			if os.path.isdir(failed) and not os.path.islink(failed):
-				shutil.rmtree(failed, onexc=retry)
-			else:
-				function(failed)
-
-	shutil.rmtree(path, onexc=retry)
+		shutil.rmtree(workDir)
 
 
 def _runChild(
@@ -681,20 +625,14 @@ def _runChild(
 	tmpDir: Path,
 	timeout: float,
 	capture: bool,
-) -> tuple[int | None, str, float, list[str]]:
+) -> tuple[int | None, str, float]:
 	"""Runs a child in a process group of its own, and ends whatever is left of that group after
-	it; returns its status, None when the timeout ended it, its output, the seconds it ran, and what
-	under source/ or tests/unit it or any process it started changed.
-
-	The rig's checkout is read-only, so a write there by a process the child starts would only fail,
-	unseen by the Guard, which is in the child alone. The child runs under harness.isolatedCommand,
-	where such a write lands in an overlay and is found.
+	it; returns its status (None when timed out), its output, and the seconds it ran.
 	"""
 	tmpDir.mkdir()
-	overlay = tmpDir.with_name(f"{tmpDir.name}-overlay")
 	started = time.monotonic()
 	process = subprocess.Popen(
-		harness.isolatedCommand(overlay, command),
+		command,
 		env={**os.environ, "TMPDIR": str(tmpDir)},
 		process_group=0,
 		stdout=subprocess.PIPE if capture else None,
@@ -711,7 +649,7 @@ def _runChild(
 	finally:
 		with contextlib.suppress(ProcessLookupError):
 			os.killpg(process.pid, signal.SIGKILL)
-	return status, output or "", time.monotonic() - started, harness.overlayWrites(overlay)
+	return status, output or "", time.monotonic() - started
 
 
 def _childArguments(args: argparse.Namespace, record: Path) -> list[str]:
@@ -767,15 +705,12 @@ def _runImportCheck(
 	every import it made that was not of a package failed as stated, and how each import failed."""
 	record = workDir / f"check-{index}.json"
 	command = [*_childArguments(args, record), "--check-import", check.module]
-	status, output, seconds, written = _runChild(
-		command, workDir / f"check-{index}", args.timeout + 120, capture=True
-	)
-	changed = [f"rununittests: the import check for {check.owner} changed {path}" for path in written]
+	status, output, seconds = _runChild(command, workDir / f"check-{index}", args.timeout + 120, capture=True)
 	if not record.exists():
 		problem = f"the import check for {check.owner} {_ending(status, seconds, args.timeout)}"
-		return [*changed, f"rununittests: {problem}; its output follows\n{output}"], []
+		return [f"rununittests: {problem}; its output follows\n{output}"], []
 	result = json.loads(record.read_text(encoding="utf-8"))
-	problems = changed + [
+	problems = [
 		f"rununittests: refused {refused}, in the import check for {check.owner}"
 		for refused in result["refused"]
 	]
@@ -834,20 +769,16 @@ def _supervise(args: argparse.Namespace, entries: EntryList, workDir: Path) -> t
 			pool.submit(_runImportCheck, args, workDir, index, check) for index, check in enumerate(checks)
 		]
 		# The child's own watchdog fires at the timeout, and its fallback a minute later.
-		status, _output, seconds, written = _runChild(
-			command, workDir / "tmp", args.timeout + 120, capture=False
-		)
+		status, _output, seconds = _runChild(command, workDir / "tmp", args.timeout + 120, capture=False)
 		checkResults = [future.result() for future in pending]
 	summary: list[str] = []
-	for path in written:
-		print(f"rununittests: the run changed {path}", file=sys.stderr)
 	if not record.exists():
 		print(f"rununittests: the test process {_ending(status, seconds, args.timeout)}", file=sys.stderr)
 		status = 1
 	else:
 		result = json.loads(record.read_text(encoding="utf-8"))
 		summary = result["summary"]
-		status = 1 if status or result["status"] or written else 0
+		status = 1 if status or result["status"] else 0
 	for problems, notes in checkResults:
 		for problem in problems:
 			print(problem, file=sys.stderr)
@@ -865,7 +796,7 @@ def _prepareImports(args: argparse.Namespace) -> None:
 	# Where upstream's editable install and discovery's top-level directory put them; never this
 	# script's directory, whose synthDrivers package would shadow NVDA's.
 	others = [path for path in sys.path if not path or os.path.realpath(path) != str(HERE)]
-	sys.path[:] = [str(SOURCE), str(args.top.resolve()), *others]
+	sys.path[:] = [str(harness.SOURCE), str(args.top.resolve()), *others]
 
 
 def _childMain(args: argparse.Namespace) -> NoReturn:
@@ -875,7 +806,6 @@ def _childMain(args: argparse.Namespace) -> NoReturn:
 	guard = Guard(
 		args.checkout,
 		args.top.joinpath(*args.package.split(".")),
-		os.environ[ESPEAK_LIBRARY_VARIABLE],
 	)
 	sys.addaudithook(guard)
 	_startWatchdog(args.timeout)

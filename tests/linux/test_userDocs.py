@@ -3,8 +3,7 @@ NVDA's own converter, each page with Linda's notice at its top, and opened by th
 items and by F1 in a dialog through the desktop's default browser, for which a stand-in xdg-open on
 PATH writes down what it was asked to open.
 
-The pages in the checkout are the ones tools/build-artifacts writes there, which the dev shell runs
-once per checkout; the tests read them and build a copy of their own, as the Meson build does.
+The tests read the application's generated pages and build a copy of their own from the sources.
 
 	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_userDocs.py
 """
@@ -22,7 +21,8 @@ import harness
 from desktopSession import DesktopSession
 
 ROOT = harness.ROOT
-USER_DOCS = ROOT / "user_docs"
+USER_DOCS = Path(os.environ.get("LINDA_DOC_DIR", harness.SOURCE.parent / "user_docs"))
+DOC_SOURCES = ROOT / "user_docs"
 PAGES = ("userGuide.html", "keyCommands.html", "changes.html")
 NOTICE = (
 	'<body>\n<div id="lindaNotice" role="note"><p>'
@@ -76,7 +76,7 @@ def redirectTarget(url: str) -> str:
 	return text[start : text.index('"', start)]
 
 
-def test_checkoutHasEveryLanguagesPagesWithTheNotice():
+def test_buildHasEveryLanguagesPagesWithTheNotice():
 	harness.requireRig()
 	for page in PAGES:
 		text = (USER_DOCS / "en" / page).read_text(encoding="utf-8")
@@ -86,11 +86,11 @@ def test_checkoutHasEveryLanguagesPagesWithTheNotice():
 		encoding="utf-8"
 	)
 	# Every language with a user guide in either form has its pages.
-	languages = [d.name for d in USER_DOCS.iterdir() if d.is_dir()]
+	languages = [d.name for d in DOC_SOURCES.iterdir() if d.is_dir()]
 	assert len(languages) > 50
 	for language in languages:
 		for docType, pages in (("userGuide", ("userGuide", "keyCommands")), ("changes", ("changes",))):
-			if any((USER_DOCS / language / f"{docType}.{kind}").is_file() for kind in ("md", "xliff")):
+			if any((DOC_SOURCES / language / f"{docType}.{kind}").is_file() for kind in ("md", "xliff")):
 				for page in pages:
 					text = (USER_DOCS / language / f"{page}.html").read_text(encoding="utf-8")
 					assert NOTICE in text, f"{language}/{page}.html"
@@ -117,8 +117,6 @@ def test_nvdasMarkdownAndXliffAreUntouched():
 def test_buildIntoADirectoryAsMesonDoesAndAgainChangesNothing(tmp_path: Path):
 	harness.requireRig()
 	arguments = (
-		"--out",
-		str(tmp_path / "artefacts"),
 		"--docs-out",
 		str(tmp_path / "docs"),
 		"--doc-languages",
@@ -146,7 +144,7 @@ def test_xliffConversionIsUpstreamsOwn(tmp_path: Path):
 	Markdown is the same as markdownTranslate run as SCons runs it."""
 	harness.requireRig()
 	for docType in ("userGuide", "changes"):
-		xliff = USER_DOCS / "pl" / f"{docType}.xliff"
+		xliff = DOC_SOURCES / "pl" / f"{docType}.xliff"
 		upstream = tmp_path / f"{docType}.upstream.md"
 		indexed = tmp_path / f"{docType}.indexed.md"
 		done = subprocess.run(
@@ -205,7 +203,7 @@ def test_pagesAreInTheInterfaceLanguageWithEnglishAsTheFallback(tmp_path: Path):
 			for language in ("en", "pl", "pt_BR", "de_CH", "he", "zh_HK", "kn"):
 				languageHandler.setLanguage(language)
 				found[language] = [
-					os.path.relpath(documentationUtils.getDocFilePath(page), globalVars.appDir)
+					os.path.relpath(documentationUtils.getDocFilePath(page), os.environ["LINDA_DOC_DIR"])
 					for page in ("userGuide.html", "keyCommands.html", "changes.html")
 				]
 			languageHandler.setLanguage("pl")
@@ -214,46 +212,46 @@ def test_pagesAreInTheInterfaceLanguageWithEnglishAsTheFallback(tmp_path: Path):
 			"""
 		),
 		prepare="appDir",
-		env={**env, "XDG_CONFIG_HOME": str(tmp_path / "xdgConfig")},
+		env={**env, "XDG_CONFIG_HOME": str(tmp_path / "xdgConfig"), "LINDA_DOC_DIR": str(USER_DOCS)},
 		recordLevel=logging.WARNING,
 	)
 	done.assertClean()
 	assert done.value == {
 		"en": [
-			"../user_docs/en/userGuide.html",
-			"../user_docs/en/keyCommands.html",
-			"../user_docs/en/changes.html",
+			"en/userGuide.html",
+			"en/keyCommands.html",
+			"en/changes.html",
 		],
 		"pl": [
-			"../user_docs/pl/userGuide.html",
-			"../user_docs/pl/keyCommands.html",
-			"../user_docs/pl/changes.html",
+			"pl/userGuide.html",
+			"pl/keyCommands.html",
+			"pl/changes.html",
 		],
 		"pt_BR": [
-			"../user_docs/pt_BR/userGuide.html",
-			"../user_docs/pt_BR/keyCommands.html",
-			"../user_docs/pt_BR/changes.html",
+			"pt_BR/userGuide.html",
+			"pt_BR/keyCommands.html",
+			"pt_BR/changes.html",
 		],
 		"de_CH": [
-			"../user_docs/de_CH/userGuide.html",
-			"../user_docs/de_CH/keyCommands.html",
-			"../user_docs/de_CH/changes.html",
+			"de_CH/userGuide.html",
+			"de_CH/keyCommands.html",
+			"de_CH/changes.html",
 		],
 		# Hebrew has a translated user guide and no translated change log.
 		"he": [
-			"../user_docs/he/userGuide.html",
-			"../user_docs/he/keyCommands.html",
-			"../user_docs/en/changes.html",
+			"he/userGuide.html",
+			"he/keyCommands.html",
+			"en/changes.html",
 		],
 		"zh_HK": [
-			"../user_docs/en/userGuide.html",
-			"../user_docs/en/keyCommands.html",
-			"../user_docs/en/changes.html",
+			"en/userGuide.html",
+			"en/keyCommands.html",
+			"en/changes.html",
 		],
 		"kn": [
-			"../user_docs/en/userGuide.html",
-			"../user_docs/en/keyCommands.html",
-			"../user_docs/en/changes.html",
+			"en/userGuide.html",
+			"en/keyCommands.html",
+			"en/changes.html",
 		],
 	}
 	(url,) = openedLines(opened, 1)

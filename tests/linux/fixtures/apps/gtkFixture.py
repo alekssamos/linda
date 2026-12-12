@@ -214,8 +214,34 @@ def buildReader():
 	return win
 
 
+#: The tree buildTree shows: each top-level node with its children.
+TREE = (("Fruit", ()), ("Vegetables", ()), ("Grains", ()), ("Nuts", ("Almonds", "Cashews", "Pecans")))
+
+
+def buildTree():
+	"""A one-column tree view whose model is a tree store, as GTK 3 programs show a tree: its rows are the
+	cells of one flat table, whatever their level."""
+	win = Gtk.Window(title="Tree window")
+	win.set_default_size(300, 300)
+	win.connect("destroy", Gtk.main_quit)
+	store = Gtk.TreeStore(str)
+	for name, children in TREE:
+		parent = store.append(None, [name])
+		for child in children:
+			store.append(parent, [child])
+	tree = Gtk.TreeView(model=store)
+	tree.append_column(Gtk.TreeViewColumn("Food", Gtk.CellRendererText(), text=0))
+	tree.set_headers_visible(False)
+	tree.set_cursor(Gtk.TreePath.new_first(), None, False)
+	win.add(tree)
+	win.show_all()
+	tree.grab_focus()
+	return win
+
+
 def main():
-	win = buildReader() if sys.argv[1:] == ["reader"] else build()
+	builders = {"reader": buildReader, "tree": buildTree}
+	win = builders[sys.argv[1]]() if sys.argv[1:] else build()
 
 	def announce():
 		# Without a window manager GDK gives itself the X input focus here.

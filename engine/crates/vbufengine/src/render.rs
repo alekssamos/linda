@@ -737,7 +737,7 @@ impl<'a> Renderer<'a> {
         push_pair(&mut self.attr_buf, &mut n_attrs, "atspi::role", raw_name);
         let mut m = states;
         while m != 0 {
-            let bit = m.isolate_lowest_one();
+            let bit = 1 << m.trailing_zeros();
             m &= m - 1;
             push_state_pair(&mut self.attr_buf, &mut n_attrs, bit);
         }

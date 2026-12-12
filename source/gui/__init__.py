@@ -5,7 +5,6 @@
 # See the file COPYING for more details.
 
 from collections.abc import Callable  # noqa: I001
-import os
 from typing import Any
 import warnings
 import wx
@@ -15,6 +14,7 @@ import wx.lib.agw.persist
 from . import blockAction
 from . import contextHelp  # noqa: F401
 import buildVersion
+import applicationResources
 import config
 import core
 from documentationUtils import displayLicense, getDocFilePath, reportNoDocumentation
@@ -96,7 +96,7 @@ if NVDAState._allowDeprecatedAPI():
 _isNvdaMenuOpen = False
 
 NVDA_PATH = globalVars.appDir
-ICON_PATH = os.path.join(NVDA_PATH, "images", "nvda.ico")
+ICON_PATH = applicationResources.dataPath("images", "nvda.ico")
 DONATE_URL = f"{buildVersion.url}/donate/"
 
 ### Globals

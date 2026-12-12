@@ -16,8 +16,8 @@ them. It speaks through eSpeak NG on the PipeWire fixture.
 import json
 import os
 import re
-import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +31,8 @@ PREFIX = "/usr"
 #: What the build's options take from the dev shell.
 OPTIONS = {
 	"cldr_data": "LINDA_NVDA_CLDR_DIR",
+	"cldr_annotations": "LINDA_CLDR_ANNOTATIONS_DIR",
+	"louis_tables": "LINDA_LOUIS_TABLES_DIR",
 	"espeak_library": "LINDA_ESPEAK_LIB",
 	"espeak_data": "LINDA_ESPEAK_DATA_DIR",
 	"icu_lib_dir": "LINDA_ICU_LIB_DIR",
@@ -59,14 +61,14 @@ def meson(
 		text=True,
 		check=False,
 		timeout=timeout,
-		env={**os.environ, "PKG_CONFIG_PATH": os.environ["LINDA_PKG_CONFIG_PATH"], **(env or {})},
+		env={**os.environ, **(env or {})},
 	)
 
 
 def builtFiles() -> dict[str, Path]:
 	"""What the build with program=false made, as the dev shell has it, by name."""
 	files = {name: Path(os.environ[variable]) for name, variable in LIBRARIES.items()}
-	files.update({name: files["libpwsink.so"].parent / name for name in HELPERS})
+	files["linda-keyd"] = Path(os.environ["LINDA_TEST_KEYD"])
 	return files
 
 
@@ -77,7 +79,13 @@ def options(work: Path, *leftOut: str) -> list[str]:
 		libraries.mkdir()
 		for name, path in builtFiles().items():
 			(libraries / name).symlink_to(path)
-	given = [f"-D{name}={os.environ[variable]}" for name, variable in OPTIONS.items() if name not in leftOut]
+	given = [
+		f"-D{name}={value}"
+		for name, variable in OPTIONS.items()
+		if name not in leftOut
+		and (value := os.environ.get(variable))
+		and (name != "espeak_library" or os.path.isabs(value))
+	]
 	return [f"-Dprebuilt_libraries={libraries}", *given]
 
 
@@ -93,7 +101,7 @@ class Installed:
 
 	@property
 	def appDir(self) -> Path:
-		return self.path(f"{PREFIX}/share/linda/source")
+		return self.path(f"{PREFIX}/share/linda")
 
 	def installPaths(self) -> dict[str, str]:
 		text = (self.appDir / "linuxPlatform" / "installPaths.py").read_text(encoding="utf-8")
@@ -126,41 +134,40 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 	"""Every file outside the Python tree, by name, and the Python tree with what the build made."""
 	expected = {
 		f"{PREFIX}/bin/linda",
-		f"{PREFIX}/bin/linda-say",
-		f"{PREFIX}/share/linda/copying.txt",
 		f"{PREFIX}/share/licenses/linda/copying.txt",
 		f"{PREFIX}/share/applications/linda.desktop",
 		f"{PREFIX}/share/mime/packages/linda-mime.xml",
 		f"{PREFIX}/share/metainfo/io.github.mudb0y.linda.metainfo.xml",
 		f"{PREFIX}/share/man/man1/linda.1",
 		f"{PREFIX}/share/man/man1/linda-say.1",
-		*(f"{installed.libDir}/linda/{name}" for name in builtFiles()),
+		*(f"{installed.libDir}/linda/{name}" for name in LIBRARIES),
+		f"{PREFIX}/libexec/linda/linda-keyd",
 	}
 	found = set()
 	appDir = installed.appDir
 	for directory, names, files in os.walk(installed.destDir):
 		if Path(directory) == appDir.parent:
-			names.remove("source")
-			names.remove("user_docs")
+			names.remove("linda")
+			names.remove("locale")
+		if Path(directory) == appDir.parent / "doc":
+			names.remove("linda")
 		found.update("/" + str((Path(directory) / name).relative_to(installed.destDir)) for name in files)
 	assert found == expected
-	for name in ("linda", "linda-say"):
-		assert os.access(installed.path(f"{PREFIX}/bin/{name}"), os.X_OK), name
+	for language in ("pl", "sq"):
+		assert installed.path(f"{PREFIX}/share/locale/{language}/LC_MESSAGES/linda.mo").is_file()
+	assert os.access(installed.path(f"{PREFIX}/bin/linda"), os.X_OK)
 	for name, built in builtFiles().items():
-		path = installed.path(f"{installed.libDir}/linda/{name}")
+		directory = f"{PREFIX}/libexec" if name in HELPERS else installed.libDir
+		path = installed.path(f"{directory}/linda/{name}")
 		assert not path.is_symlink() and path.read_bytes() == built.read_bytes(), name
 	for name in HELPERS:
-		assert os.access(installed.path(f"{installed.libDir}/linda/{name}"), os.X_OK), name
+		assert os.access(installed.path(f"{PREFIX}/libexec/linda/{name}"), os.X_OK), name
 	for relative in (
 		"linda.py",
 		"linuxPlatform/installPaths.py",
-		"locale/pl/LC_MESSAGES/nvda.mo",
-		"locale/pl/cldr.dic",
+		"cldr/pl.dic",
 		"locale/pl/symbols.dic",
-		"locale/pt_PT/cldr.dic",
-		"locale/sq/LC_MESSAGES/nvda.mo",
-		"louis/tables/en-us-g2.ctb",
-		"louis/tables/No-No-g0.utb",
+		"cldr/pt_PT.dic",
 		"waves/start.wav",
 		"linuxPlatform/soundThemes/onj/start.wav",
 		"linuxPlatform/soundThemes/onj/browseMode.wav",
@@ -168,17 +175,13 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		"images",
 	):
 		assert (appDir / relative).exists(), relative
-	# documentationUtils.getDocFilePath's place for the licence when NVDA runs from source, as it does
-	# on Linux: beside the program's folder.
-	assert (appDir / ".." / "copying.txt").read_bytes() == (ROOT / "copying.txt").read_bytes()
+	assert (appDir / "copying.txt").read_bytes() == (ROOT / "copying.txt").read_bytes()
 	# Nothing generated in the checkout comes along: the build directory is where it was made.
 	assert not (ROOT / "source" / "linuxPlatform" / "installPaths.py").exists()
 
 
-def test_installsTheDocumentationWhereNvdaLooksWhenRunFromSource(installed: Installed):
-	"""documentationUtils.getDocFilePath looks in user_docs beside the program's folder; each page is the
-	one tools/build-artifacts writes into the checkout, with Linda's notice at its top."""
-	docs = installed.appDir.parent / "user_docs"
+def test_installsTheGeneratedDocumentation(installed: Installed):
+	docs = installed.path(f"{PREFIX}/share/doc/linda")
 	languages = sorted(d.name for d in docs.iterdir())
 	assert len(languages) > 50 and {"en", "pl", "de_CH", "zh_TW"} <= set(languages), languages
 	for language, page in (
@@ -189,57 +192,63 @@ def test_installsTheDocumentationWhereNvdaLooksWhenRunFromSource(installed: Inst
 	):
 		text = (docs / language / f"{page}.html").read_text(encoding="utf-8")
 		assert '<body>\n<div id="lindaNotice" role="note"><p>This is NVDA\'s own documentation' in text
-		assert text == (ROOT / "user_docs" / language / f"{page}.html").read_text(encoding="utf-8")
+		assert text == (Path(os.environ["LINDA_DOC_DIR"]) / language / f"{page}.html").read_text(
+			encoding="utf-8"
+		)
 	for name in ("styles.css", "numberedHeadings.css", "favicon.ico"):
 		assert (docs / "en" / name).is_file(), name
 	assert not list(docs.rglob("*.md")) and not list(docs.rglob("*.xliff"))
 
 
-def test_everyModuleIsCompiledForTheInstalledPath(installed: Installed):
-	"""The program runs with -B from a directory it cannot write, so a module without its compiled
-	file would be compiled on every start. Each is checked by hash alone and names its installed path."""
-	modules = sorted(installed.appDir.rglob("*.py"))
-	assert len(modules) > 400
-	uncompiled = [
-		str(module.relative_to(installed.appDir))
-		for module in modules
-		if not (module.parent / "__pycache__" / f"{module.stem}.cpython-313.pyc").is_file()
-	]
-	assert not uncompiled, uncompiled
-	compiled = (
-		installed.appDir / "linuxPlatform" / "__pycache__" / "installSettings.cpython-313.pyc"
-	).read_bytes()
-	# The flags word: checked by hash, without checking the source.
-	assert int.from_bytes(compiled[4:8], "little") == 0b01
-	assert f"{PREFIX}/share/linda/source/linuxPlatform/installSettings.py".encode() in compiled
-	assert str(installed.destDir).encode() not in compiled
+def test_installsPythonSourcesWithoutBuildArtifacts(installed: Installed):
+	assert len(list(installed.appDir.rglob("*.py"))) > 400
+	assert not list(installed.appDir.rglob("*.pyc"))
+	assert not list(installed.appDir.rglob("*.po"))
+	assert not (installed.appDir / "userConfig").exists()
 
 
 def test_launchersStartPythonOnTheInstalledProgram(installed: Installed):
-	python = os.path.realpath(shutil.which("python3.13"))
-	for name, arguments in (("linda", ""), ("linda-say", " say")):
-		text = installed.path(f"{PREFIX}/bin/{name}").read_text(encoding="utf-8")
-		lines = text.splitlines()
-		assert lines[0] == "#!/bin/sh", text
-		match = re.fullmatch(r"exec '([^']+)' -I -B '([^']+)'(.*) \"\$@\"", lines[1])
-		assert match and len(lines) == 2, text
-		assert os.path.realpath(match[1]) == python, text
-		assert match[2] == f"{PREFIX}/share/linda/source/linda.py", text
-		assert match[3] == arguments, text
+	text = installed.path(f"{PREFIX}/bin/linda").read_text(encoding="utf-8")
+	lines = text.splitlines()
+	assert lines[0] == "#!/bin/sh", text
+	# A build that carries its own libraries has the launcher put their directory on the search path;
+	# one that does not leaves it empty, and the search path untouched.
+	icu = os.environ.get("LINDA_ICU_LIB_DIR", "")
+	expected = [
+		"# A build that names a directory of its own libraries (the packages do: their ICU and the libraries",
+		"# whose soname the distributions disagree on, found by soname alone) has its data library beside",
+		"# libicuuc, and the search path is what puts both in reach. Empty otherwise, and then nothing is set.",
+		f"icu_lib_dir='{icu}'",
+		'if [ -n "$icu_lib_dir" ]; then',
+		'\tLD_LIBRARY_PATH="$icu_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
+		"\texport LD_LIBRARY_PATH",
+		"fi",
+	]
+	assert lines[1:9] == expected, text
+	match = re.fullmatch(r"exec '([^']+)' -I -B '([^']+)'(.*) \"\$@\"", lines[9])
+	assert match and len(lines) == 10, text
+	assert match[1] == (ROOT / "linux" / "installed-python").read_text(encoding="utf-8").strip(), text
+	assert match[2] == f"{PREFIX}/share/linda/linda.py", text
+	assert match[3] == "", text
 
 
 def test_installPathsNameWhatTheBuildFoundAndBuilt(installed: Installed):
 	values = installed.installPaths()
 	assert values == {
-		"LINDA_VBUF_LIB": f"{installed.libDir}/linda/libnvdaVbuf.so",
-		"LINDA_VBUF_ENGINE": f"{installed.libDir}/linda/libbre_vbuf.so",
-		"LINDA_PWSINK_LIB": f"{installed.libDir}/linda/libpwsink.so",
+		"LINDA_DATA_DIRS": f"{PREFIX}/share/linda",
+		"LINDA_DOC_DIR": f"{PREFIX}/share/doc/linda",
+		"LINDA_LOCALE_DIR": f"{PREFIX}/share/locale",
+		"LINDA_CLDR_DIR": f"{PREFIX}/share/linda/cldr",
+		"LINDA_BINDIR": f"{PREFIX}/bin",
+		"LINDA_LIB_DIR": f"{installed.libDir}/linda",
 		"LINDA_AUDIO_SINK": "pipewire",
 		"LINDA_ESPEAK_LIB": os.environ["LINDA_ESPEAK_LIB"],
 		"LINDA_ESPEAK_DATA_DIR": os.environ["LINDA_ESPEAK_DATA_DIR"],
-		"LINDA_ICU_LIB_DIR": os.environ["LINDA_ICU_LIB_DIR"],
+		"LINDA_ICU_LIB_DIR": os.environ.get("LINDA_ICU_LIB_DIR", ""),
 		"LINDA_ICU_VERSION_MAJOR": os.environ["LINDA_ICU_VERSION_MAJOR"],
-		"LINDA_OPENEVV_DRIVER_DIR": os.environ["LINDA_OPENEVV_DRIVER_DIR"],
+		"LINDA_OPENEVV_DRIVER_DIR": os.environ.get("LINDA_OPENEVV_DRIVER_DIR", ""),
+		"LINDA_WINE_DIR": None,
+		"LINDA_LOUIS_TABLES_DIR": os.environ["LINDA_LOUIS_TABLES_DIR"],
 	}
 
 
@@ -250,9 +259,13 @@ def installedEnvironment(installed: Installed) -> dict[str, str]:
 	environment = {
 		name: value
 		for name, value in os.environ.items()
-		if name not in values and name not in ("LINDA_TEST_HOOKS_DIR", "LINDA_AUDIO_CAPTURE_DIR")
+		if name not in values
+		and name not in LIBRARIES.values()
+		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR")
+		and name not in ("LINDA_TEST_HOOKS_DIR", "LINDA_AUDIO_CAPTURE_DIR")
 	}
-	for name in ("LINDA_VBUF_LIB", "LINDA_VBUF_ENGINE", "LINDA_PWSINK_LIB"):
+	environment["LINDA_LIB_DIR"] = str(installed.path(values["LINDA_LIB_DIR"]))
+	for name in ("LINDA_DATA_DIRS", "LINDA_DOC_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR"):
 		environment[name] = str(installed.path(values[name]))
 	return environment
 
@@ -261,7 +274,11 @@ def launcher(installed: Installed, name: str, directory: Path) -> list[str]:
 	"""The installed launcher, with its program's path moved into the DESTDIR."""
 	text = installed.path(f"{PREFIX}/bin/{name}").read_text(encoding="utf-8")
 	moved = directory / name
-	moved.write_text(text.replace(f"'{PREFIX}/share/linda/", f"'{installed.destDir}{PREFIX}/share/linda/"))
+	moved.write_text(
+		text.replace(f"'{PREFIX}/share/linda/", f"'{installed.destDir}{PREFIX}/share/linda/").replace(
+			"'/usr/bin/python3'", f"'{sys.executable}'"
+		)
+	)
 	return ["sh", str(moved)]
 
 
@@ -332,7 +349,14 @@ def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: Pipe
 	monitor = pipewire.monitor()
 	started = time.monotonic_ns()
 	done = subprocess.run(
-		[*launcher(installed, "linda-say", tmp_path), "--factory", "--synth", "espeak", "Linda, installed."],
+		[
+			*launcher(installed, "linda", tmp_path),
+			"say",
+			"--factory",
+			"--synth",
+			"espeak",
+			"Linda, installed.",
+		],
 		env=installedEnvironment(installed),
 		capture_output=True,
 		text=True,
@@ -357,13 +381,16 @@ def test_systemEspeakIsTheLibraryBySonameAndItsOwnData(tmp_path: Path):
 		"Name: espeak-ng\nDescription: a stand-in\nVersion: 1.52.0\nLibs: -L${libdir} -lespeak-ng\n",
 		encoding="utf-8",
 	)
+	pkgConfigPath = os.pathsep.join(
+		filter(None, (str(fake / "lib/pkgconfig"), os.environ.get("PKG_CONFIG_PATH")))
+	)
 	done = meson(
 		"setup",
 		str(tmp_path / "build"),
 		str(ROOT),
 		f"--prefix={PREFIX}",
 		*options(tmp_path, "espeak_library", "espeak_data"),
-		env={"PKG_CONFIG_PATH": f"{fake}/lib/pkgconfig:{os.environ['LINDA_PKG_CONFIG_PATH']}"},
+		env={"PKG_CONFIG_PATH": pkgConfigPath},
 		timeout=300,
 	)
 	assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-6000:]
@@ -394,7 +421,7 @@ def test_configureNamesWhatIsMissing(tmp_path: Path, option: str, value: str, me
 
 
 def test_noCldrDataNamesBothOptions(tmp_path: Path):
-	given = options(tmp_path, "cldr_data")
+	given = options(tmp_path, "cldr_data", "cldr_annotations")
 	done = meson(
 		"setup", str(tmp_path / "build"), str(ROOT), *given, "-Dcldr_annotations=/nonexistent", timeout=300
 	)
@@ -403,6 +430,7 @@ def test_noCldrDataNamesBothOptions(tmp_path: Path):
 	assert "-Dcldr_annotations" in done.stdout and "-Dcldr_data" in done.stdout, done.stdout[-3000:]
 
 
+@pytest.mark.needsVariable("LINDA_CLDR_ANNOTATIONS_DIR")
 def test_dictionariesAreGeneratedFromTheDistributionsCldr(tmp_path: Path):
 	"""Without cldr_data the build generates the CLDR dictionaries from the CLDR annotations
 	cldr_annotations names, as tools/cldrDictionaries.py writes them, under the names of NVDA's own
@@ -415,7 +443,7 @@ def test_dictionariesAreGeneratedFromTheDistributionsCldr(tmp_path: Path):
 			str(build),
 			str(ROOT),
 			f"--prefix={PREFIX}",
-			*options(tmp_path, "cldr_data"),
+			*options(tmp_path, "cldr_data", "cldr_annotations"),
 			f"-Dcldr_annotations={annotations}",
 			"-Ddoc_languages=en",
 		),
@@ -439,9 +467,9 @@ def test_dictionariesAreGeneratedFromTheDistributionsCldr(tmp_path: Path):
 		check=False,
 	)
 	assert done.returncode == 0, done.stderr
-	locale = build / "artefacts" / "locale"
+	locale = build / "linux" / "cldr"
 	for built, made in (("en", "en"), ("pl", "pl"), ("pt_PT", "pt_pt"), ("zh_CN", "zh_cn")):
-		path = locale / built / "cldr.dic"
+		path = locale / f"{built}.dic"
 		assert path.read_bytes() == (generated / made / "cldr.dic").read_bytes(), path
 
 
@@ -475,13 +503,15 @@ def test_keydServiceInstallsTheHelpersUnitUserAndAction(tmp_path: Path):
 		f"{PREFIX}/share/selinux/packages/linda-keyd.cil",
 	}
 	found = {"/" + str(p.relative_to(destDir)) for p in destDir.rglob("*") if p.is_file()}
-	assert found == service | {f"{PREFIX}/{libDir}/linda/{name}" for name in builtFiles()}, found
+	native = {f"{PREFIX}/{libDir}/linda/{name}" for name in LIBRARIES}
+	native.add(f"{PREFIX}/libexec/linda/linda-keyd")
+	assert found == service | native, found
 
 	def read(path: str) -> str:
 		return (destDir / path.lstrip("/")).read_text(encoding="utf-8")
 
 	unit = read(f"{PREFIX}/lib/systemd/system/linda-keyd.service").splitlines()
-	assert f"ExecStart={PREFIX}/{libDir}/linda/linda-keyd" in unit
+	assert f"ExecStart={PREFIX}/libexec/linda/linda-keyd" in unit
 	for line in (
 		"Type=notify",
 		"User=linda-keyd",
@@ -536,10 +566,9 @@ def test_desktopEntryAndMetadataSayWhatLindaIs(installed: Installed):
 
 
 def test_manualPagesNameEveryOptionTheHelpDoes(installed: Installed, tmp_path: Path):
-	"""Each option linda --help and linda say --help name is in the manual page for it."""
+	"""Every screen-reader option is in its manual page."""
 	environment = installedEnvironment(installed)
-	for page, arguments in (("linda.1", ["--help"]), ("linda-say.1", ["say", "--help"])):
-		name = "linda" if page == "linda.1" else "linda-say"
+	for page, arguments in (("linda.1", ["--help"]),):
 		shown = subprocess.run(
 			[*launcher(installed, "linda", tmp_path), *arguments],
 			env=environment,
@@ -554,7 +583,7 @@ def test_manualPagesNameEveryOptionTheHelpDoes(installed: Installed, tmp_path: P
 		manual = (
 			installed.path(f"{PREFIX}/share/man/man1/{page}").read_text(encoding="utf-8").replace("\\-", "-")
 		)
-		assert manual.startswith(f".TH {name.upper()} 1 "), manual[:80]
+		assert manual.startswith(".TH LINDA 1 "), manual[:80]
 		# NVDA's help mentions --loglevel in passing, a spelling no option has.
 		missing = sorted(option for option in options - {"--loglevel"} if option not in manual)
 		assert not missing, (page, missing)

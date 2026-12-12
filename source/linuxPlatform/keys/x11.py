@@ -1982,6 +1982,14 @@ class X11KeySource:
 			and self._otherGrab is None
 			and (
 				underGrab
+				or self._keptHold is not None
+				# A repeat makes no passive grab active: one whose press the grabs did not take, as when a
+				# window manager's grab of the same chord took it, would be waited for CAPTURE_EXPIRY,
+				# and every repeat after it, the whole time the key is held and as long after its release.
+				or not repeat
+			)
+			and (
+				underGrab
 				or self._grabMatches(keycode, effective)
 				or self._captureMatches(keycode, effective)
 				or self._boundMatches(keycode, effective)
@@ -2052,6 +2060,10 @@ class X11KeySource:
 				expired = self._tickets.popleft()
 				expired.answered = True
 				expired.settled.set()
+				if expired.grab == expired.keycode == self._grabKey:
+					# The press taken for one that makes a grab of this source active never came under it:
+					# another program's grab took it, as a window manager's of the same chord does.
+					self._grabKey = None
 			held = next((ticket for ticket in self._tickets if ticket.frozen), None)
 			if held is None:
 				return self._tickets[0].arrival + CAPTURE_EXPIRY if self._tickets else None

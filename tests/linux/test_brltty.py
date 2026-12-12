@@ -33,7 +33,7 @@ SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 SOCKET_DIRECTORY = Path("/var/lib/BrlAPI")
 SOCKET = SOCKET_DIRECTORY / "0"
 #: The table NVDA's automatic choice takes for English.
-TABLE = harness.SOURCE / "louis" / "tables" / "en-ueb-g1.ctb"
+TABLE = Path(os.environ["LINDA_LOUIS_TABLES_DIR"]) / "en-ueb-g1.ctb"
 STARTUP_BOUND = 60.0
 #: Seconds for BRLTTY to start, find the display and open its socket.
 BRLTTY_BOUND = 15.0
@@ -175,6 +175,12 @@ class StandInDisplay:
 					buffer = buffer[1:]
 
 
+def brlttyProgram() -> str:
+	program = shutil.which(os.environ.get("LINDA_BRLTTY", "brltty"))
+	assert program is not None, "put brltty on PATH or set LINDA_BRLTTY to its executable"
+	return program
+
+
 class Brltty:
 	"""BRLTTY as a process of the test's own, with the display at device, its log in directory."""
 
@@ -189,7 +195,7 @@ class Brltty:
 		state.mkdir(parents=True, exist_ok=True)
 		self._starts += 1
 		command = [
-			os.environ["LINDA_BRLTTY"],
+			brlttyProgram(),
 			"--no-daemon",
 			"--standard-error",
 			"--log-level=info,brlkeys,server",
@@ -602,13 +608,22 @@ def test_brlttyIsChosenInItsDialogAndKeptForTheNextStart(
 
 def brailleTypingTables(directory: Path) -> Path:
 	"""Copy BRLTTY's tables into directory with CombiBraille's dot/thumb keys mapped for braille typing."""
-	source = Path(os.environ["LINDA_BRLTTY"]).resolve().parent.parent / "etc" / "brltty"
+	prefix = Path(brlttyProgram()).resolve().parent.parent
+	if override := os.environ.get("LINDA_BRLTTY_TABLES_DIR"):
+		candidates = (Path(override),)
+	else:
+		candidates = (prefix / "etc/brltty", prefix / "share/brltty", Path("/etc/brltty"))
+	keyTable = Path("Input/cb/all.ktb")
+	source = next((candidate for candidate in candidates if (candidate / keyTable).is_file()), None)
+	if source is None:
+		searched = ", ".join(map(str, candidates))
+		pytest.fail(f"cannot find BRLTTY's {keyTable} in {searched}; set LINDA_BRLTTY_TABLES_DIR")
 	shutil.copytree(source, directory)
 	for root, _dirs, files in os.walk(directory):
 		os.chmod(root, 0o755)
 		for name in files:
 			os.chmod(Path(root) / name, 0o644)
-	ktb = directory / "Input" / "cb" / "all.ktb"
+	ktb = directory / keyTable
 	ktb.write_text(
 		"""title CombiBraille
 map Dot1 DOT1

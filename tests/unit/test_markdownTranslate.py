@@ -33,18 +33,16 @@ class TestMarkdownTranslate(unittest.TestCase):
 		self.outDir.cleanup()
 
 	def runMarkdownTranslateCommand(self, description: str, args: list[str]):
-		failed = False
 		try:
 			subprocess.run(
 				[sys.executable, self.markdownTranslateScriptPath, *args],
+				cwd=Path(__file__).resolve().parents[2],
 				check=True,
 				capture_output=True,
+				text=True,
 			)
-		except subprocess.CalledProcessError:
-			failed = True
-		if failed:
-			message = f"Failed when trying to {description} with command: {' '.join(args)}"
-			self.fail(message)
+		except subprocess.CalledProcessError as error:
+			self.fail(f"Failed when trying to {description} with command: {' '.join(args)}\n{error.stderr}")
 
 	def test_markdownTranslate(self):
 		outDir = self.outDir.name

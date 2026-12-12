@@ -16,11 +16,13 @@ import threading
 from dataclasses import dataclass
 
 try:
-	from linuxPlatform.installSettings import get as _setting
+	from linuxPlatform.installSettings import privateLibraryPath
 except ModuleNotFoundError:
 	# Loaded by its file alone, as tests/linux loads it, with nothing of NVDA's on sys.path: there is no
 	# installation then, and the environment is all there is.
-	_setting = os.environ.get
+	def privateLibraryPath(filename: str, variable: str) -> str | None:
+		return os.environ.get(variable)
+
 
 LIB_VARIABLE = "LINDA_VBUF_ENGINE"
 
@@ -35,7 +37,7 @@ _loadLock = threading.Lock()
 
 def isAvailable() -> bool:
 	"""Whether LINDA_VBUF_ENGINE, or the installation, names the library."""
-	path = _setting(LIB_VARIABLE)
+	path = privateLibraryPath("libbre_vbuf.so", LIB_VARIABLE)
 	return bool(path) and os.path.isfile(path)
 
 
@@ -43,7 +45,7 @@ def _load() -> ctypes.CDLL:
 	global _lib
 	with _loadLock:
 		if _lib is None:
-			path = _setting(LIB_VARIABLE)
+			path = privateLibraryPath("libbre_vbuf.so", LIB_VARIABLE)
 			if not path:
 				raise FileNotFoundError(f"{LIB_VARIABLE} does not name the document renderer")
 			lib = ctypes.CDLL(path)

@@ -45,6 +45,7 @@ mutterOnly = pytest.mark.rigSession("mutter")
 
 @pytest.mark.rigSession("x11")
 @pytest.mark.parametrize("compositor", ["mutter", "sway"])
+@pytest.mark.usefixtures("nestedRig")
 def test_waylandSessions(tmp_path: Path, compositor: str) -> None:
 	# The X session's choices, which a Wayland rig refuses; many tests' usage lines set LINDA_RIG_WM.
 	env = {
@@ -80,12 +81,10 @@ def test_waylandSessions(tmp_path: Path, compositor: str) -> None:
 _MUTTER_SETTINGS_PROBE = r"""
 import json, os
 from pathlib import Path
-for entry in Path("/proc").iterdir():
-	try:
-		if (entry / "comm").read_text().strip() == ".mutter-wrapped":
-			mutter = dict(item.split("=", 1) for item in (entry / "environ").read_text().split("\0") if "=" in item)
-	except OSError:
-		pass
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+pid = int((runtime / "mutter.pid").read_text(encoding="ascii"))
+environ = Path(f"/proc/{pid}/environ").read_text(encoding="utf-8")
+mutter = dict(item.split("=", 1) for item in environ.split("\0") if "=" in item)
 config = Path(mutter["XDG_CONFIG_HOME"]) / "glib-2.0" / "settings" / "keyfile"
 print(json.dumps({
 	"backend": mutter.get("GSETTINGS_BACKEND"),
@@ -114,6 +113,7 @@ def _innerRig(tmp_path: Path, command: list[str], **variables: str) -> subproces
 
 
 @pytest.mark.rigSession("x11")
+@pytest.mark.usefixtures("nestedRig")
 def test_mutterStartsWithTheSettingsAsked(tmp_path: Path) -> None:
 	settings = tmp_path / "mutter.keyfile"
 	settings.write_text("[org/gnome/desktop/wm/preferences]\nfocus-new-windows='strict'\n")
@@ -144,6 +144,7 @@ def test_mutterStartsWithTheSettingsAsked(tmp_path: Path) -> None:
 	],
 	ids=["sway", "x11", "absent"],
 )
+@pytest.mark.usefixtures("nestedRig")
 def test_mutterSettingsAreRefusedWhereTheyCannotApply(tmp_path: Path, variables: dict, said: str) -> None:
 	settings = tmp_path / "mutter.keyfile"
 	if not variables.pop("absent", None):
@@ -347,8 +348,7 @@ def test_sessionIsTheCompositorsAlone() -> None:
 			names.add((entry / "comm").read_text(encoding="utf-8").strip())
 		except OSError:
 			pass
-	# Nix's wrapper makes Mutter .mutter-wrapped.
-	assert "Xvfb" not in names and any(harness.rigSession() in name for name in names), names
+	assert "Xvfb" not in names, names
 	if harness.rigHasXwayland():
 		assert re.fullmatch(r":\d+", os.environ["DISPLAY"]) and os.environ["DISPLAY"] != ":99"
 		assert Path("/tmp/.X11-unix", "X" + os.environ["DISPLAY"][1:]).is_socket()

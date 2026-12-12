@@ -511,7 +511,7 @@ export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 
 ## Installing it for good
 
-This puts the `linda` and `linda-say` commands in your Nix profile, so that `linda` starts it from then on.
+This puts the `linda` command in your Nix profile, so that `linda` starts it from then on.
 
 ```
 nix profile install github:Mudb0y/linda
@@ -540,7 +540,7 @@ sway reads no autostart entries; there the line `exec linda` in sway's configura
 
 * Linda went quiet or stopped answering: start it again. The new copy replaces the old one within a few seconds.
 * Linda will not start since you changed a setting or added an add-on: start it on a fresh settings folder with `linda -c ~/linda-fresh-settings`, or without add-ons with `linda --disable-addons`. With `nix run`, options go after two dashes, as in `nix run github:Mudb0y/linda -- --disable-addons`.
-* There is no speech at all: check PipeWire as above, then try `linda say "Hello"`, which prints one line saying what it did or what failed. With `nix run` that is `nix run github:Mudb0y/linda#say -- "Hello"`.
+* There is no speech at all: check PipeWire as above, then try `linda say "Hello"`, which prints one line saying what it did or what failed. With `nix run` that is `nix run github:Mudb0y/linda -- say "Hello"`.
 * A program is not read: restart that program while Linda runs, or set the variables above.
 * The screen reader's keys do nothing: run `linda --session-report`, which says what kind of session Linda finds and whether linda-keyd is there. In a Wayland session, check that linda-keyd runs with `systemctl is-active linda-keyd`.
 * Typing stopped reaching programs: hold Backspace, Escape and Enter together, as under "The emergency chord".
@@ -551,14 +551,33 @@ When you report a problem, say which distribution and desktop you use and attach
 
 ## Building and working on it
 
-The flake is how Linda is built and tested today.
+`nix build` builds the package. `nix develop` provides the development dependencies. You can also
+use your distribution's development tools and a Python 3.13 environment. Activate that environment
+before `meson setup` so Meson selects its interpreter. For testing with uv, include the `linux-tests`
+and `unit-tests` dependency groups.
 
-* `nix build` builds the package.
-* `nix develop` opens a shell with everything the source tree needs, and `tools/build-artifacts` there builds what the tree runs with.
-* The tests never touch your desktop. `tests/linux/rig` runs a command in a sandbox with its own display, session bus, accessibility bus and sound server, so `nix develop -c tests/linux/rig python -m pytest tests/linux` is safe to run with your own screen reader talking. linda-keyd's tests that take real keyboards run only in virtual machines, as the flake's checks.
+After configuring a build directory, these commands build Linda, launch it, and run the named test groups.
+
+```sh
+meson compile -C build
+LINDA_AUDIO_SINK=pipewire meson devenv -C build linda
+meson test -C build --suite linux-unit --suite linux-rig --suite linux-audio
+```
+
+The build puts the runnable application and its generated data under `build/dev`. The rig runs
+tests in a sandbox with its own display, session bus, accessibility bus and sound server. To run
+pytest directly with the same build paths, run the following command from the checkout.
+
+```sh
+LINDA_RIG_WM=marco meson devenv -C build --workdir "$PWD" \
+  tests/linux/rig python3 -m pytest tests/linux
+```
+
+Some integration tests need additional tools or a host that supports nested sandboxes. linda-keyd's
+tests that take real keyboards run in the flake's virtual machines.
 
 The package itself is built by a Meson build, which a distribution can use too.
-`meson setup`, `meson compile` and `meson install` install the `linda` and `linda-say` commands, NVDA's Python tree under `share/linda/source`, the three native libraries and linda-keyd under `lib/linda`, a desktop entry, the software centre's metadata, manual pages and the licence.
+`meson setup`, `meson compile` and `meson install` install the `linda` command, NVDA's Python tree under `share/linda`, the three native libraries under `lib/linda` and linda-keyd under `libexec/linda`, a desktop entry, the software centre's metadata, manual pages and the licence.
 With the option `keyd_service` it also installs what runs linda-keyd as a system service: its systemd unit, its system user, the loading of the uinput module and its polkit action.
 The build needs Python 3.13 with the modules Linda imports, cargo, a C++ compiler, PipeWire, AT-SPI, ICU and liblouis, and the Unicode CLDR's annotations, as Debian's unicode-cldr-core, Fedora's cldr-emoji-annotation or Arch's unicode-cldr installs them.
 It generates NVDA's CLDR symbol dictionaries from them, or, with the option `cldr_data` naming a copy of NV Access's nvda-cldr data, copies the ones NVDA ships.

@@ -16,10 +16,11 @@ from configobj.validate import Validator
 
 import config
 import globalVars
+from linuxPlatform import installSettings
 from logHandler import log
 import languageHandler
 
-TABLES_DIR = os.path.join(globalVars.appDir, "louis", "tables")
+TABLES_DIR = installSettings.get("LINDA_LOUIS_TABLES_DIR") or ""
 """The directory in which liblouis braille tables are located."""
 
 DEFAULT_TABLE = "en-ueb-g1.ctb"
@@ -171,6 +172,13 @@ def listTables() -> list[BrailleTable]:
 
 #: Maps old table names to new table names for tables renamed in newer versions of liblouis.
 RENAMED_TABLES = {
+	"No-No-g0.utb": "no-no-g0.utb",
+	"No-No-g1.ctb": "no-no-g1.ctb",
+	"No-No-g2.ctb": "no-no-g2.ctb",
+	"No-No-g3.ctb": "no-no-g3.ctb",
+	"Pt-Pt-g1.utb": "pt-pt-g1.utb",
+	"Pt-Pt-g2.ctb": "pt-pt-g2.ctb",
+	"Se-Se.ctb": "se-se.ctb",
 	"ar-fa.utb": "fa-ir-g1.utb",
 	"da-dk-g16.utb": "da-dk-g16.ctb",
 	"da-dk-g18.utb": "da-dk-g18.ctb",

@@ -3,11 +3,10 @@
 # This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
 # For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
 
-import os
 from typing import Final, TypedDict, cast
 
+import applicationResources
 import config
-import globalVars
 import nvwave
 import platformFeatures
 import wx
@@ -242,7 +241,7 @@ class ScreenCurtain:
 			self.settings["enabled"] = True
 		if self.settings["playToggleSounds"]:
 			try:
-				nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", "screenCurtainOn.wav"))
+				nvwave.playWaveFile(applicationResources.dataPath("waves", "screenCurtainOn.wav"))
 			except Exception:
 				log.exception()
 
@@ -263,7 +262,7 @@ class ScreenCurtain:
 			self.settings["enabled"] = False
 		if self.settings["playToggleSounds"]:
 			try:
-				nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", "screenCurtainOff.wav"))
+				nvwave.playWaveFile(applicationResources.dataPath("waves", "screenCurtainOff.wav"))
 			except Exception:
 				log.exception()
 

@@ -492,16 +492,16 @@ addTable("nl-comp8.utb", _("Dutch 8 dot"), inputForLangs={"nl"}, outputForLangs=
 addTable("no-no-8dot.utb", _("Norwegian 8 dot computer braille"))
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("No-No-g0.utb", _("Norwegian grade 0"))
+addTable("no-no-g0.utb", _("Norwegian grade 0"))
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("No-No-g1.ctb", _("Norwegian grade 1"), inputForLangs={"nb_NO"}, outputForLangs={"nb_NO"})
+addTable("no-no-g1.ctb", _("Norwegian grade 1"), inputForLangs={"nb_NO"}, outputForLangs={"nb_NO"})
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("No-No-g2.ctb", _("Norwegian grade 2"), contracted=True)
+addTable("no-no-g2.ctb", _("Norwegian grade 2"), contracted=True)
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("No-No-g3.ctb", _("Norwegian grade 3"), contracted=True)
+addTable("no-no-g3.ctb", _("Norwegian grade 3"), contracted=True)
 addTable(
 	"np-in-g1.utb",
 	# Translators: The name of a braille table displayed in the
@@ -556,10 +556,10 @@ addTable("pt-comp6.utb", _("Portuguese 6 dot computer braille"))
 addTable("pt-pt-comp8.ctb", _("Portuguese 8 dot computer braille"))
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("Pt-Pt-g1.utb", _("Portuguese grade 1"), inputForLangs={"pt"}, outputForLangs={"pt"})
+addTable("pt-pt-g1.utb", _("Portuguese grade 1"), inputForLangs={"pt"}, outputForLangs={"pt"})
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("Pt-Pt-g2.ctb", _("Portuguese grade 2"), contracted=True)
+addTable("pt-pt-g2.ctb", _("Portuguese grade 2"), contracted=True)
 addTable(
 	"pu-in-g1.utb",
 	# Translators: The name of a braille table displayed in the
@@ -607,7 +607,7 @@ addTable(
 addTable("sah.utb", _("Yakut grade 1"), input=False)
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
-addTable("Se-Se.ctb", _("Swedish 8 dot computer braille"))
+addTable("se-se.ctb", _("Swedish 8 dot computer braille"))
 # Translators: The name of a braille table displayed in the
 # braille settings dialog.
 addTable("sk-g1.ctb", _("Slovak grade 1"), inputForLangs={"sk"}, outputForLangs={"sk"})

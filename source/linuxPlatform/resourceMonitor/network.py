@@ -27,6 +27,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import applicationResources
 from logHandler import log
 
 from .formatting import getConfigValue, tr
@@ -480,11 +481,10 @@ def formatWifiStatus(snapshot: WifiSnapshot) -> str:
 
 
 def _playWifiSound(connected: bool) -> None:
-	import globalVars
 	import nvwave
 
 	waveName = "connected.wav" if connected else "disconnected.wav"
-	wavePath = os.path.join(globalVars.appDir, "waves", waveName)
+	wavePath = applicationResources.dataPath("waves", waveName)
 	if not os.path.isfile(wavePath):
 		return
 	try:

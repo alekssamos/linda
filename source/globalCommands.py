@@ -5214,8 +5214,7 @@ class GlobalCommands(ScriptableObject):
 	@script(
 		description=_(
 			# Translators: Input help mode message for the Resource Monitor uptime command.
-			"Announces the system's uptime. "
-			"If pressed twice, copies the information to the clipboard.",
+			"Announces the system's uptime. If pressed twice, copies the information to the clipboard.",
 		),
 		category=SCRCAT_RESOURCE_MONITOR,
 		speakOnDemand=True,
@@ -5228,8 +5227,7 @@ class GlobalCommands(ScriptableObject):
 	@script(
 		description=_(
 			# Translators: Input help mode message for the Resource Monitor GPU info command.
-			"Announces GPU usage and temperature. "
-			"If pressed twice, copies the information to the clipboard.",
+			"Announces GPU usage and temperature. If pressed twice, copies the information to the clipboard.",
 		),
 		category=SCRCAT_RESOURCE_MONITOR,
 		speakOnDemand=True,
@@ -5242,8 +5240,7 @@ class GlobalCommands(ScriptableObject):
 	@script(
 		description=_(
 			# Translators: Input help mode message for the Resource Monitor GPU memory command.
-			"Announces GPU memory usage. "
-			"If pressed twice, copies the information to the clipboard.",
+			"Announces GPU memory usage. If pressed twice, copies the information to the clipboard.",
 		),
 		category=SCRCAT_RESOURCE_MONITOR,
 		speakOnDemand=True,

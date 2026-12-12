@@ -1,14 +1,14 @@
 """The command that starts this copy of Linda, and will still start it after an update.
 
-Every layout that installs Linda puts its launcher at PREFIX/bin/linda and the program at
-PREFIX/share/linda/source, the Nix package as much as a Meson install, so the launcher is found from
-the program's own directory. A desktop entry or a desktop setting that starts Linda must name a command
+The Meson build supplies the installed command's directory. A desktop entry or a desktop setting that starts Linda must name a command
 that outlives this copy: a Nix store path goes away when the store is collected after an update, while
 the profile's bin directory or /usr/bin keeps naming whichever copy is installed.
 """
 
 import os
 import shutil
+
+from linuxPlatform import installSettings
 
 #: The launcher's name in PREFIX/bin.
 LAUNCHER_NAME = "linda"
@@ -22,15 +22,11 @@ class NoLastingCommand(Exception):
 	"""
 
 
-def appDir() -> str:
-	"""The program's directory, PREFIX/share/linda/source when installed."""
-	return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-
-
-def ownLauncher() -> str:
-	"""Where this copy's launcher is when it is installed, PREFIX/bin/linda."""
-	prefix = os.path.dirname(os.path.dirname(os.path.dirname(appDir())))
-	return os.path.join(prefix, "bin", LAUNCHER_NAME)
+def ownLauncher() -> str | None:
+	"""The public launcher for this installation."""
+	if directory := installSettings.getInstalled("LINDA_BINDIR"):
+		return os.path.join(directory, LAUNCHER_NAME)
+	return None
 
 
 def lastingCommand() -> str:
@@ -43,7 +39,7 @@ def lastingCommand() -> str:
 	:raise NoLastingCommand: When there is no such command.
 	"""
 	launcher = ownLauncher()
-	if not (os.path.isfile(launcher) and os.access(launcher, os.X_OK)):
+	if not launcher or not (os.path.isfile(launcher) and os.access(launcher, os.X_OK)):
 		raise NoLastingCommand(
 			"this copy runs from a source tree rather than from an installed launcher,"
 			" so there is no command that would start it again",

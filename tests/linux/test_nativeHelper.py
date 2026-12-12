@@ -7,6 +7,7 @@ somewhere it changes the count.
 """
 
 import logging
+import os
 import random
 from itertools import pairwise
 from pathlib import Path
@@ -307,7 +308,7 @@ def test_icuLoadsFromTheDevShellAndTakesUtf16(tmp_path: Path):
 			"available": icu.ICU_AVAILABLE,
 			"path": icu.dll._name,
 			"expected": os.path.join(
-				os.environ["LINDA_ICU_LIB_DIR"],
+				os.environ.get("LINDA_ICU_LIB_DIR", ""),
 				"libicuuc.so." + os.environ["LINDA_ICU_VERSION_MAJOR"],
 			),
 			"wideRefused": refused,
@@ -543,8 +544,8 @@ def test_beepRefusesABufferTooSmall(tmp_path: Path):
 
 
 def test_brailleTranslationThroughLouisHelper(tmp_path: Path):
-	builtTables = ROOT / "source" / "louis" / "tables"
-	assert builtTables.is_dir(), "run tools/build-artifacts first"
+	builtTables = Path(os.environ["LINDA_LOUIS_TABLES_DIR"])
+	assert builtTables.is_dir(), "Liblouis tables must be provisioned"
 	done = harness.runChild(
 		tmp_path,
 		"""
@@ -563,14 +564,14 @@ def test_brailleTranslationThroughLouisHelper(tmp_path: Path):
 		louis.setLogLevel(louis.LOG_ALL)
 		try:
 			english, *_ = louisHelper.translate(["en-ueb-g2.ctb"], "the quick brown fox")
-			swedish, *_ = louisHelper.translate(["Se-Se.ctb"], "Hej 1")
-			norwegian, *_ = louisHelper.translate(["No-No-g1.ctb"], "hei")
+			swedish, *_ = louisHelper.translate(["se-se.ctb"], "Hej 1")
+			norwegian, *_ = louisHelper.translate(["no-no-g1.ctb"], "hei")
 			result = {
 				"tablesDir": brailleTables.TABLES_DIR,
-				"resolved": list(louisHelper._resolveTableInner(["Se-Se.ctb"])),
+				"resolved": list(louisHelper._resolveTableInner(["se-se.ctb"])),
 				"english": louisHelper.backTranslate(["en-ueb-g2.ctb"], english),
 				"englishCells": len(english),
-				"swedish": louisHelper.backTranslate(["Se-Se.ctb"], swedish),
+				"swedish": louisHelper.backTranslate(["se-se.ctb"], swedish),
 				"swedishCells": len(swedish),
 				"norwegianCells": len(norwegian),
 				# x86-64 Linux has no stdcall, so every callback type is cdecl; what can go wrong is louis
@@ -592,15 +593,14 @@ def test_brailleTranslationThroughLouisHelper(tmp_path: Path):
 		for event in done.events
 		if event["kind"] == "log" and "liblouis at internal log level" in (event["codepath"] or "")
 	]
-	# Upstream's own appDir/louis/tables, which tools/build-artifacts links to the dev shell's tables.
+	# Use the dependency's own table paths.
 	assert done.value["tablesDir"] == str(builtTables)
-	assert done.value["resolved"] == [str(builtTables / "Se-Se.ctb")]
+	assert done.value["resolved"] == [str(builtTables / "se-se.ctb")]
 	assert done.value["english"] == "the quick brown fox"
 	# Grade 2 contracts "the" and "quick" to one cell or two.
 	assert done.value["englishCells"] < len("the quick brown fox")
 	assert done.value["swedish"] == "Hej 1"
 	assert done.value["swedishCells"] == len("Hej 1")
-	# NVDA names the Norwegian and Swedish tables in mixed case, which liblouis ships in lower case.
 	assert done.value["norwegianCells"] == len("hei")
 	assert done.value["louisLoader"] == [True, True, True]
 	assert any("translat" in message.lower() for message in louisMessages), louisMessages

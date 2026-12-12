@@ -1742,7 +1742,7 @@ class _BrowseRigHarness:
 def _ensureSourceOnPath() -> None:
 	import tempfile
 
-	src = str(harness.ROOT / "source")
+	src = str(harness.SOURCE)
 	if src not in sys.path:
 		sys.path.insert(0, src)
 	from linuxPlatform import bootstrap

@@ -156,7 +156,7 @@ def test_htmlMessageIsReadRunsItsActionAndCloses(desktop: DesktopSession):
 
 
 def test_textOfHtml(monkeypatch: pytest.MonkeyPatch):
-	monkeypatch.syspath_prepend(str(harness.ROOT / "source"))
+	monkeypatch.syspath_prepend(str(harness.SOURCE))
 	from linuxPlatform import htmlMessage
 
 	text, actions = htmlMessage.textOf(

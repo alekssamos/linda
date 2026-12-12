@@ -19,6 +19,7 @@ from typing import (
 	TypeVar,
 )
 from collections.abc import Callable, Generator
+import applicationResources
 import configobj
 from speech import sayAll
 import baseObject
@@ -32,7 +33,6 @@ from fileUtils import FaultTolerantFile
 import systemUtils
 import watchdog
 from logHandler import log
-import globalVars
 import languageHandler
 import controlTypes
 import extensionPoints
@@ -760,11 +760,13 @@ class InputManager(baseObject.AutoPropertyObject):
 		self.localeGestureMap.clear()
 		lang = languageHandler.getLanguage()
 		try:
-			self.localeGestureMap.load(os.path.join(globalVars.appDir, "locale", lang, "gestures.ini"))
+			self.localeGestureMap.load(
+				os.path.join(applicationResources.dataPath("locale"), lang, "gestures.ini")
+			)
 		except OSError:
 			try:
 				self.localeGestureMap.load(
-					os.path.join(globalVars.appDir, "locale", lang.split("_")[0], "gestures.ini"),
+					os.path.join(applicationResources.dataPath("locale"), lang.split("_")[0], "gestures.ini"),
 				)
 			except OSError:
 				log.debugWarning("No locale gesture map for language %s" % lang)  # noqa: UP031

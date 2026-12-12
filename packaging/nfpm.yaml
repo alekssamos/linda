@@ -4,7 +4,8 @@
 #   LINDA_KEYD_VERSION  Linda's version with the commit's date and short hash
 #   LINDA_KEYD_ROOT     the Meson build's install with keyd_service, made with that distribution's
 #                       library directory, and the static helper in it
-#   LINDA_KEYD_LIBDIR   that library directory, as /usr/lib/x86_64-linux-gnu
+#   LINDA_KEYD_LIBDIR   that library directory, as /usr/lib/x86_64-linux-gnu; the helper itself is
+#                       under /usr/libexec, where Meson installs it whatever the library directory
 # The files are those the Meson install lays down, where it lays them, so that the unit's ExecStart
 # names the helper where the package puts it.
 name: linda-keyd
@@ -25,13 +26,13 @@ homepage: https://github.com/Mudb0y/linda
 license: GPL-2.0-or-later
 
 contents:
-  - src: ${LINDA_KEYD_ROOT}${LINDA_KEYD_LIBDIR}/linda/linda-keyd
-    dst: ${LINDA_KEYD_LIBDIR}/linda/linda-keyd
+  - src: ${LINDA_KEYD_ROOT}/usr/libexec/linda/linda-keyd
+    dst: /usr/libexec/linda/linda-keyd
     expand: true
     file_info:
       mode: 0755
   # Owned, so that rpm takes the directory away with the package.
-  - dst: ${LINDA_KEYD_LIBDIR}/linda
+  - dst: /usr/libexec/linda
     type: dir
     expand: true
     file_info:

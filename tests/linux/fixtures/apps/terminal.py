@@ -9,6 +9,7 @@ test types little:
 	ai      runs terminalAssistant.py, an imitation of a coding assistant, with its arguments
 	secret  asks for a password that is not shown, then says how long it was
 	lines N prints N numbered lines
+	wide    prints numbered lines around one line of options many rows wide, as gcc -v does
 	spin    turns a spinner in the window title, as Claude Code does while it works, then says done
 	lag MS  runs a shell whose output reaches the screen MS milliseconds late, as over SSH
 """
@@ -27,6 +28,8 @@ FUNCTIONS = {
 	"ai": f"'{sys.executable}' '{HERE / 'terminalAssistant.py'}' \"$@\"",
 	"secret": "read -r -s -p 'Password: ' p; echo; echo \"${#p} characters\"",
 	"lines": "seq -f 'line %g' \"$1\"",
+	"wide": "seq -f 'before %g' 12; for i in $(seq 30); do printf -- '--option%d=value ' \"$i\"; done; "
+	"echo; echo after",
 	# Octal UTF-8 for the half circles Claude Code alternates while working, then its idle star.
 	"spin": "for i in 1 2 3; do printf '\\033]0;\\342\\227\\220 Working\\007'; sleep 0.3; "
 	"printf '\\033]0;\\342\\227\\221 Working\\007'; sleep 0.3; done; "

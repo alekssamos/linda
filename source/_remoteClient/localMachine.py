@@ -33,6 +33,7 @@ import wx
 from speech.priorities import Spri
 from speech.types import SpeechSequence
 import ui
+import applicationResources
 from logHandler import log
 
 from . import cues, input
@@ -138,11 +139,12 @@ class LocalMachine:
 		if not os.path.exists(fileName):
 			import ntpath
 
-			import globalVars
-
 			# The follower names a file of its own computer, from Windows a path no Linux computer has; NVDA's
 			# own sounds, the ones it sends, are found by their name among this copy's.
-			fileName = os.path.join(globalVars.appDir, "waves", ntpath.basename(fileName))
+			try:
+				fileName = applicationResources.dataPath("waves", ntpath.basename(fileName))
+			except FileNotFoundError:
+				return
 		if os.path.exists(fileName):
 			nvwave.playWaveFile(fileName=fileName, asynchronous=True)
 

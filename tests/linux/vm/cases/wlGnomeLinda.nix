@@ -29,7 +29,7 @@ let
     }''${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}
     # GNOME's settings are dconf's; without its module GSettings reads a file of its own.
     export GIO_EXTRA_MODULES=${pkgs.dconf.lib}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}
-    export GROUND_LINDA_SOURCE=${linda}/share/linda/source
+    export GROUND_LINDA_SOURCE=${linda}/share/linda
     export GROUND_KEYMAP_DUMP=${../../waylandKeymapDump.py}
     export GROUND_FAKE_KEYBOARD=${../guest/fakeKeyboard.py}
     exec ${python.interpreter} ${../wl/lindaAcceptance.py} "$@"

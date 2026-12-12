@@ -1,0 +1,39 @@
+"""Print the read-only directories a Meson build and its Python need in the rig."""
+
+import os
+import sys
+from pathlib import Path
+
+directories = [
+	Path(os.environ["LINDA_BUILD_CONFIG_DIR"]),
+	Path(sys.prefix),
+	Path(sys.base_prefix),
+	# uv's interpreter alias and its real installation can both be needed.
+	Path(sys._base_executable).parent.parent,
+]
+for name in (
+	"LINDA_LIB_DIR",
+	"LINDA_WINE_DIR",
+	"LINDA_TEST_KEYD",
+	"LINDA_DOC_DIR",
+	"LINDA_LOCALE_DIR",
+	"LINDA_CLDR_DIR",
+	"LINDA_VBUF_LIB",
+	"LINDA_VBUF_ENGINE",
+	"LINDA_PWSINK_LIB",
+	"LINDA_PWMON",
+	"LINDA_ESPEAK_LIB",
+	"LINDA_ESPEAK_DATA_DIR",
+	"LINDA_ICU_LIB_DIR",
+	"LINDA_OPENEVV_DRIVER_DIR",
+	"LINDA_NVDA_CLDR_DIR",
+	"LINDA_CLDR_ANNOTATIONS_DIR",
+	"LINDA_LOUIS_LIB_DIR",
+	"LINDA_LOUIS_TABLES_DIR",
+):
+	path = Path(os.environ.get(name, ""))
+	if path.is_absolute() and path.exists():
+		directories.append(path if path.is_dir() else path.parent)
+
+for path in dict.fromkeys(directories):
+	print(path)

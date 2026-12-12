@@ -330,6 +330,9 @@ step "Meson"
 # into the launcher: it is the same binary as the carried one, but only its own prefix puts the
 # environment's packages on the path the program imports from.
 export PATH="$venv/bin:$pythondir/bin:$PATH"
+# The launcher runs the package's own interpreter, whose site-packages the program imports from:
+# Meson bakes linux/installed-python's line into it, and the distribution's python3 is not that.
+printf '%s\n' "$venv/bin/python3.13" > linux/installed-python
 # The Wine bridge's PE binaries are cross-compiled, and the headers and IDL compiler they need are
 # newer than this image's: the workflow builds them beside this one and names the directory, so
 # meson installs them instead of building them.
@@ -363,7 +366,7 @@ cp -a "$louis_prefix" "$staging$pkgdir/liblouis"
 cp -a "$lib_dir" "$staging$pkgdir/lib"
 # NVDA's Windows build writes this beside buildVersion.py; without it the program reports the
 # development version, since it runs from a folder that has no git checkout above it.
-cat >"$staging$prefix/share/linda/source/_buildVersion.py" <<EOF
+cat >"$staging$prefix/share/linda/_buildVersion.py" <<EOF
 version = "$LINDA_VERSION"
 publisher = "Linda"
 updateVersionType = "stable"
@@ -427,23 +430,22 @@ find "$staging$pkgdir" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'pytho
 step "Checks"
 missing() { fail "the install lacks $*"; }
 test -x "$staging/usr/bin/linda" || missing "$staging/usr/bin/linda"
-test -x "$staging/usr/bin/linda-say" || missing "$staging/usr/bin/linda-say"
 # The launcher has to run the environment's interpreter, not whatever the installation leaves it:
 if ! grep -qF "$venv/bin/python3.13" "$staging/usr/bin/linda"; then
 	echo "error: the launcher does not run $venv/bin/python3.13:" >&2
 	sed -n 1,8p "$staging/usr/bin/linda" >&2
 	exit 1
 fi
-test -f "$staging$prefix/share/linda/source/linda.py" || missing "$staging$prefix/share/linda/source/linda.py"
-test -f "$staging$prefix/share/linda/user_docs/en/userGuide.html" ||
-	missing "$staging$prefix/share/linda/user_docs/en/userGuide.html"
+test -f "$staging$prefix/share/linda/linda.py" || missing "$staging$prefix/share/linda/linda.py"
+test -f "$staging$prefix/share/doc/linda/en/userGuide.html" ||
+	missing "$staging$prefix/share/doc/linda/en/userGuide.html"
 # The libraries go where the distribution's libdir points, which on Debian is not /usr/lib.
 pkglib="$(dirname "$(find "$staging/usr" -name libpwsink.so -print -quit)")"
 [ "$pkglib" != . ] || missing "the native libraries, under $staging/usr"
 for name in libnvdaVbuf.so libbre_vbuf.so; do
 	test -f "$pkglib/$name" || missing "$pkglib/$name"
 done
-test -x "$pkglib/linda-keyd" || missing "$pkglib/linda-keyd"
+test -x "$staging/usr/libexec/linda/linda-keyd" || missing "$staging/usr/libexec/linda/linda-keyd"
 # -Dkeyd_service=true, so a Wayland session has the helper's unit to start.
 test -f "$staging/usr/lib/systemd/system/linda-keyd.service" ||
 	missing "$staging/usr/lib/systemd/system/linda-keyd.service"
@@ -465,7 +467,7 @@ done
 # library opened the way the program opens it.
 LD_LIBRARY_PATH="$lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 	"$staging$venv/bin/python3.13" .github/packaging/smoke.py \
-		--source "$staging$prefix/share/linda/source" --root "$staging"
+		--source "$staging$prefix/share/linda" --root "$staging"
 
 step "nfpm"
 mkdir -p dist
@@ -487,13 +489,13 @@ for each in "${formats[@]}"; do
 		dpkg-deb --info dist/*.deb
 		# grep reads to the end rather than stopping at the match, or pipefail would read dpkg-deb's
 		# SIGPIPE as a failure.
-		dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/source/linda\.py$' >/dev/null
+		dpkg-deb --contents dist/*.deb | grep -E ' ./usr/share/linda/linda\.py$' >/dev/null
 		# The helper's set-up, which the maintainer scripts, not the contents, carry.
 		dpkg-deb --ctrl-tarfile dist/*.deb | tar -t | grep -x './postinst' >/dev/null
 		;;
 	rpm)
 		rpm -qip dist/*.rpm
-		rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/source/linda.py' >/dev/null
+		rpm -qlp dist/*.rpm | grep -x '/usr/share/linda/linda.py' >/dev/null
 		rpm -qp --scripts dist/*.rpm | grep -F 'semodule -i' >/dev/null
 		;;
 	esac

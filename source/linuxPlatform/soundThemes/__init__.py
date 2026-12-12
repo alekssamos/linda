@@ -23,6 +23,8 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+import applicationResources
+
 #: Default built-in sound theme identifier.
 DEFAULT_THEME = "onj"
 #: Upstream NVDA wave files theme identifier.
@@ -179,24 +181,14 @@ class SoundTheme:
 _local = threading.local()
 
 
-def _appDir() -> str:
-	with contextlib.suppress(ImportError, AttributeError):
-		import globalVars
-
-		if globalVars.appDir:
-			return globalVars.appDir
-	# Fallback when called before globalVars.appDir is set: source/linuxPlatform/soundThemes/__init__.py
-	return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-
 def appWavesDir() -> str:
 	"""Upstream NVDA's waves directory, backing the legacy theme."""
-	return os.path.join(_appDir(), "waves")
+	return applicationResources.dataPath("waves")
 
 
 def builtInThemesDir() -> str:
 	"""Directory holding bundled Linux sound theme directories (such as ``onj``)."""
-	return os.path.dirname(os.path.abspath(__file__))
+	return applicationResources.dataPath("linuxPlatform", "soundThemes")
 
 
 def userThemesDir() -> str:

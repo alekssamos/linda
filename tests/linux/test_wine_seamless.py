@@ -818,7 +818,7 @@ def test_resolveWineAssetsPrecedence(tmp_path: Path, monkeypatch: pytest.MonkeyP
 	realBin = _wineBinDir()
 	realRoot = realBin.parent
 
-	# Create a fake DESTDIR sibling tree to verify LINDA_VBUF_LIB fallback
+	# Provide a distinct PE asset tree for the explicit Wine configuration.
 	fakeLibDir = tmp_path / "dest" / "usr" / "lib" / "linda"
 	fakeWine = fakeLibDir / "wine"
 	shutil.copytree(realRoot, fakeWine)
@@ -844,10 +844,12 @@ def test_resolveWineAssetsPrecedence(tmp_path: Path, monkeypatch: pytest.MonkeyP
 	assert resolved.unsuffixedControllerDll64 == fakeWine / "bin64" / "nvdaControllerClient.dll"
 	assert resolved.unsuffixedControllerDll32 == fakeWine / "bin32" / "nvdaControllerClient.dll"
 
-	# 3. Sibling 'wine' next to LINDA_VBUF_LIB (DESTDIR-safe)
+	# 3. The Wine root is independent of the location of the private libraries.
 	monkeypatch.delenv("LINDA_WINE_BIN_DIR", raising=False)
 	monkeypatch.delenv("LINDA_WINE_DIR", raising=False)
 	monkeypatch.setenv("LINDA_VBUF_LIB", str(fakeVbuf))
+	assert paths.resolveWineAssets() is None
+	monkeypatch.setenv("LINDA_WINE_DIR", str(fakeWine))
 	resolved = paths.resolveWineAssets()
 	assert resolved is not None
 	assert resolved.rootDir == fakeWine

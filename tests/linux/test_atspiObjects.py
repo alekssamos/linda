@@ -212,8 +212,8 @@ def _giveKeyboard(title: str) -> None:
 			time.sleep(0.2)
 
 
-def _startApp(desktop: DesktopSession, fixture: str, title: str) -> subprocess.Popen:
-	app = desktop.startApp(desktop.fixture(fixture), title=title)
+def _startApp(desktop: DesktopSession, fixture: str, title: str, *args: str) -> subprocess.Popen:
+	app = desktop.startApp(desktop.fixture(fixture, *args), title=title)
 	_giveKeyboard(title)
 	return app
 
@@ -466,6 +466,26 @@ def test_gtkIconViewItemsAreNamedByTheirCaptions(desktop: DesktopSession, tmp_pa
 	nvda.step(_press(desktop, "Tab"), "list", "Apples 1 of 7")
 	nvda.step(_press(desktop, "Tab"), "list", "Ant 1 of 4")
 	nvda.step(_press(desktop, "Right"), "Bee 2 of 4")
+	nvda.exitCleanly()
+
+
+def test_gtkTreeItemsAreCountedAmongTheirSiblings(desktop: DesktopSession, tmp_path: Path):
+	"""GTK 3's tree view numbers its rows through every open branch; an item is counted among its
+	siblings, with its level, as on Windows (issue 188); NVDA says the level first where it changes."""
+	_startApp(desktop, "gtkFixture", "Tree window", "tree")
+	nvda = Reader(desktop, tmp_path)
+	desktop.expect("Tree window", "tree view", since=0, timeout=STARTUP_TIMEOUT)
+	nvda.settle(0)
+	nvda.step(_press(desktop, "Down"), "level 1 Vegetables 2 of 4")
+	nvda.step(_press(desktop, "End"), "Nuts collapsed 4 of 4 level 1")
+	nvda.step(_press(desktop, "shift+Right"), "expanded")
+	down = _press(desktop, "Down")
+	nvda.step(down, "level 2 Almonds 1 of 3")
+	nvda.step(down, "Cashews 2 of 3 level 2")
+	nvda.step(down, "Pecans 3 of 3 level 2")
+	nvda.step(_press(desktop, "Home"), "level 1 Fruit 1 of 4")
+	nvda.step(_press(desktop, "End"), "level 2 Pecans 3 of 3")
+	nvda.step(lambda: nvda.gesture("NVDA+tab"), "Pecans tree view item focused selected 3 of 3 level 2")
 	nvda.exitCleanly()
 
 

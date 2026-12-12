@@ -36,32 +36,43 @@ Guidance for AI coding agents working on **Linda** (NVDA ported to Linux).
 
 All tests run inside a sandboxed rig (`tests/linux/rig`) so they do not disturb the host desktop or screen reader.
 
+Tests run against a Meson build directory, through `meson devenv`, which gives Linda the build's
+translations, CLDR dictionaries, braille tables, documentation and native libraries. Configure it once
+inside the dev shell (the options name what the dev shell provides), and recompile after changing
+native code:
+```bash
+nix develop . -c bash -c 'meson setup build -Dcldr_data="$LINDA_NVDA_CLDR_DIR" \
+  -Dlouis_tables="$LINDA_LOUIS_TABLES_DIR" -Despeak_library="$LINDA_ESPEAK_LIB" \
+  -Despeak_data="$LINDA_ESPEAK_DATA_DIR" -Dicu_lib_dir="$LINDA_ICU_LIB_DIR" \
+  -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" -Dcargo_vendor_dir="$LINDA_CARGO_VENDOR_DIR"'
+nix develop . -c meson compile -C build
+```
+
 ### Lint Checks
 ```bash
-nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_ruff.py
+nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_ruff.py'
 ```
 
 ### Rust `vbufengine` Build and Tests
+`meson compile -C build` builds the engine into `build/`, and `meson devenv` loads it from there.
 `.cargo/config.toml` sets `runner = "./run-in-rig"`, so run `cargo test` from inside `engine/`:
 ```bash
-nix develop . -c cargo build --release --offline --manifest-path engine/Cargo.toml -p linda-vbufengine
 (cd engine && nix develop .. -c cargo test --offline -p linda-vbufengine)
 ```
 
 ### Linux Rig Tests (X11 and Wayland)
 - For X11 desktop, terminal, and browser tests, set `LINDA_RIG_WM=marco`:
   ```bash
-  LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_atspiObjects.py
+  LINDA_RIG_WM=marco nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_atspiObjects.py'
   ```
-- **Testing local `vbufengine` changes:** `flake.nix` defaults `LINDA_VBUF_ENGINE` to the Nix-built `libbre_vbuf.so` unless already set in the environment. When testing uncommitted Rust edits, point `LINDA_VBUF_ENGINE` to your local release build inside the repo tree (so `tests/linux/rig` mounts it):
-  ```bash
-  LINDA_VBUF_ENGINE="$PWD/engine/target/release/libbre_vbuf.so" LINDA_RIG_WM=marco \
-    nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_chromium.py
-  ```
+- **Testing local native changes** (Rust engine, PipeWire sink, C++ VBuf library): run
+  `nix develop . -c meson compile -C build` first; `meson devenv` then loads the libraries from `build/`
+  in place of the dev shell's Nix-built ones.
 - For Wayland rig tests (e.g., sway):
   ```bash
-  LINDA_RIG_COMPOSITOR=sway nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandProxyApp.py
+  LINDA_RIG_COMPOSITOR=sway nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_waylandProxyApp.py'
   ```
+- Meson also registers suites of its own: `nix develop . -c meson test -C build --suite lint --suite linux-unit --suite linux-rig`.
 - Run heavy browser and desktop rig suites **sequentially** rather than concurrently to avoid CPU contention on timing assertions (such as large-page load bounds).
 
 ### Common Targeted Suites

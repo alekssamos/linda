@@ -23,10 +23,11 @@ Reports from real machines are worth a lot, from Wayland sessions above all: GNO
 * The project moves fast. Rebase on main just before you open a pull request, and check that main does not already fix what you are fixing.
 * For something large, open an issue first, so that two people do not build the same thing.
 * Keep shared NVDA files clean and focused, and put Linux platform code under `source/linuxPlatform/`.
-* Include a test where one is possible. Tests run inside a sandbox, so they cannot disturb your own desktop or screen reader:
+* Include a test where one is possible. Tests run inside a sandbox, so they cannot disturb your own desktop or screen reader. They run against a Meson build directory; [AGENTS.md](./AGENTS.md) gives the one-time `meson setup` command for the dev shell. Then:
 
   ```
-  nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_X.py
+  nix develop . -c meson compile -C build
+  nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_X.py'
   ```
 
 * Follow NVDA's style: tabs for indentation, and `ruff format .` and `ruff check .` clean.

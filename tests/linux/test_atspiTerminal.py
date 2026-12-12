@@ -401,3 +401,19 @@ def test_pagingBackDownTheScrollbackIsRead(desktop: DesktopSession):
 	said = spoken(desktop, mark)
 	assert said == [f"line {n}" for n in range(38, 61)] + ["$"], said
 	assertExitedCleanly(desktop, nvda)
+
+
+def test_wrappedRowScrollingOffTheTopIsNotReadAgain(desktop: DesktopSession):
+	# A line many rows wide, as gcc -v prints, loses its first rows as later commands scroll the screen,
+	# and VTE's text then starts part way into it: that is not new output (issue 189).
+	nvda = startTerminal(desktop, SESSION_CONFIG)
+	mark = desktop.mark()
+	desktop.typeText("wide")
+	desktop.press("Return")
+	# The wide line takes the timed synth some seconds.
+	desktop.expect("before 12", "after", "$", since=mark, timeout=20)
+	time.sleep(SETTLE)
+	for n in range(1, 13):
+		said = run(desktop, f"echo {n}", str(n), "$")
+		assert said == [str(n), "$"], said
+	assertExitedCleanly(desktop, nvda)

@@ -507,28 +507,17 @@ class ProtonPrefix:
 		merged = self.env(env)
 		xdg_runtime = merged.get("XDG_RUNTIME_DIR", "")
 		cmd = [
-			"bwrap",
+			os.environ.get("LINDA_RIG_BWRAP") or "bwrap",
 			"--die-with-parent",
 			"--new-session",
-			"--ro-bind",
-			"/nix",
-			"/nix",
-			"--ro-bind",
-			"/etc",
-			"/etc",
-			"--ro-bind",
-			"/sys",
-			"/sys",
-			"--ro-bind",
-			"/bin",
-			"/bin",
-			"--ro-bind",
-			"/usr",
-			"/usr",
 		]
-		for sys_lib in ("/lib", "/lib64"):
-			if Path(sys_lib).exists():
-				cmd.extend(["--ro-bind", sys_lib, sys_lib])
+		for directory in ("/etc", "/sys", "/bin", "/sbin", "/usr", "/lib", "/lib32", "/lib64"):
+			if Path(directory).is_dir():
+				cmd.extend(["--ro-bind", directory, directory])
+		# Reuse the dependency mounts that the outer rig made available.
+		for directory in os.environ.get("LINDA_RIG_RO_BIND_DIRS", "").split(os.pathsep):
+			if directory:
+				cmd.extend(["--ro-bind", directory, directory])
 		cmd.extend(
 			[
 				"--dev",
@@ -656,7 +645,6 @@ class WineDesktop:
 		env: Mapping[str, str | None] | None = None,
 		app_modules_dir: Path | None = None,
 		extra_plugins: Sequence[Path] = (),
-		isolate: bool = True,
 	) -> harness.Launch:
 		hooks_dir = self.braille.hooks_dir
 		if extra_plugins or app_modules_dir is not None:
@@ -674,28 +662,7 @@ class WineDesktop:
 			merged["XKB_DEFAULT_LAYOUT"] = waylandKeyboard.LAYOUT
 		if env:
 			merged.update(env)
-		if isolate:
-			return self.session.startNVDA(config, *arguments, env=merged)
-		directory = self.session.directory / f"nvda{len(self.session._launches)}"
-		configDir = directory / "config"
-		if config.is_dir():
-			shutil.copytree(config, configDir)
-		else:
-			configDir.mkdir(parents=True)
-			shutil.copyfile(config, configDir / "nvda.ini")
-		launch = harness.startLauncher(
-			directory,
-			"-c",
-			str(configDir),
-			"-f",
-			str(directory / "nvda.log"),
-			"--debug-logging",
-			*arguments,
-			env=merged,
-			isolate=False,
-		)
-		self.session._launches.append(launch)
-		return launch
+		return self.session.startNVDA(config, *arguments, env=merged)
 
 	def press(self, *chords: str, gap: float = 0.15) -> None:
 		self.session.press(*chords, gap=gap)

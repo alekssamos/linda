@@ -8,10 +8,10 @@
 Behaviors described in this mix-in include providing table navigation commands for certain table rows, terminal input and output support, announcing notifications and suggestion items and so on.
 """
 
-import os  # noqa: I001
-import time
+import time  # noqa: I001
 import threading
 from typing import Literal
+import applicationResources
 import tones
 import queueHandler
 import eventHandler
@@ -218,7 +218,7 @@ class InputFieldWithSuggestions(NVDAObject):
 		# in various search fields such as Start search box in Windows 10.
 		braille.handler.message(_("Suggestions"))
 		if config.conf["presentation"]["reportAutoSuggestionsWithSound"]:
-			nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", "suggestionsOpened.wav"))
+			nvwave.playWaveFile(applicationResources.dataPath("waves", "suggestionsOpened.wav"))
 
 	def event_suggestionsClosed(self):
 		"""Called when suggestions list or container is closed.
@@ -226,7 +226,7 @@ class InputFieldWithSuggestions(NVDAObject):
 		By default NVDA will announce this via speech, braille or via a sound.
 		"""
 		if config.conf["presentation"]["reportAutoSuggestionsWithSound"]:
-			nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", "suggestionsClosed.wav"))
+			nvwave.playWaveFile(applicationResources.dataPath("waves", "suggestionsClosed.wav"))
 
 	def event_controllerForChange(self):
 		# Report when suggestions appear and disappear.
@@ -296,7 +296,7 @@ class EditableTextBase(editableText.EditableText, NVDAObject):
 				# No error.
 				return
 			if speech.getState().speechMode not in [speech.SpeechMode.off, speech.SpeechMode.onDemand]:
-				nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", "textError.wav"))
+				nvwave.playWaveFile(applicationResources.dataPath("waves", "textError.wav"))
 
 		core.callLater(50, _delayedDetection)
 

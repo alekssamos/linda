@@ -1587,6 +1587,11 @@ def installedLauncher(prefix, withLauncher=True):
 	spec = importlib.util.spec_from_file_location("installedLauncher", os.path.join(package, "launcher.py"))
 	module = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(module)
+	from types import SimpleNamespace
+
+	module.installSettings = SimpleNamespace(
+		getInstalled=lambda name: os.path.join(prefix, "bin") if name == "LINDA_BINDIR" else None,
+	)
 	return module
 
 

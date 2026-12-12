@@ -562,7 +562,7 @@ def test_idempotentRepeatedSingleStepSetupAndUpgrade(
 	"""T2-F14-04: Repeated --setup-wine runs are idempotent and leave prefix functional."""
 	setup_cmd = [
 		sys.executable,
-		str(harness.ROOT / "source" / "linda.py"),
+		str(harness.LAUNCHER),
 		"--setup-wine",
 		str(wine_prefix),
 	]

@@ -20,6 +20,7 @@ OURS = (
 	"tools/build-artifacts",
 	"tools/cargo-libraries",
 	"tools/install-tree",
+	"tests/linux/rig-build-mounts",
 )
 RUFF = shutil.which("ruff")
 

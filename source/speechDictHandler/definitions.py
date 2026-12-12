@@ -6,7 +6,7 @@
 from locale import strxfrm  # noqa: I001
 import os.path
 
-import globalVars
+import applicationResources
 from logHandler import log
 from NVDAState import WritePaths
 import synthDriverHandler
@@ -58,7 +58,7 @@ def _addSpeechDictionaries():
 			SpeechDictDefinition(
 				name=DictionaryType.BUILTIN.value,
 				source=DictionaryType.BUILTIN,
-				path=os.path.join(globalVars.appDir, "builtin.dic"),
+				path=applicationResources.dataPath("builtin.dic"),
 				mandatory=True,
 			),
 		),

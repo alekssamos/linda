@@ -876,10 +876,13 @@ impl<D: Devices> Core<D> {
         let by = self.session_in_front().map(str::to_owned);
         match r {
             // The probe's lights are none of the client's business until the desktop's are whole.
-            Ok(Some(leds)) if let Virt::Settling { probe: Some(p), .. } = &mut self.virt => {
-                p.heard(leds, now, by);
+            Ok(Some(leds)) => {
+                if let Virt::Settling { probe: Some(p), .. } = &mut self.virt {
+                    p.heard(leds, now, by);
+                } else {
+                    self.set_leds(leds);
+                }
             }
-            Ok(Some(leds)) => self.set_leds(leds),
             Ok(None) => {}
             Err(e) => {
                 log!("reading the virtual keyboard failed: {e}");

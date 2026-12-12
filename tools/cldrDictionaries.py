@@ -164,6 +164,25 @@ def generate(common: Path, outLocaleDir: Path) -> tuple[list[str], list[str]]:
 	return written, missing
 
 
+def inventory(common: Path, prebuilt: Path | None, localeDir: Path) -> None:
+	"""Print each output locale and its explicit inputs for Meson."""
+	canonical = {path.name.lower(): path.name for path in localeDir.iterdir() if path.is_dir()}
+	if prebuilt is not None:
+		if not (prebuilt / "en" / "cldr.dic").is_file():
+			raise CldrError(f"{prebuilt} holds no English CLDR dictionary")
+		entries = [(path.parent.name, [path]) for path in sorted(prebuilt.glob("*/cldr.dic"))]
+	else:
+		entries = []
+		for locale, cldrLocales in NVDA_TO_CLDR_LOCALES.items():
+			sources = sourcesFor(common, cldrLocales)
+			if sources is not None:
+				entries.append((locale, sources))
+			elif locale == FALLBACK_LOCALE:
+				raise CldrError(f"{common} holds no annotations for {', '.join(cldrLocales)}")
+	for locale, sources in entries:
+		print(canonical.get(locale.lower(), locale), *sources, sep="\t")
+
+
 def main() -> None:
 	parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
 	parser.add_argument(
@@ -172,9 +191,24 @@ def main() -> None:
 		default=DEFAULT_CLDR_COMMON,
 		help=f"the CLDR's common directory; {DEFAULT_CLDR_COMMON} by default",
 	)
-	parser.add_argument("--out", type=Path, required=True, help="the locale directory to write under")
+	mode = parser.add_mutually_exclusive_group(required=True)
+	mode.add_argument("--out", type=Path, help="the locale directory to write under")
+	mode.add_argument("--inventory", type=Path, help="print Meson inputs with canonical locale names")
+	mode.add_argument("--dictionary", nargs=2, metavar=("LOCALE", "OUTPUT"), help="generate one dictionary")
+	parser.add_argument(
+		"--prebuilt", type=Path, help="the locale directory of pre-generated CLDR dictionaries"
+	)
+	parser.add_argument("inputs", type=Path, nargs="*")
 	args = parser.parse_args()
 	try:
+		if args.inventory is not None:
+			inventory(args.cldr_common, args.prebuilt, args.inventory)
+			return
+		if args.dictionary is not None:
+			locale, output = args.dictionary
+			text = dictionaryText(args.inputs, "none" if locale == FALLBACK_LOCALE else "-")
+			Path(output).write_bytes(text.encode("utf_8_sig", errors="replace"))
+			return
 		written, missing = generate(args.cldr_common, args.out)
 	except CldrError as e:
 		sys.exit(f"cldrDictionaries: {e}")

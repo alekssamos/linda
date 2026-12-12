@@ -55,6 +55,9 @@ SIBLING_LIMIT = 50
 #: The same for a menu item: a GTK 3 menu built from actions keeps every item it may show, and Caja's
 #: have more than fifty, most of them hidden.
 MENU_SIBLING_LIMIT = 120
+#: Top-level items of a GTK 3 tree view counted at most, and levels followed at most to find an item's.
+TREE_ROW_LIMIT = 200
+TREE_LEVEL_LIMIT = 64
 #: Columns read at most to speak a row of a table as a list item with columns.
 ROW_COLUMN_LIMIT = 12
 #: Columns above which a GTK 3 table is a 2D grid such as a spreadsheet, not a list view.
@@ -1613,9 +1616,89 @@ class TableRowItem(AtSpi):
 			# siblings, and gives no level.
 			return {}
 		try:
+			if rowTable is not None and rowTable[1] == "tree table":
+				position = self._treePosition(rowTable[0])
+				if position is not None:
+					return position
 			return self._tableCellPosition()
 		except NodeGone:
 			return {}
+
+	@staticmethod
+	def _nodeRelation(node: Node, relationType: str) -> list[Node]:
+		return [t for r in _client().relations(node) if r.type == relationType for t in r.targets]
+
+	def _treePosition(self, table: Node) -> dict[str, int] | None:
+		"""The item's level and place among its siblings in a GTK 3 tree view whose model is a tree.
+
+		GTK 3 numbers its rows through every open branch, as one flat table; each row's cell names the
+		row it is a child of, the view itself for one at the top level, and an open row's cell the rows
+		under it, which Orca reads as well. None where the cell names no parent row.
+		"""
+		c = _client()
+		parents = self.atspiRelations.get("node-child-of", [])
+		if not parents:
+			return None
+		parent = parents[0]
+		level = 1
+		node = parent
+		while node != table and c.role(node) == "table cell":
+			level += 1
+			above = self._nodeRelation(node, "node-child-of")
+			if not above or level > TREE_LEVEL_LIMIT:
+				return None
+			node = above[0]
+		row, column = c.cellPosition(self.node)
+		if row < 0:
+			return None
+		if level > 1:
+			siblings = self._nodeRelation(parent, "node-parent-of")
+			if self.node in siblings:
+				index = siblings.index(self.node) + 1
+			else:
+				rows = [c.cellPosition(s)[0] for s in siblings[:SIBLING_LIMIT]]
+				if row not in rows:
+					return {"level": level}
+				index = rows.index(row) + 1
+			return {"level": level, "indexInGroup": index, "similarItemsInGroup": len(siblings)}
+		topLevel = self._topLevelPosition(table, row, column)
+		if topLevel is None:
+			return None
+		index, count = topLevel
+		return {"level": level, "indexInGroup": index, "similarItemsInGroup": count}
+
+	def _topLevelPosition(self, table: Node, row: int, column: int) -> tuple[int, int] | None:
+		"""The place of the top-level item on row among the view's top-level items, and their count: each
+		is found by stepping from the one before past the rows of its open branches. None in a view with
+		too many to count."""
+		c = _client()
+		rows, _columns = c.tableSize(table)
+		current = 0
+		count = 0
+		index = 0
+		while current < rows:
+			if count >= TREE_ROW_LIMIT:
+				return None
+			cell = c.cellAt(table, current, column)
+			if cell is None:
+				return None
+			count += 1
+			if current == row:
+				index = count
+			# An open item's branches end on the row of its last child's, at every level.
+			last = current
+			for _level in range(TREE_LEVEL_LIMIT):
+				children = self._nodeRelation(cell, "node-parent-of")
+				if not children:
+					break
+				cell = children[-1]
+				last = c.cellPosition(cell)[0]
+			if last < current:
+				return None
+			current = last + 1
+		if not index:
+			return None
+		return index, count
 
 	def _get_states(self) -> set[State]:
 		states = super().states

@@ -33,6 +33,8 @@ PACKAGES_VARIABLE = "LINDA_KEYD_PACKAGES"
 pytestmark = pytest.mark.needsVariable(PACKAGES_VARIABLE)
 HELPER = "linda-keyd"
 UNIT = "/usr/lib/systemd/system/linda-keyd.service"
+#: Where Meson installs the helper, whatever the format's library directory.
+HELPER_PATH = f"/usr/libexec/linda/{HELPER}"
 #: The machine the packages are built for, which is the one building them, by its ELF e_machine.
 ELF_MACHINES = {"x86_64": 62, "aarch64": 183}
 MACHINE = platform.machine()
@@ -262,7 +264,7 @@ def test_holdsWhatMesonInstallsWhereItInstallsIt(
 	helper where this package puts it; the helper executable by all and the rest readable by all, and
 	nothing writable but by root."""
 	package, installed = packages[format], mesonInstalls[format]
-	helper = f"{FORMATS[format][1]}/linda/{HELPER}"
+	helper = HELPER_PATH
 	assert set(package.files) == set(installed), sorted(set(package.files) ^ set(installed))
 	for name, (mode, content) in package.files.items():
 		if name == helper:
@@ -296,12 +298,12 @@ def _elfStatic(content: bytes) -> list[str]:
 
 @pytest.mark.parametrize("format", FORMATS)
 def test_helperIsStatic(packages: dict[str, Package], format: str):
-	_, content = packages[format].files[f"{FORMATS[format][1]}/linda/{HELPER}"]
+	_, content = packages[format].files[HELPER_PATH]
 	assert not _elfStatic(content)
 
 
 def test_everyFormatHoldsTheSameHelperAndVersion(packages: dict[str, Package]):
-	helpers = {packages[f].files[f"{FORMATS[f][1]}/linda/{HELPER}"][1] for f in FORMATS}
+	helpers = {packages[f].files[HELPER_PATH][1] for f in FORMATS}
 	assert len(helpers) == 1
 	# Linda's version, then the commit's date and short hash; each format adds its release, 1.
 	version = re.compile(r"(\d+\.\d+\.\d+)\+git\d{14}\.[0-9a-f]{7,}(\.dirty)?-1")

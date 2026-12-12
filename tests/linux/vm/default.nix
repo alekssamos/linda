@@ -62,10 +62,12 @@ let
       tools;
 
   # The package as it is, with the test hooks laid beside its source as they are in a checkout, so
-  # that LINDA_TEST_HOOKS_DIR gives it the transcript synth as it gives the tests under tests/linux
-  # (source/linuxPlatform/testHooks.py honours the variable only then). Nothing is built again: the
-  # source is linked, and only the launchers are copied, with the package's own path in them made
-  # this one's, which has the same length because the name is the same.
+  # that LINDA_TEST_HOOKS_DIR gives it the transcript synth as it gives the tests under tests/linux.
+  # The package installs an inert linuxPlatform/testHooks.py, so the checkout's takes its place here,
+  # and share/tests/linux stands beside share/linda, the program's directory, as tests/linux stands
+  # beside source/ in a checkout, which is when that module honours the variable. Nothing is built
+  # again: the source is linked, and only the launchers are copied, with the package's own path in
+  # them made this one's, which has the same length because the name is the same.
   lindaWithHooks = pkgs.runCommand linda.name { nativeBuildInputs = [ pkgs.python3 ]; } ''
     hooks=$out/share/linda/tests/linux/testHooks
     mkdir -p $out/bin $hooks
@@ -74,8 +76,14 @@ let
       [ "''${entry##*/}" = linda ] || ln -s "$entry" $out/share/
     done
     for entry in ${linda}/share/linda/*; do
-      ln -s "$entry" $out/share/linda/
+      [ "''${entry##*/}" = linuxPlatform ] || ln -s "$entry" $out/share/linda/
     done
+    mkdir $out/share/linda/linuxPlatform $out/share/tests
+    for entry in ${linda}/share/linda/linuxPlatform/*; do
+      [ "''${entry##*/}" = testHooks.py ] || ln -s "$entry" $out/share/linda/linuxPlatform/
+    done
+    cp ${../../../source/linuxPlatform/testHooks.py} $out/share/linda/linuxPlatform/testHooks.py
+    ln -s ../linda/tests/linux $out/share/tests/linux
     cp -r ${../synthDrivers} $hooks/synthDrivers
     cp -r ${../fixtures/globalPlugins} $hooks/globalPlugins
     for launcher in ${linda}/bin/* ${linda}/bin/.*-wrapped; do

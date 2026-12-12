@@ -294,9 +294,10 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 					value = ""
 			if value:
 				attrs["value"] = value
-				if hasattr(self.obj, "getLinkTypeInDocument"):
-					if linkType := self.obj.getLinkTypeInDocument(value):
-						states.add(linkType)
+				if hasattr(self.obj, "getLinkTypeInDocument") and (
+					linkType := self.obj.getLinkTypeInDocument(value)
+				):
+					states.add(linkType)
 		attrs["role"] = role
 		attrs["states"] = states
 		return super()._normalizeControlField(attrs)
@@ -704,9 +705,7 @@ class AtSpiBuffer(VirtualBuffer):
 		if vbufUpdates is not None:
 			vbufUpdates.register(self)
 		self._takeFocus()
-		if (
-			info.get("busy") or vbufLib.lib().VBuf_getTextLength(handle) == 0
-		) and vbufUpdates is not None:
+		if (info.get("busy") or vbufLib.lib().VBuf_getTextLength(handle) == 0) and vbufUpdates is not None:
 			import wx
 
 			self._loadHoldUntil = time.monotonic() + LOAD_HOLD_SECONDS

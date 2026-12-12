@@ -8,11 +8,19 @@ because the dev shell and the tests name their own builds and switch pieces off 
 """
 
 import os
+import runpy
+from pathlib import Path
 
-try:
-	from linuxPlatform.installPaths import values as _installed
-except ImportError:
-	_installed = {}
+_configDir = os.environ.get("LINDA_BUILD_CONFIG_DIR")
+if _configDir is None:
+	try:
+		from linuxPlatform.installPaths import values as _installed
+	except ModuleNotFoundError as error:
+		if error.name != "linuxPlatform.installPaths":
+			raise
+		_installed = {}
+else:
+	_installed = runpy.run_path(str(Path(_configDir) / "installPaths.py"))["values"]
 
 
 def get(variable: str) -> str | None:
@@ -20,3 +28,16 @@ def get(variable: str) -> str | None:
 	if variable in os.environ:
 		return os.environ[variable]
 	return _installed.get(variable)
+
+
+def getInstalled(variable: str) -> str | None:
+	"""Return the installation value when running from an installed application."""
+	return _installed.get(variable) if _configDir is None else None
+
+
+def privateLibraryPath(filename: str, legacyVariable: str) -> str | None:
+	"""Resolve a private library using the configured directory or a legacy file override."""
+	if legacyVariable in os.environ:
+		return os.environ[legacyVariable]
+	directory = get("LINDA_LIB_DIR")
+	return os.path.join(directory, filename) if directory else None

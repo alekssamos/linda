@@ -7,4 +7,4 @@ if [ -n "$icu_lib_dir" ]; then
 	LD_LIBRARY_PATH="$icu_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 	export LD_LIBRARY_PATH
 fi
-exec '@PYTHON@' -I -B '@APPDIR@/linda.py'@ARGUMENTS@ "$@"
+exec '@PYTHON@' -I -B '@APPDIR@/linda.py' "$@"

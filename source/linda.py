@@ -131,8 +131,7 @@ def _takeArguments(appArgs, unknownArgs: list[str], cwd: str) -> tuple[list[str]
 	The add-ons are taken out of appArgs too, so that a restart, which gives the new copy the arguments
 	appArgs holds, does not install them again, nor hand it a list it cannot read as a path.
 	"""
-	# Absolute, so that a later change of directory cannot move them, and from where linda was started,
-	# which it has already left for its own directory by now.
+	# Absolute, so paths keep the same meaning for a later restart.
 	for name in ("configPath", "logFileName", "portablePath"):
 		value = getattr(appArgs, name)
 		if isinstance(value, str):
@@ -204,7 +203,6 @@ def main() -> NoReturn:
 	# nvda.pyw also checks for its virtual environment here. The Nix development shell provides
 	# NVDA's dependencies instead, and bootstrap.install() has checked the one it cannot start without.
 	originalCwd = os.getcwd()
-	os.chdir(appDir)
 	globalVars.appDir = appDir
 	globalVars.appPid = os.getpid()
 

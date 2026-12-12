@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -136,30 +135,6 @@ def resolveWineAssets() -> WineAssetPaths | None:
 		if raw and (assets := validateWineAssetDir(Path(raw))) is not None:
 			return assets
 
-	# 2. Installed path from installPaths.py (via installSettings).
-	if (installedWineDir := installSettings.get(ENV_WINE_DIR)) and (
-		assets := validateWineAssetDir(Path(installedWineDir))
-	) is not None:
-		return assets
-
-	# 3. Sibling 'wine' directory next to installed native libraries (DESTDIR-safe).
-	for libVar in ("LINDA_VBUF_LIB", "LINDA_PWSINK_LIB", "LINDA_VBUF_ENGINE"):
-		if (libPath := installSettings.get(libVar)) and (
-			assets := validateWineAssetDir(Path(libPath).parent / "wine")
-		) is not None:
-			return assets
-
-	# 4. Sibling 'wine' directory next to globalVars.appDir.
-	globalVarsMod = sys.modules.get("globalVars")
-	if globalVarsMod is not None:
-		appDir = getattr(globalVarsMod, "appDir", None)
-		if (
-			isinstance(appDir, (str, os.PathLike))
-			and str(appDir)
-			and (assets := validateWineAssetDir(Path(appDir).parent / "wine")) is not None
-		):
-			return assets
-
-	# 5. Source checkout fallback: <repo>/build/wine.
-	checkoutWineDir = Path(__file__).resolve().parents[3] / "build" / "wine"
-	return validateWineAssetDir(checkoutWineDir)
+	if wineDir := installSettings.get(ENV_WINE_DIR):
+		return validateWineAssetDir(Path(wineDir))
+	return None

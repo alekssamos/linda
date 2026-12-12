@@ -1,7 +1,9 @@
 option('program', type: 'boolean', value: true,
   description: 'Install the program; false builds and installs only the three native libraries and the key capture helper')
 option('prebuilt_libraries', type: 'string', value: '',
-  description: 'A directory holding libnvdaVbuf.so, libpwsink.so, libbre_vbuf.so and linda-keyd from an earlier build with program=false, installed instead of building them')
+  description: 'Prebuilt libnvdaVbuf.so, libpwsink.so and libbre_vbuf.so, installed instead of building them')
+option('prebuilt_helpers', type: 'string', value: '',
+  description: 'Directory holding prebuilt linda-keyd; defaults to prebuilt_libraries when using prebuilt native artifacts')
 option('keyd_service', type: 'boolean', value: false,
   description: 'Install the system service that runs the key capture helper: its systemd unit, its system user, the module load of uinput and its polkit action')
 option('cargo_vendor_dir', type: 'string', value: '',
@@ -26,3 +28,5 @@ option('wine_bridge', type: 'boolean', value: false,
   description: 'Build and install the Wine bridge and NVDA Controller Client PE binaries')
 option('prebuilt_wine', type: 'string', value: '',
   description: 'A directory holding bin/, bin64/, and bin32/ of Wine PE binaries from an earlier build, installed instead of building them')
+option('rig_tests', type: 'feature', value: 'disabled',
+  description: 'Register tests that start a private desktop in the Linux test rig')

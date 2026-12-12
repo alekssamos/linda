@@ -11,6 +11,7 @@ import locale
 import os
 import weakref
 
+import applicationResources
 import globalVars
 from linuxPlatform import branding, posixLocale
 from logHandler import log
@@ -107,11 +108,11 @@ def ansiCodePageFromNVDALocale(localeName: str) -> str | None:
 
 
 def listNVDALocales() -> list[str]:
-	localesDir = os.path.join(globalVars.appDir, "locale")
+	localesDir = applicationResources.gettextDir()
 	locales = [
 		x
 		for x in os.listdir(localesDir)
-		if os.path.isfile(os.path.join(localesDir, x, "LC_MESSAGES", "nvda.mo"))
+		if os.path.isfile(os.path.join(localesDir, x, "LC_MESSAGES", "linda.mo"))
 	]
 	if "en" not in locales:
 		locales.append("en")
@@ -154,9 +155,11 @@ def _createGettextTranslation(
 	localeName: str,
 ) -> tuple[(None | gettext.GNUTranslations | gettext.NullTranslations), (str | None)]:
 	if localeName in LANGS_WITHOUT_TRANSLATIONS:
-		return gettext.translation("nvda", fallback=True), localeName
+		return gettext.NullTranslations(), localeName
 	try:
-		trans = gettext.translation("nvda", localedir="locale", languages=[localeName])
+		trans = gettext.translation(
+			"linda", localedir=applicationResources.gettextDir(), languages=[localeName]
+		)
 		return trans, localeName
 	except OSError:
 		log.debugWarning(f"couldn't set the translation service locale to {localeName}")

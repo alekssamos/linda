@@ -23,6 +23,7 @@ import weakref
 import time
 import garbageHandler
 import wave
+import applicationResources
 import config
 from logHandler import log, getOnErrorSoundRequested
 import os.path
@@ -30,7 +31,6 @@ import extensionPoints
 import wasapi
 from wasapi import E_INVALIDARG, WAVEFORMATEX as _WAVEFORMATEX
 import core
-import globalVars
 from speech.types import SpeechSequence
 from speech.commands import BreakCommand
 from synthDriverHandler import pre_synthSpeak
@@ -549,6 +549,6 @@ def playErrorSound() -> None:
 			log.debug("No beep for log; nvwave is in error state")
 		return
 	try:
-		playWaveFile(os.path.join(globalVars.appDir, "waves", "error.wav"))
+		playWaveFile(applicationResources.dataPath("waves", "error.wav"))
 	except Exception:  # noqa: BLE001, S110
 		pass

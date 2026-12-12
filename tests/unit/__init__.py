@@ -20,7 +20,7 @@ UNIT_DIR = os.path.dirname(os.path.abspath(__file__))
 # The path to the top of the repo.
 TOP_DIR = os.path.dirname(os.path.dirname(UNIT_DIR))
 # The path to the NVDA "source" directory.
-SOURCE_DIR = os.path.join(TOP_DIR, "source")
+SOURCE_DIR = os.environ.get("LINDA_TEST_APP_DIR", os.path.join(TOP_DIR, "source"))
 import shutil
 import tempfile
 
@@ -37,8 +37,17 @@ globalVars.appDir = SOURCE_DIR
 # Nothing may be written under tests/unit at run time: runs share the checkout, which may be read-only.
 _configDir = tempfile.TemporaryDirectory(prefix="nvda-unit-config-")
 globalVars.appArgs.configPath = _configDir.name
-# test_louisHelper reads its custom tables from the configuration directory.
-shutil.copytree(os.path.join(UNIT_DIR, "brailleTables"), os.path.join(_configDir.name, "brailleTables"))
+# Give test_louisHelper custom tables in its private configuration, using the running build's tables.
+tableDir = os.path.join(_configDir.name, "brailleTables")
+os.mkdir(tableDir)
+for sourceName, targetName in (
+	("en-us-comp8-ext.utb", "en-us-comp8-ext.utb"),
+	("latinLetterDef8Dots.uti", "latinLetterDef8Dots.uti"),
+	("en-us-comp8-ext.utb", "test.utb"),
+):
+	shutil.copyfile(
+		os.path.join(SOURCE_DIR, "louis", "tables", sourceName), os.path.join(tableDir, targetName)
+	)
 globalVars.appArgs.disableAddons = True
 
 

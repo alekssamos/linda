@@ -919,7 +919,7 @@ def setupPrefix(
 	assets = paths.resolveWineAssets()
 	if assets is None:
 		raise FileNotFoundError(
-			"Linda Wine PE binaries were not found. Build them with 'make -C wine all' or set LINDA_WINE_DIR."
+			"Linda Wine PE binaries were not found. Enable Wine in Meson or set LINDA_WINE_DIR to the Make build."
 		)
 	resolvedPrefix = resolvePrefix(prefix)
 	runner = resolveRunner(resolvedPrefix, wineLoader)

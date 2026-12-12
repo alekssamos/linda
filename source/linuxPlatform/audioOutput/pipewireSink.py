@@ -66,7 +66,7 @@ class _Silencers:
 
 
 def _load() -> tuple[ctypes.CDLL, _Silencers]:
-	path = installSettings.get(LIBRARY_VARIABLE)
+	path = installSettings.privateLibraryPath("libpwsink.so", LIBRARY_VARIABLE)
 	if not path:
 		raise OSError(errno.ENOENT, f"{LIBRARY_VARIABLE} does not name libpwsink")
 	lib = ctypes.CDLL(path)

@@ -6,12 +6,12 @@
 
 from typing import Any  # noqa: I001
 from collections.abc import Callable, Generator
-import os
 import itertools
 import collections
 import time
 import weakref
 import re
+import applicationResources
 from linuxPlatform import messageSounds
 
 import wx
@@ -48,7 +48,6 @@ from gui.dpiScalingHelper import DpiScalingHelperMixinWithoutInit
 from NVDAObjects import NVDAObject
 import gui.contextHelp
 from abc import ABCMeta, abstractmethod
-import globalVars
 from utils.debounce import debounceLimiter
 from utils import urlUtils
 
@@ -63,7 +62,7 @@ def reportPassThrough(treeInterceptor, onlyIfChanged=True):
 	if not onlyIfChanged or treeInterceptor.passThrough != reportPassThrough.last:
 		if config.conf["virtualBuffers"]["passThroughAudioIndication"]:
 			sound = "focusMode.wav" if treeInterceptor.passThrough else "browseMode.wav"
-			nvwave.playWaveFile(os.path.join(globalVars.appDir, "waves", sound))
+			nvwave.playWaveFile(applicationResources.dataPath("waves", sound))
 		else:
 			if treeInterceptor.passThrough:
 				# Translators: The mode to interact with controls in documents

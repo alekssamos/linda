@@ -50,7 +50,6 @@ let
   # Each program installed, with the arguments its launcher puts before the caller's.
   programs = {
     linda = [ ];
-    linda-say = [ "say" ];
   };
 
   # A caller's values for these would load code from outside the package into
@@ -77,9 +76,7 @@ let
   installedPaths =
     runtimeEnv
     // {
-      LINDA_VBUF_LIB = "${libDir}/libnvdaVbuf.so";
-      LINDA_VBUF_ENGINE = "${libDir}/libbre_vbuf.so";
-      LINDA_PWSINK_LIB = "${libDir}/libpwsink.so";
+      LINDA_LIB_DIR = libDir;
       LINDA_AUDIO_SINK = "pipewire";
     }
     // lib.optionalAttrs (!librariesOnly && wineBridge != null) {
@@ -97,12 +94,13 @@ let
       lib.findFirst (lib.hasPrefix prefix) (throw "source/buildVersion.py sets no version_${name}") versionLines
     );
 
-  appDir = "$out/share/linda/source";
+  appDir = "$out/share/linda";
 
   # Only what each shape builds from, so that a change elsewhere does not rebuild it. Built from a
   # git flake, the flake's source holds only tracked files, so nothing generated in the checkout comes
   # in.
   librarySources = [
+    ../engine/meson.build
     ../engine/Cargo.toml
     ../engine/Cargo.lock
     ../engine/crates
@@ -115,6 +113,7 @@ let
     ../linux
     ../user_docs
     ../tools/build-artifacts
+    ../tools/cldrDictionaries.py
     ../tools/install-tree
   ];
 in
@@ -150,7 +149,10 @@ stdenv.mkDerivation {
       (lib.mesonBool "keyd_service" keydService)
     ]
     ++ lib.optional buildsLibraries (lib.mesonOption "cargo_vendor_dir" "${cargoVendorDir}")
-    ++ lib.optional (!buildsLibraries) (lib.mesonOption "prebuilt_libraries" "${libraries}/lib/linda")
+    ++ lib.optionals (!buildsLibraries) [
+      (lib.mesonOption "prebuilt_libraries" "${libraries}/lib/linda")
+      (lib.mesonOption "prebuilt_helpers" "${libraries}/libexec/linda")
+    ]
     ++ lib.optionals (!librariesOnly) [
       (lib.mesonOption "cldr_data" "${nvdaCldr}")
       (lib.mesonOption "louis_tables" "${louisTables}")
@@ -219,6 +221,11 @@ stdenv.mkDerivation {
     install -Dm755 cargo-target/release/pwmon "$pwmon/bin/pwmon"
   '';
 
+  postPatch = lib.optionalString (!librariesOnly) ''
+    substituteInPlace linux/installed-python \
+      --replace-fail /usr/bin/python3 ${python}/bin/python3
+  '';
+
   # After wrapGAppsHook3 has gathered its arguments, and after the launchers' interpreter line has
   # been pointed at the store.
   postFixup = lib.optionalString (!librariesOnly) (
@@ -251,8 +258,8 @@ stdenv.mkDerivation {
       fi
     done
     # The key capture helper, which a system service of its own runs, beside the libraries.
-    if [ ! -x $out/lib/linda/linda-keyd ]; then
-      echo "error: lib/linda holds no linda-keyd"
+    if [ ! -x $out/libexec/linda/linda-keyd ]; then
+      echo "error: libexec/linda holds no linda-keyd"
       exit 1
     fi
     ${lib.optionalString (wineBridge != null) ''
@@ -273,10 +280,10 @@ stdenv.mkDerivation {
         fi
       done
     ''}
-    # Where documentationUtils looks for the Help menu's pages when NVDA runs from source.
+    # User documentation is installed under the documentation directory.
     for page in userGuide keyCommands changes; do
-      if [ ! -f "${appDir}/../user_docs/en/$page.html" ]; then
-        echo "error: share/linda/user_docs/en holds no $page.html"
+      if [ ! -f "$out/share/doc/linda/en/$page.html" ]; then
+        echo "error: share/doc/linda/en holds no $page.html"
         exit 1
       fi
     done

@@ -88,6 +88,9 @@ LATE_TYPING_SECONDS = 1.5
 #: through a full-screen program's text: the rows they show are to be read however lately they were
 #: on the screen.
 PAGING_KEYS = frozenset({"pageUp", "pageDown", "home", "end"})
+#: Columns a terminal has at least: a row wrapped over several lines of the screen that scrolls partly
+#: away loses whole lines of it, so less than this lost from a row's start is the row changed.
+NARROWEST_SCREEN = 20
 #: Seconds a row that vanished is remembered, so that a region erased and written again is not news,
 #: and how many are.
 VANISHED_SECONDS = 3.0
@@ -436,6 +439,7 @@ class ScreenTracker:
 		rows: list[Row | None] = [None] * len(texts)
 		edited: list[tuple[int, str]] = []
 		created: list[int] = []
+		cutTop = self._cutTop(texts)
 		for opIndex, (tag, i1, i2, j1, j2) in enumerate(opcodes):
 			if tag == "equal":
 				rows[j1:j2] = old[i1:i2]
@@ -446,6 +450,11 @@ class ScreenTracker:
 			# rows changed in place come a few at a time.
 			pairing = i2 - i1 <= PAIRED_ROWS and j2 - j1 <= PAIRED_ROWS
 			for j in range(j1, j2):
+				if j == 0 and cutTop is not None:
+					index, rows[0] = cutTop
+					if i1 <= index < i2:
+						used.add(index)
+					continue
 				match = next(
 					(i for i in range(start, i2) if pairing and sameRow(old[i].text, texts[j])), None
 				)
@@ -468,6 +477,25 @@ class ScreenTracker:
 			rows[j] = old[j] if j < len(old) and not old[j].text else Row("", 0.0)
 		self.rows = rows
 		self._afterEdits(edited, created, now, key)
+
+	def _cutTop(self, texts: list[str]) -> tuple[int, Row] | None:
+		"""The row of the screen before whose end the new screen's top row is, and that row as it is
+		now: a row wrapped over several lines of the screen loses its first lines as the screen scrolls,
+		and VTE's text, the screen only, then starts part way into it. What is left of it was on the
+		screen already, and was heard as much as it was then."""
+		top = texts[0] if texts else ""
+		if not top.strip():
+			return None
+		for index, row in enumerate(self.rows):
+			cut = len(row.text) - len(top)
+			if cut < NARROWEST_SCREEN or not row.text.endswith(top) or row.text in texts:
+				continue
+			heard = row.heard[cut:] if row.text.startswith(row.heard) else ""
+			kept = replace(row, text=top, heard=heard, edits=list(row.edits))
+			if not kept.pending():
+				kept.pendingSince = None
+			return index, kept
+		return None
 
 	def _restored(self, texts: list[str]) -> dict[str, str]:
 		"""What was heard of the rows of an earlier screen, when it is that screen given back, as when a

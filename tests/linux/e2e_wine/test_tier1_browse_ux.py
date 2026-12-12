@@ -527,7 +527,7 @@ def test_lindaSetupWineSingleStepCommand(
 	"""T1-F14-03: linda --setup-wine configures prefix idempotently for a11y and controller."""
 	setup_cmd = [
 		sys.executable,
-		str(harness.ROOT / "source" / "linda.py"),
+		str(harness.LAUNCHER),
 		"--setup-wine",
 		str(wine_prefix),
 	]
@@ -570,7 +570,7 @@ def test_protonStyleCompatDataPathAutoActivation(
 	proton_prefix: ProtonPrefix,
 ) -> None:
 	"""T1-F14-04: Proton STEAM_COMPAT_DATA_PATH/pfx in bwrap container auto-activates."""
-	launch = wine_desktop.start_nvda(SESSION_CONFIG, isolate=False)
+	launch = wine_desktop.start_nvda(SESSION_CONFIG)
 	launch.waitForLog("NVDA initialized", STARTUP_TIMEOUT)
 
 	mark = wine_desktop.mark()

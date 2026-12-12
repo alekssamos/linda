@@ -403,15 +403,16 @@ def _applySettings(run: _Run, synth: "SynthDriver", options: argparse.Namespace)
 		setattr(synth, name, value)
 
 
-def _playSounds(appDir: str) -> None:
+def _playSounds() -> None:
+	import applicationResources
 	import nvwave
 	import tones
 
-	nvwave.playWaveFile(os.path.join(appDir, "waves", "start.wav"), asynchronous=False)
+	nvwave.playWaveFile(applicationResources.dataPath("waves", "start.wav"), asynchronous=False)
 	tones.beep(_BEEP_HZ, _BEEP_MS)
 	if tones.player is not None:
 		tones.player.idle()
-	nvwave.playWaveFile(os.path.join(appDir, "waves", "error.wav"), asynchronous=False)
+	nvwave.playWaveFile(applicationResources.dataPath("waves", "error.wav"), asynchronous=False)
 
 
 def _terminate() -> None:
@@ -464,7 +465,6 @@ def _speak(run: _Run, arguments: list[str]) -> tuple[int, str | None]:
 	from argsParsing import getParser
 
 	appDir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-	os.chdir(appDir)
 	globalVars.appDir = appDir
 	globalVars.appPid = os.getpid()
 	import config
@@ -580,7 +580,7 @@ def _speak(run: _Run, arguments: list[str]) -> tuple[int, str | None]:
 		time.sleep(_FIRST_AUDIO_INTERVAL if firstAudio is None and not isSilent else _PUMP_INTERVAL)
 	finished = time.monotonic() - asked
 	if options.sounds:
-		_playSounds(globalVars.appDir)
+		_playSounds()
 	if not isSilent and sink.deliveredFrames() <= before:
 		raise run.failure(
 			EXIT_NO_AUDIO, f"nothing reached {_outputName(sink.kind)}, which may not be running"

@@ -5,7 +5,7 @@ carries opened the way it opens it.
 Run by the build against the staged install, and by the workflow against a package installed into a
 clean container, with the package's own interpreter:
 
-    /usr/lib/linda/venv/bin/python3.13 smoke.py [--source /usr/share/linda/source] [--root /staging]
+    /usr/lib/linda/venv/bin/python3.13 smoke.py [--source /usr/share/linda] [--root /staging]
 
 Nothing here needs a display or a session bus, so it says whether the installation is whole rather
 than whether the desktop under it is up.
@@ -111,7 +111,7 @@ def atspiNamesMissing(source: str, atspi) -> list[str]:
 
 def main() -> int:
 	parser = argparse.ArgumentParser()
-	parser.add_argument("--source", default="/usr/share/linda/source")
+	parser.add_argument("--source", default="/usr/share/linda")
 	parser.add_argument(
 		"--root", default="", help="the directory the installation is staged under, as DESTDIR gives it"
 	)

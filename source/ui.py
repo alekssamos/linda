@@ -9,22 +9,21 @@ This refers to the user interface presented by the screen reader alone, not the 
 See L{gui} for the graphical user interface.
 """
 
-import os  # noqa: I001
 from collections.abc import Callable
 from html import escape
 from typing import Final
 
-import gui
+import applicationResources
 import braille
 import core
-import globalVars
+import gui
 import nh3
 import speech
 import wx
 from config.configFlags import TetherTo
 from gui.message import HtmlMessageDialog
 from logHandler import log
-from utils._deprecate import handleDeprecations, RemovedSymbol
+from utils._deprecate import RemovedSymbol, handleDeprecations
 from utils.security import isRunningOnSecureDesktop
 
 _COM_HTML_DIALOG_DEPRECATION_MSG = (
@@ -128,7 +127,7 @@ def browseableMessage(
 		# Translators: The title for the dialog used to present general NVDA messages in browse mode.
 		title = _("NVDA Message")
 
-	htmlPath = os.path.join(globalVars.appDir, "message.html")
+	htmlPath = applicationResources.dataPath("message.html")
 
 	# Sanitize/prepare HTML
 	if not isHtml:

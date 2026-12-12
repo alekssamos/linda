@@ -3,10 +3,9 @@
 # This file is covered by the GNU General Public License.
 # See the file COPYING for more details.
 
-import os
 from typing import TypedDict
 
-import globalVars
+import applicationResources
 import nvwave
 import ui
 from logHandler import log
@@ -55,7 +54,7 @@ def _playCue(cueName: str) -> None:
 	"""Helper function to play a cue by name"""
 	# Play wave file
 	if wave := CUES[cueName].get("wave"):
-		filePath = os.path.join(globalVars.appDir, "waves", wave + ".wav")
+		filePath = applicationResources.dataPath("waves", wave + ".wav")
 		try:
 			nvwave.playWaveFile(filePath)
 		except Exception:  # noqa: BLE001

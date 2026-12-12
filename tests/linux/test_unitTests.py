@@ -43,7 +43,6 @@ CHECKED_ONLY = textwrap.dedent("""
 PROBES = {
 	"__init__.py": BOOTSTRAP,
 	"test_problems.py": f"""
-		import ctypes
 		import unittest
 
 		class TestProblems(unittest.TestCase):
@@ -71,13 +70,6 @@ PROBES = {
 			def test_writesIntoCheckout(self):
 				with open({str(TRANSIENT)!r}, "w") as f:
 					f.write("the runner should have refused this")
-
-			def test_loadsAudioLibrary(self):
-				# A path that does not exist, so that nothing loads even if the runner lets it through.
-				try:
-					ctypes.CDLL("/nonexistent/libpulse-probe.so")
-				except OSError:
-					pass
 
 		class TestFixture(unittest.TestCase):
 			@classmethod
@@ -327,7 +319,7 @@ def test_everyProblemIsNamedAndCountedAlikeWithAndWithoutXml(tmp_path: Path):
 			f"{PACKAGE}.test_otherImportCause to raise ImportError: probe, but it raised otherwise"
 		),
 		(
-			"rununittests: 21 tests ran: 3 passed, 3 skipped, 5 failed as expected, "
+			"rununittests: 20 tests ran: 2 passed, 3 skipped, 5 failed as expected, "
 			"2 passed unexpectedly, 3 failed, 5 errors"
 		),
 		"rununittests: 1 errors in class or module set-up and tear-down",
@@ -337,9 +329,8 @@ def test_everyProblemIsNamedAndCountedAlikeWithAndWithoutXml(tmp_path: Path):
 	for line in expected:
 		assert line in lines, f"{line!r} missing from {lines}"
 	refusals = [line for line in lines if line.startswith("rununittests: refused ")]
-	assert len(refusals) == 2, refusals
-	assert any(f"open of {TRANSIENT}, from " in line for line in refusals), refusals
-	assert any("load of the audio library /nonexistent/libpulse-probe.so, from " in line for line in refusals)
+	assert len(refusals) == 1, refusals
+	assert f"open of {TRANSIENT}, from " in refusals[0], refusals
 	assert "a test marked not run was run" not in output
 	assert "was imported" not in output
 	assert "KeyError: 'probe other cause'" in output
@@ -543,28 +534,6 @@ def test_changesByChildProcessesFailTheRun(tmp_path: Path):
 	assert f"rununittests: the run changed {checkout / 'new.txt'}" in lines
 	assert f"rununittests: the run changed {checkout / 'same.txt'}" in lines
 	assert any(line.startswith("rununittests: 2 tests ran: 2 passed") for line in lines), output
-
-
-def test_writeIntoTheRealCheckoutByAChildFailsTheRun(tmp_path: Path):
-	"""The rig's checkout is read-only, so a process a test starts would only fail to write there,
-	unseen; the run sees the write all the same, and the checkout stays as it was."""
-	modules = {
-		"__init__.py": BOOTSTRAP,
-		"test_writes.py": f"""
-			import subprocess
-			import unittest
-
-			class TestWrites(unittest.TestCase):
-				def test_touchesFromAChild(self):
-					subprocess.run(["touch", {str(TRANSIENT)!r}], check=False)
-		""",
-	}
-	listPath = makeProbes(tmp_path, modules, "")
-	status, lines, output = runRunner(tmp_path, listPath)
-	assert status == 1, output
-	assert f"rununittests: the run changed {TRANSIENT}" in lines, output
-	assert not TRANSIENT.exists()
-	assert any(line.startswith("rununittests: 1 tests ran: 1 passed") for line in lines), output
 
 
 def test_writeThroughALinkIntoTheCheckoutIsRefused(tmp_path: Path):

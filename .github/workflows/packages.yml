@@ -297,7 +297,7 @@ jobs:
           # The launcher puts the package's own libraries on the search path before it starts the
           # program; the check does the same, so it sees what a user's start-up sees.
           carried="$(
-            /usr/lib/linda/venv/bin/python3.13 -I -c 'import sys; sys.path.insert(0, "/usr/share/linda/source"); from linuxPlatform import installSettings; print(installSettings.get("LINDA_ICU_LIB_DIR") or "")'
+            /usr/lib/linda/venv/bin/python3.13 -I -c 'import sys; sys.path.insert(0, "/usr/share/linda"); from linuxPlatform import installSettings; print(installSettings.get("LINDA_ICU_LIB_DIR") or "")'
           )"
           test -n "$carried"
           grep -qF "$carried" /usr/bin/linda

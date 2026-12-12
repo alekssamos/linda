@@ -202,7 +202,7 @@ def _showNotificationActionsMenu(actions: list[tuple[str, object]]) -> bool:
 class NotificationActions(ShellObject):
 	"""Allows opening a notification's hidden action buttons via Applications or Shift+F10."""
 
-	__gestures = {
+	__gestures = {  # noqa: RUF012
 		"kb:applications": "activateNotificationAction",
 		"kb:shift+f10": "activateNotificationAction",
 	}

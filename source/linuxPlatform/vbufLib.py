@@ -21,11 +21,13 @@ from ctypes import POINTER, c_int, c_size_t, c_uint64, c_void_p
 from typing import TYPE_CHECKING
 
 try:
-	from linuxPlatform.installSettings import get as _setting
+	from linuxPlatform.installSettings import privateLibraryPath
 except ModuleNotFoundError:
 	# Loaded by its file alone, as tests/linux loads it, with nothing of NVDA's on sys.path: there is no
 	# installation then, and the environment is all there is.
-	_setting = os.environ.get
+	def privateLibraryPath(filename: str, variable: str) -> str | None:
+		return os.environ.get(variable)
+
 
 if TYPE_CHECKING:
 	from linuxPlatform.vbufEngine import Stream
@@ -39,7 +41,7 @@ _pUnits = POINTER(ctypes.c_uint16)
 
 def isAvailable() -> bool:
 	"""Whether LINDA_VBUF_LIB, or the installation, names the library."""
-	path = _setting(LIB_VARIABLE)
+	path = privateLibraryPath("libnvdaVbuf.so", LIB_VARIABLE)
 	return bool(path) and os.path.isfile(path)
 
 
@@ -51,7 +53,7 @@ def lib() -> ctypes.CDLL:
 	with _loadLock:
 		loaded = _lib
 		if loaded is None:
-			path = _setting(LIB_VARIABLE)
+			path = privateLibraryPath("libnvdaVbuf.so", LIB_VARIABLE)
 			if not path:
 				raise FileNotFoundError(f"{LIB_VARIABLE} does not name the virtual buffer library")
 			dll = ctypes.CDLL(path)

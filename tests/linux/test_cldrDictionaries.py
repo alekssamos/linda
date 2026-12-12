@@ -109,6 +109,8 @@ def test_noEnglishIsAnError(tmp_path: Path):
 		cldrDictionaries.generate(tmp_path / "nothing", tmp_path / "locale")
 
 
+@pytest.mark.needsVariable("LINDA_CLDR_ANNOTATIONS_DIR")
+@pytest.mark.needsVariable("LINDA_NVDA_CLDR_DIR")
 def test_packagedCldrGivesEveryDictionaryNvdaPins(tmp_path: Path):
 	"""From the dev shell's packaged CLDR, a later release than NVDA's, every locale nvda-cldr has a
 	dictionary for gets one, naming nearly every symbol NVDA's names, at the same level."""

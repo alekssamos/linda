@@ -5,15 +5,13 @@
 # For more details see: https://www.gnu.org/licenses/gpl-2.0.html
 
 from functools import lru_cache  # noqa: I001
-import os
 
 import markdown
 import nh3
 
-import globalVars
+import applicationResources
 from gui import blockAction
 import languageHandler
-import NVDAState
 from logHandler import log
 import ui
 import queueHandler
@@ -21,41 +19,9 @@ import wx
 
 
 def getDocFilePath(fileName: str, localized: bool = True) -> str | None:
-	if not getDocFilePath.rootPath:
-		if NVDAState.isRunningAsSource():
-			getDocFilePath.rootPath = os.path.join(globalVars.appDir, "..", "user_docs")
-		else:
-			getDocFilePath.rootPath = os.path.join(globalVars.appDir, "documentation")
-
-	if localized:
-		lang = languageHandler.getLanguage()
-		tryLangs = [lang]
-		if "_" in lang:
-			# This locale has a sub-locale, but documentation might not exist for the sub-locale, so try stripping it.
-			tryLangs.append(lang.split("_")[0])
-		# If all else fails, use English.
-		tryLangs.append("en")
-
-		fileName, fileExt = os.path.splitext(fileName)  # noqa: RUF059
-		for tryLang in tryLangs:
-			tryDir = os.path.join(getDocFilePath.rootPath, tryLang)
-			if not os.path.isdir(tryDir):
-				continue
-
-			tryPath = os.path.join(tryDir, f"{fileName}.html")
-			if os.path.isfile(tryPath):
-				return tryPath
-		return None
-	else:
-		# Not localized.
-		if NVDAState.isRunningAsSource() and fileName == "copying.txt":
-			# If running from source, this file is in the root dir.
-			return os.path.join(globalVars.appDir, "..", fileName)
-		else:
-			return os.path.join(getDocFilePath.rootPath, fileName)
-
-
-getDocFilePath.rootPath = None
+	return applicationResources.documentationPath(
+		fileName, languageHandler.getLanguage() if localized else None
+	)
 
 
 def reportNoDocumentation(fileName: str, useMsgBox: bool = False) -> None:

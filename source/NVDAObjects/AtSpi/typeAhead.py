@@ -462,11 +462,7 @@ class _Search:
 
 	def expectedFocus(self, items: Items, now: float) -> int | None:
 		"""The item that has the keyboard during an active search before NVDA's focus catches up."""
-		if (
-			self.isGoingOn(items, now)
-			and self.keyboard is not None
-			and items.focusedIndex() in self.passed
-		):
+		if self.isGoingOn(items, now) and self.keyboard is not None and items.focusedIndex() in self.passed:
 			return self.keyboard
 		return None
 
