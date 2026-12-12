@@ -341,8 +341,14 @@ if [ -n "${LINDA_PREBUILT_WINE:-}" ]; then
 	[ -d "$LINDA_PREBUILT_WINE/bin" ] || fail "$LINDA_PREBUILT_WINE holds no bin directory"
 	prebuilt_wine=("-Dprebuilt_wine=$LINDA_PREBUILT_WINE")
 fi
+# The Rust crates come from a vendor directory: tools/cargo-libraries builds offline, and a fresh
+# rustup has no cache to build from.
+rust_vendor="$work/cargo-vendor"
+step "Rust crates"
+cargo vendor --locked --manifest-path engine/Cargo.toml "$rust_vendor"
 meson setup "$builddir" \
 	--prefix="$prefix" \
+	-Dcargo_vendor_dir="$rust_vendor" \
 	--buildtype=release \
 	-Dcldr_data="$cldr" \
 	-Dkeyd_service=true \
