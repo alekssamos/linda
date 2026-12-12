@@ -344,6 +344,7 @@ linuxPlatform/exitGuard.py
 linuxPlatform/files.py
 linuxPlatform/gammaCurtain.py
 linuxPlatform/gammaCurtainRamps.py
+linuxPlatform/glibUnix.py
 linuxPlatform/htmlMessage.py
 linuxPlatform/idleInhibitor.py
 linuxPlatform/inputHook.py
