@@ -4,8 +4,6 @@
 #   LINDA_KEYD_VERSION  Linda's version with the commit's date and short hash
 #   LINDA_KEYD_ROOT     the Meson build's install with keyd_service, made with that distribution's
 #                       library directory, and the static helper in it
-#   LINDA_KEYD_LIBDIR   that library directory, as /usr/lib/x86_64-linux-gnu; the helper itself is
-#                       under /usr/libexec, where Meson installs it whatever the library directory
 # The files are those the Meson install lays down, where it lays them, so that the unit's ExecStart
 # names the helper where the package puts it.
 name: linda-keyd

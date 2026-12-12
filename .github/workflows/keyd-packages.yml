@@ -82,21 +82,18 @@ jobs:
             runner: ubuntu-24.04
             packages: packages-amd64
             file: linda-keyd_amd64.deb
-            libdir: /usr/lib/x86_64-linux-gnu
             install: apt-get update && apt-get install --yes ./linda-keyd_amd64.deb
             remove: apt-get purge --yes linda-keyd
           - image: ubuntu:26.04
             runner: ubuntu-24.04
             packages: packages-amd64
             file: linda-keyd_amd64.deb
-            libdir: /usr/lib/x86_64-linux-gnu
             install: apt-get update && apt-get install --yes ./linda-keyd_amd64.deb
             remove: apt-get purge --yes linda-keyd
           - image: fedora:latest
             runner: ubuntu-24.04
             packages: packages-amd64
             file: linda-keyd.x86_64.rpm
-            libdir: /usr/lib64
             # Fedora 45 refuses a package without a signature unless told; the package is unsigned
             # until there is a signed repository.
             install: dnf install --assumeyes --no-gpgchecks ./linda-keyd.x86_64.rpm
@@ -105,14 +102,12 @@ jobs:
             runner: ubuntu-24.04
             packages: packages-amd64
             file: linda-keyd-x86_64.pkg.tar.zst
-            libdir: /usr/lib
             install: pacman -Syu --noconfirm && pacman -U --noconfirm ./linda-keyd-x86_64.pkg.tar.zst
             remove: pacman -R --noconfirm linda-keyd
           - image: opensuse/tumbleweed
             runner: ubuntu-24.04
             packages: packages-amd64
             file: linda-keyd.x86_64.rpm
-            libdir: /usr/lib64
             install: zypper --non-interactive install --allow-unsigned-rpm ./linda-keyd.x86_64.rpm
             remove: zypper --non-interactive remove linda-keyd
           # The 64-bit ARM packages. Arch Linux publishes no image for ARM, so its ARM package is
@@ -121,21 +116,18 @@ jobs:
             runner: ubuntu-24.04-arm
             packages: packages-arm64
             file: linda-keyd_arm64.deb
-            libdir: /usr/lib/aarch64-linux-gnu
             install: apt-get update && apt-get install --yes ./linda-keyd_arm64.deb
             remove: apt-get purge --yes linda-keyd
           - image: ubuntu:26.04
             runner: ubuntu-24.04-arm
             packages: packages-arm64
             file: linda-keyd_arm64.deb
-            libdir: /usr/lib/aarch64-linux-gnu
             install: apt-get update && apt-get install --yes ./linda-keyd_arm64.deb
             remove: apt-get purge --yes linda-keyd
           - image: fedora:latest
             runner: ubuntu-24.04-arm
             packages: packages-arm64
             file: linda-keyd.aarch64.rpm
-            libdir: /usr/lib64
             install: dnf install --assumeyes --no-gpgchecks ./linda-keyd.aarch64.rpm
             remove: dnf remove --assumeyes linda-keyd
     steps:
@@ -145,11 +137,9 @@ jobs:
       - name: Install
         run: ${{ matrix.install }}
       - name: Check the files, the user, the unit and the helper
-        env:
-          LIBDIR: ${{ matrix.libdir }}
         run: |
           set -eu
-          test -x "$LIBDIR/linda/linda-keyd"
+          test -x /usr/libexec/linda/linda-keyd
           for file in \
             /usr/lib/systemd/system/linda-keyd.service \
             /usr/lib/sysusers.d/linda-keyd.conf \
@@ -159,19 +149,17 @@ jobs:
           do
             test -f "$file"
           done
-          grep -qx "ExecStart=$LIBDIR/linda/linda-keyd" /usr/lib/systemd/system/linda-keyd.service
+          grep -qx "ExecStart=/usr/libexec/linda/linda-keyd" /usr/lib/systemd/system/linda-keyd.service
           getent passwd linda-keyd
           systemd-analyze verify /usr/lib/systemd/system/linda-keyd.service
-          "$LIBDIR/linda/linda-keyd" --version
+          /usr/libexec/linda/linda-keyd --version
       - name: Remove
         run: ${{ matrix.remove }}
       - name: Check that nothing is left
-        env:
-          LIBDIR: ${{ matrix.libdir }}
         run: |
           set -eu
           for file in \
-            "$LIBDIR/linda/linda-keyd" \
+            /usr/libexec/linda/linda-keyd \
             /usr/lib/systemd/system/linda-keyd.service \
             /usr/lib/sysusers.d/linda-keyd.conf \
             /usr/lib/modules-load.d/linda-keyd.conf \

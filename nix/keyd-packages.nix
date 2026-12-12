@@ -64,7 +64,7 @@ let
   };
 
   # Each format, with the library directory Meson takes by default on its distributions with prefix
-  # /usr, where the Meson build puts the helper.
+  # /usr. The helper itself goes under /usr/libexec, whatever that directory is.
   isAarch64 = pkgs.stdenv.hostPlatform.isAarch64;
   nfpmArch = if isAarch64 then "arm64" else "amd64";
   formats = {
@@ -122,7 +122,6 @@ let
         LINDA_KEYD_ARCH=${nfpmArch} \
         LINDA_KEYD_VERSION=${version} \
         LINDA_KEYD_ROOT=${installed libdir} \
-        LINDA_KEYD_LIBDIR=/usr/${libdir} \
           nfpm package --config nfpm.yaml --packager ${format} --target $out/
       '';
 in
