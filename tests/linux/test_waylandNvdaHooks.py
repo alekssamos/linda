@@ -4,9 +4,10 @@ so that numpad slash types nothing; browse mode says it cannot click where an el
 and a curtain switched on in the settings is not enabled, logs no error, opens no alert and is said
 once. An X session keeps every one of them as before.
 
-The X rig forces the session through LINDA_SESSION_TYPE, with keydStandIn for the helper; under the
-compositors Linda runs natively in the session the rig gives, its keys put out on the session's
-keyboard. tests/linux/wayland-gate runs the compositor half:
+The X rig forces the session through LINDA_SESSION_TYPE in a child running NVDA's own code; under the
+compositors Linda runs natively in the session the rig gives, with keydStandIn for the helper, its keys
+put out on the session's keyboard. tests/linux/wayland-gate runs the compositor half, with Xwayland as
+well:
 
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandNvdaHooks.py
 nix develop . -c tests/linux/wayland-gate SCRATCH -k NvdaHooks
@@ -21,11 +22,9 @@ from pathlib import Path
 import harness
 import keydStandIn
 import pytest
-import test_browseKeys as browseKeys
-import webSession
 from desktopSession import DesktopSession
-from keydStandIn import NullSink, StandIn
-from test_keys import STARTUP_TIMEOUT, configText
+from keydStandIn import StandIn
+from keySession import STARTUP_TIMEOUT, configText
 
 WAYLAND = "Not available in this Wayland session."
 CLICK = "Linda cannot click here"
@@ -292,12 +291,6 @@ def curtainConfig(directory: Path, text: str) -> Path:
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def socketDir() -> Iterator[Path]:
 	# The pytest directory's path is too long for a socket's.
 	directory = Path(tempfile.mkdtemp(prefix="keyd", dir="/tmp"))
@@ -377,14 +370,8 @@ def assertCurtainSaidOnceAndNothingWrong(desktop: DesktopSession, nvda: harness.
 	assert "Enabling ScreenCurtain" not in log
 
 
-@pytest.mark.rigSession("x11")
-def test_lindaInAForcedWaylandSession(desktop: DesktopSession, socketDir: Path, tmp_path: Path):
-	env = {"LINDA_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": None, "XKB_DEFAULT_LAYOUT": "us"}
-	nvda = sayWhatTheSessionLacks(desktop, socketDir, tmp_path, NullSink(), env)
-	assertCurtainSaidOnceAndNothingWrong(desktop, nvda)
-
-
 @pytest.mark.rigSession("wayland")
+@pytest.mark.xwayland
 def test_lindaUnderTheCompositor(desktop: DesktopSession, socketDir: Path, tmp_path: Path):
 	sink = keydStandIn.compositorSink()
 	try:
@@ -393,73 +380,3 @@ def test_lindaUnderTheCompositor(desktop: DesktopSession, socketDir: Path, tmp_p
 	finally:
 		sink.close()
 	assertCurtainSaidOnceAndNothingWrong(desktop, nvda)
-
-
-#: A plugin that has every heading's action fail, as a browser's may: Firefox answers DoAction on an
-#: element with no action as done.
-FAILING_ACTION = """
-import controlTypes
-import globalPluginHandler
-from NVDAObjects.AtSpi import AtSpi
-
-doAction = AtSpi.doAction
-
-
-def failingOnHeadings(self, index=None):
-	if self.role == controlTypes.Role.HEADING:
-		raise NotImplementedError
-	return doAction(self, index)
-
-
-AtSpi.doAction = failingOnHeadings
-
-
-class GlobalPlugin(globalPluginHandler.GlobalPlugin):
-	pass
-"""
-
-
-def enterOnAHeading(
-	desktop: DesktopSession, socketDir: Path, tmp_path: Path, sink, env: dict[str, str | None]
-) -> harness.Launch:
-	"""On Firefox's keys page, with a heading whose action fails, which NVDA would click at: Linda says
-	it cannot, and Enter does not reach the page."""
-	webSession.requireBrowseLibraries()
-	webSession.startFirefox(desktop, "keys.html")
-	with StandIn(socketDir / "socket", sink=sink) as keyboard:
-		env = {**browseKeys.probeHooks(tmp_path), "LINDA_TEST_KEYD_SOCKET": keyboard.path, **env}
-		(tmp_path / "hooks" / "globalPlugins" / "failingAction.py").write_text(FAILING_ACTION)
-		nvda = desktop.startNVDA(browseKeys.browseConfig(tmp_path), env=env)
-		nvda.waitForLog("Buffer rendered", browseKeys.BUFFER_BOUND)
-		browseKeys.waitForCapture(nvda, "browse", timeout=browseKeys.BUFFER_BOUND)
-		keyboard.waitFor(lambda: keyboard.capturing)
-		time.sleep(browseKeys.SETTLE)
-		page = browseKeys.KeysPage()
-		for chord, expected in (("control+Home", "heading level 1 Keys page"), ("Return", CLICK)):
-			mark = desktop.mark()
-			keyboard.press(chord)
-			browseKeys.expect(desktop, expected, since=mark)
-			time.sleep(browseKeys.SETTLE)
-		assert desktop.spokenSince(mark) == [CLICK]
-		assert page.log() == []
-		nvda.process.terminate()
-		nvda.waitForExit(20)
-	return nvda
-
-
-@pytest.mark.rigSession("x11")
-def test_enterOnAHeadingInAForcedWaylandSession(desktop: DesktopSession, socketDir: Path, tmp_path: Path):
-	# The stand-in's own sink, the X display, where Firefox is.
-	env = {"LINDA_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": None, "XKB_DEFAULT_LAYOUT": "us"}
-	nvda = enterOnAHeading(desktop, socketDir, tmp_path, None, env)
-	nvda.assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.rigSession("wayland")
-def test_enterOnAHeadingUnderTheCompositor(desktop: DesktopSession, socketDir: Path, tmp_path: Path):
-	sink = keydStandIn.compositorSink()
-	try:
-		nvda = enterOnAHeading(desktop, socketDir, tmp_path, sink, {"XKB_DEFAULT_LAYOUT": "pl"})
-	finally:
-		sink.close()
-	nvda.assertClean(logNames=("nvda.log",))

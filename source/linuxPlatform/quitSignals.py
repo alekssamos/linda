@@ -14,6 +14,21 @@ from gi.repository import GLib
 
 from . import glibUnix
 
+
+def _signalAddOf(glibUnix):
+	"""g_unix_signal_add_full, which newer GLib and PyGObject name signal_add and older ones, as Debian
+	13's GLib 2.84 with PyGObject 3.50, only signal_add_full. Both take the same arguments. GLib before
+	2.80 has no GLibUnix namespace at all; there the function lives in GLib."""
+	if glibUnix is None:
+		return GLib.unix_signal_add
+	return (
+		getattr(glibUnix, "signal_add", None)
+		or getattr(glibUnix, "signal_add_full", None)
+		or GLib.unix_signal_add
+	)
+
+
+_signalAdd = _signalAddOf(glibUnix.GLibUnix)
 _quitSignals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: The signals this process exits on.
 _handled: list[signal.Signals] = []
@@ -47,7 +62,7 @@ def install() -> None:
 		# and a program is expected to leave them so. Nothing ignores SIGTERM to keep NVDA alive.
 		if signalNumber != signal.SIGTERM and signal.getsignal(signalNumber) == signal.SIG_IGN:
 			continue
-		glibUnix.addSignal(GLib.PRIORITY_HIGH, signalNumber, _onQuitSignal, signalNumber)
+		_signalAdd(GLib.PRIORITY_HIGH, signalNumber, _onQuitSignal, signalNumber)
 		_handled.append(signalNumber)
 
 

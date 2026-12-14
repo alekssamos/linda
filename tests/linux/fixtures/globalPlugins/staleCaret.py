@@ -1,4 +1,4 @@
-"""A global plugin for test_webCommentBoxRace.py: with LINDA_STALE_CARET set to an editor's name, the
+"""A global plugin for test_webEditors.py: with LINDA_STALE_CARET set to an editor's name, the
 editor's own caret offset is given one read late each time it changes, as Firefox gives it on a busy
 page such as YouTube while the caret moves from one paragraph to another: the paragraph the caret
 left already says it has none, while the editor still points at it. Unset, the plugin does nothing.

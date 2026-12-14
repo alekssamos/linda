@@ -46,6 +46,8 @@ ATSPI_TIMEOUT_MS = 1000
 SWITCH_TIMEOUT = 2.0
 #: Seconds swaymsg has to answer.
 SWAYMSG_TIMEOUT = 5.0
+#: Seconds xclip has to read the clipboard, or to take it.
+XCLIP_BOUND = 5.0
 #: Seconds each key is held on the rig's Wayland keyboard or a stand-in, and between characters typed,
 #: as typeText's xdotool types on the X display.
 KEY_HOLD = 0.03
@@ -154,6 +156,43 @@ def activeTopLevelNames() -> list[str]:
 		except GLib.Error:
 			continue
 	return names
+
+
+def _findEditable(node, name: str, depth: int = 0):
+	if node is None or depth > 40:
+		return None
+	Atspi = _atspi()
+	if node.get_name() == name and node.get_state_set().contains(Atspi.StateType.EDITABLE):
+		return node
+	for index in range(node.get_child_count()):
+		found = _findEditable(node.get_child_at_index(index), name, depth + 1)
+		if found is not None:
+			return found
+	return None
+
+
+def findField(windowPrefix: str, name: str):
+	"""The editable object named name in the top-level window whose name starts with windowPrefix."""
+	desktop = _atspi().get_desktop(0)
+	for appIndex in range(desktop.get_child_count()):
+		app = desktop.get_child_at_index(appIndex)
+		for index in range(app.get_child_count() if app else 0):
+			window = app.get_child_at_index(index)
+			if window is not None and (window.get_name() or "").startswith(windowPrefix):
+				found = _findEditable(window, name)
+				if found is not None:
+					return found
+	raise AssertionError(f"no field {name!r} in a window named {windowPrefix!r}…")
+
+
+def readClipboard() -> str:
+	"""The X clipboard's text as another program reads it."""
+	return subprocess.run(
+		["xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING"],
+		capture_output=True,
+		check=True,
+		timeout=XCLIP_BOUND,
+	).stdout.decode("utf-8")
 
 
 def activate(title: str, timeout: float = 10) -> None:
@@ -581,3 +620,17 @@ def _stop(process: subprocess.Popen, signalNumber: signal.Signals, timeout: floa
 		except subprocess.TimeoutExpired:
 			process.kill()
 			process.wait()
+
+
+def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
+	"""Press chord and wait for expected, in order; return the mark taken before the key."""
+	mark = desktop.mark()
+	desktop.press(chord)
+	desktop.expect(*expected, since=mark, timeout=timeout)
+	return mark
+
+
+def assertExitedCleanly(nvda: harness.Launch) -> None:
+	"""NVDA exited with status 0 and logged nothing the clean check refuses."""
+	assert nvda.process.returncode == 0, nvda.describe()
+	nvda.assertClean(logNames=("nvda.log",))

@@ -40,12 +40,6 @@ BROWSE_LIBRARY_VARIABLES = ("LINDA_VBUF_LIB", "LINDA_VBUF_ENGINE")
 FIREFOX_WINDOW_TIMEOUT = 60.0
 #: Seconds the window then has to take the keyboard.
 ACTIVATE_TIMEOUT = 30.0
-#: The keys page's title and the label of the element it logs keys into.
-KEYS_PAGE_TITLE = "Keys page"
-KEY_LOG_LABEL = "Key log"
-KEY_LOG_ID = "log"
-#: Seconds pageKeyLog waits for the log to be on the accessibility desktop.
-KEY_LOG_TIMEOUT = 10.0
 #: Seconds Firefox takes to fill a part of its accessibility cache that a client asked for the first
 #: time; until then the answer from that part is empty, and nothing announces when it is filled.
 CACHE_FILL_SECONDS = 0.5
@@ -59,8 +53,6 @@ PAUSE_SECONDS = 0.3
 SITE_ADDRESSES = ("127.0.0.1", "127.0.0.2")
 #: Spaces sent after each part of a page, enough for Firefox to parse the part before the next comes.
 _FLUSH = " " * 2048
-
-_primedApplications: set[int] = set()
 
 
 class _PageHandler(http.server.BaseHTTPRequestHandler):
@@ -437,57 +429,6 @@ def waitForDocument(title: str, timeout: float = 30) -> None:
 			f"no document {title!r} ready within {timeout} s; documents: {seen}"
 		)
 		time.sleep(0.1)
-
-
-def _keyLog(node, depth: int = 0):
-	"""The keys page's log element at or under node, or None."""
-	from gi.repository import GLib
-
-	try:
-		attributes = node.get_attributes() or {}
-		if attributes.get("id") == KEY_LOG_ID or node.get_name() == KEY_LOG_LABEL:
-			return node
-		count = node.get_child_count()
-	except GLib.Error:
-		return None
-	if depth > 20:
-		return None
-	for index in range(count):
-		try:
-			child = node.get_child_at_index(index)
-		except GLib.Error:
-			continue
-		if child is not None and (found := _keyLog(child, depth + 1)) is not None:
-			return found
-	return None
-
-
-def pageKeyLog() -> list[str]:
-	"""What keys.html logged, read over the accessibility bus from this process: one entry for each
-	key press that reached the page, in order.
-
-	An entry is the key's name as the browser gives it ("a", "H", "Enter", "ArrowDown"), "Space" for
-	the space bar, with "Control+", "Alt+" and "Meta+" before it for those held, and "Shift+" before
-	a named key with Shift held. Modifiers pressed alone are not logged. Auto-repeated presses are.
-	"""
-	Atspi = desktopSession._atspi()
-	deadline = time.monotonic() + KEY_LOG_TIMEOUT
-	while True:
-		document, seen = _findDocument(KEYS_PAGE_TITLE, ready=False)
-		log = _keyLog(document) if document is not None else None
-		if log is not None:
-			break
-		assert time.monotonic() < deadline, (
-			f"no key log on {KEYS_PAGE_TITLE!r} within {KEY_LOG_TIMEOUT} s; documents: {seen}"
-		)
-		time.sleep(CACHE_FILL_SECONDS)
-	application = log.get_application()
-	pid = application.get_process_id() if application is not None else 0
-	if pid not in _primedApplications:
-		Atspi.Text.get_text(log, 0, -1)
-		time.sleep(CACHE_FILL_SECONDS)
-		_primedApplications.add(pid)
-	return Atspi.Text.get_text(log, 0, -1).split()
 
 
 def requireBrowseLibraries() -> None:

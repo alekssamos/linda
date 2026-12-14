@@ -5,7 +5,7 @@ before installing the helper, and once with a stand-in for it holding the keyboa
 kernel route, the layout feed and the capture feed start too. A native GTK 3 window has the keyboard
 as NVDA starts, so that the first focus, the mouse's object and the review cursor are found there.
 
-tests/linux/wayland-gate runs this file under Mutter and sway, each with and without Xwayland:
+tests/linux/wayland-gate runs this file under Mutter and sway:
 
 	nix develop . -c tests/linux/wayland-gate SCRATCH -k StartClean
 """
@@ -40,12 +40,6 @@ NO_HELPER = (
 	"meanwhile. The readme says how to install linda-keyd."
 )
 HINT = "If typing stops reaching programs, hold Backspace, Escape and Enter together."
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.fixture

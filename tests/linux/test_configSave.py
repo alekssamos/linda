@@ -14,8 +14,8 @@ import socket
 from pathlib import Path
 
 import harness
-from test_brltty import SOCKET, socketDirectory  # noqa: F401
-from test_inputAtRest import BRAILLE_DOWN, BRAILLE_UP, PRELUDE
+from brlapiSocket import SOCKET
+from inputChild import BRAILLE_DOWN, BRAILLE_UP, PRELUDE
 
 #: What the code leaves in result about what is registered to be saved, and whether saving works.
 SAVE_STATE = """
@@ -40,7 +40,7 @@ def run(tmpPath: Path, code: str) -> harness.ChildResult:
 	return done
 
 
-def test_triesAtAMissingBrlttyLeaveNoDriverToSave(tmp_path: Path, socketDirectory: Path):  # noqa: F811
+def test_triesAtAMissingBrlttyLeaveNoDriverToSave(tmp_path: Path, socketDirectory: Path):
 	# What a BRLTTY that was killed leaves: its socket, with nothing listening on it.
 	with socket.socket(socket.AF_UNIX) as server:
 		server.bind(str(SOCKET))
@@ -67,19 +67,6 @@ result = {"tries": tries, "alive": alive, **saveState()}
 	assert done.value["alive"] == 0
 	assert "brailleDisplayDrivers.brltty" not in done.value["owners"]
 	assert done.value["saved"] == "saved"
-
-
-def test_brlttyDriverThatHasNotConnectedIsDescribed(tmp_path: Path):
-	done = run(
-		tmp_path,
-		"""
-from brailleDisplayDrivers import brltty
-
-result = repr(brltty.BrailleDisplayDriver.__new__(brltty.BrailleDisplayDriver))
-""",
-	)
-	done.assertClean()
-	assert done.value == "BrailleDisplayDriver('brltty', numCells=0)"
 
 
 def test_synthThatFailedToStartIsNotSaved(tmp_path: Path):

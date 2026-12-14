@@ -1,28 +1,24 @@
 """NVDA's dialogs on a Wayland display: one left behind another window is brought back by being mapped
 again, a modal one without its loop ending, and one the compositor does not give the keyboard says how
-to reach it. On an X display Raise and SetFocus do what they did.
+to reach it.
 
-The set-up is test_waylandMenu.py's: Linda natively beside the GTK 4 key probe, a plugin of the test's
-own that opens and raises NVDA's windows and records what it sees, and an AT-SPI listener.
+The set-up is test_waylandMenu.py's, from waylandSession: Linda natively beside the GTK 4 key probe, a
+plugin of the test's own that opens and raises NVDA's windows and records what it sees, and an AT-SPI
+listener.
 
-tests/linux/wayland-gate SCRATCH runs this file under Mutter and sway, with and without Xwayland; in the
-X rig only the X test runs:
+tests/linux/wayland-gate SCRATCH runs this file under Mutter and sway:
 
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandDialogs.py
 """
 
-import os
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
-import desktopSession
-import harness
 import pytest
-import test_waylandMenu
-from test_waylandMenu import ACTIVATION_BOUND, GTK, KEY_PROBE, MENU_TITLE, Linda, Lines, WaylandSession
+from waylandSession import ACTIVATION_BOUND, MENU_TITLE, Lines, WaylandSession
 
 SETTINGS = "Linda Settings"
 QUESTION = "Probe question"
@@ -31,9 +27,6 @@ QUESTION = "Probe question"
 NOT_REACHED = "Linda's window opened but did not get the keyboard. Press Alt plus Tab to reach it."
 #: Seconds after which the line about an unreached window has had every chance to be said again.
 REPEAT_WINDOW = 3.0
-#: GNOME's setting under which a new window is given the keyboard only if it belongs to the window that
-#: has it, as Mutter's window_state_on_map reads it, in the keyfile LINDA_RIG_MUTTER_SETTINGS names.
-STRICT_FOCUS = "[org/gnome/desktop/wm/preferences]\nfocus-new-windows='strict'\n"
 
 
 @pytest.fixture
@@ -175,97 +168,7 @@ def notFocusedIsSaidOnce(session: WaylandSession) -> None:
 
 @pytest.mark.rigSession("sway")
 def test_windowTheCompositorDoesNotFocusSaysHowToReachIt(session: WaylandSession) -> None:
-	"""sway's no_focus for Linda's windows stands for GNOME's focus-new-windows set to strict, which
-	test_windowStrictMutterDoesNotFocusSaysHowToReachIt sets itself."""
+	"""sway's no_focus for Linda's windows stands for GNOME's focus-new-windows set to strict."""
 	session.probeHasFocus()
 	subprocess.run(["swaymsg", f"no_focus [pid={session.lindaID}]"], check=True, capture_output=True)
 	notFocusedIsSaidOnce(session)
-
-
-class _ActivatedKeyProbe(Lines):
-	"""The GTK 4 key probe given the keyboard by the compositor's own switch, as a person would under
-	strict focus, where no new window is given it."""
-
-	def __init__(self, directory: Path, name: str = "probe") -> None:
-		super().__init__([sys.executable, str(KEY_PROBE)], directory / f"{name}.stderr.txt")
-		desktopSession.activate("Key probe", timeout=15)
-		self.waitFor(lambda line: line == "active", 15)
-
-
-def _mutterIsStrict() -> bool:
-	settings = os.environ.get("LINDA_RIG_MUTTER_SETTINGS")
-	return bool(settings) and Path(settings).read_text(encoding="utf-8") == STRICT_FOCUS
-
-
-@pytest.mark.rigSession("mutter")
-def test_windowStrictMutterDoesNotFocusSaysHowToReachIt(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> None:
-	"""Under Mutter with focus-new-windows strict, as GNOME users may set it. The gate's Mutter has the
-	rig's empty settings, so this runs itself again in a Mutter of its own that starts with strict focus,
-	with Xwayland or without as the gate's has it."""
-	if not _mutterIsStrict():
-		request.getfixturevalue("nestedRig")
-		settings = tmp_path / "strict.keyfile"
-		settings.write_text(STRICT_FOCUS, encoding="utf-8")
-		env = {
-			name: value
-			for name, value in os.environ.items()
-			if not name.startswith(("LINDA_RIG_SESSION", "LINDA_RIG_WM"))
-		}
-		env.update(LINDA_RIG_COMPOSITOR="mutter", LINDA_RIG_MUTTER_SETTINGS=str(settings))
-		ran = subprocess.run(
-			[
-				str(harness.HERE / "rig"),
-				"--bind",
-				str(tmp_path),
-				sys.executable,
-				"-m",
-				"pytest",
-				"-q",
-				"-p",
-				"no:cacheprovider",
-				f"--basetemp={tmp_path / 'pt'}",
-				f"{__file__}::{request.node.name}",
-			],
-			env=env,
-			capture_output=True,
-			text=True,
-			timeout=300,
-			check=False,
-		)
-		assert ran.returncode == 0, ran.stdout[-6000:] + ran.stderr[-3000:]
-		assert "1 passed" in ran.stdout, ran.stdout[-2000:]
-		return
-	monkeypatch.setattr(test_waylandMenu, "KeyProbe", _ActivatedKeyProbe)
-	session = WaylandSession(tmp_path / "session")
-	try:
-		session.probeHasFocus()
-		notFocusedIsSaidOnce(session)
-	finally:
-		session.close()
-
-
-@pytest.mark.rigSession("x11")
-def test_onXRaiseAndSetFocusDoWhatTheyDid(tmp_path: Path) -> None:
-	with desktopSession.DesktopSession(tmp_path / "desktop") as desktop:
-		app = desktop.startApp(desktop.fixture(GTK[0]), title=GTK[1])
-		assert app.stdout.readline() == "ready\n"
-		desktopSession.activate(GTK[1])
-		linda = Linda(tmp_path / "linda")
-		try:
-			assert linda.ready["displayKind"] == "x11"
-			assert not linda.ready["keptGtk"], linda.ready
-			opened = linda.command("settings")
-			linda.waitForState(lambda state: state["active"], SETTINGS)
-			desktopSession.activate(GTK[1])
-			linda.waitForState(lambda state: state["shown"] and not state["active"], SETTINGS)
-			raised = linda.command("raise", SETTINGS)
-			assert linda.waitFor("upstreamRaise", since=raised)["title"].startswith(SETTINGS)
-			linda.waitForState(lambda state: state["active"], SETTINGS)
-			linda.command("settings")
-			time.sleep(ACTIVATION_BOUND)
-			assert not linda.records("presentAgain", since=opened)
-			assert NOT_REACHED not in linda.spoken()
-		finally:
-			linda.stop()

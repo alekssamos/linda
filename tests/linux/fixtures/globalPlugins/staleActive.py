@@ -1,4 +1,4 @@
-"""A global plugin for test_hiddenActiveWindow.py: with LINDA_STALE_ACTIVE set to a window's title, that
+"""A global plugin for test_inaccessibleWindows.py: with LINDA_STALE_ACTIVE set to a window's title, that
 top-level window says it is active and showing whatever it is, as Chromium and Electron say of a window
 hidden to the system tray, Bitwarden's among them: they never take the active state away from it. Unset,
 the plugin does nothing.

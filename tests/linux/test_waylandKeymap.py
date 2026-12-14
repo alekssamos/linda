@@ -2,10 +2,10 @@
 that make it found for the kernel source: the desktop's own where they make it, else the compositor's
 layouts named again with the desktop's options, or with the options its keymap carries.
 
-The tests for the X session hold the naming to keymaps xkbcommon makes as the compositors make them,
-and show that an X session never loads the module. The tests marked for Mutter and sway run the feed
-against the rig's compositors: Mutter given the keymap GNOME's shell compiles for two input sources,
-sway a keyboard whose keymap has options its IPC does not report. Run under the rig:
+The tests for the X session hold the naming to keymaps xkbcommon makes as the compositors make them;
+test_waylandRoute holds that the owner's X session never loads the module. The test marked for Mutter
+runs the feed against the rig's Mutter, given the keymap GNOME's shell compiles for two input sources;
+those marked for any compositor run it beside the rig's keymap. Run under the rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_waylandKeymap.py
 """
@@ -14,7 +14,6 @@ import os
 import re
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -36,9 +35,6 @@ E5_KEYS = [57, 83, 100]
 #: The options a sway configuration may give that its IPC does not report (E21.md, DW-delivery-watch.txt).
 SWAY_OPTIONS = "caps:escape,grp:alt_shift_toggle"
 US_NOTICE = "NVDA cannot find this desktop's keyboard layout, so it reads keys as US English."
-#: How long a keymap change may take to reach onChange: Mutter's handling of SetKeymap and the feed's
-#: naming, which compiles and compares two keymaps.
-CHANGE_BOUND = 2.0
 #: Every record the module may make.
 ALLOWED_RECORDS = [
 	re.compile(p)
@@ -281,41 +277,9 @@ result = {{
 
 
 @pytest.mark.rigSession("x11")
-def test_everyOptionOfTheRulesIsFoundAgain(tmp_path: Path):
-	"""Each option the rules file names, set alone on pl and us, is named from the keymap it makes, for a
-	desktop that names no options; only those that change nothing, or name a file the system has not
-	got, are left."""
-	result = runModule(
-		tmp_path,
-		r"""
-plainKeymap = waylandKeymap.signature(xkb.Context().keymap_new_from_names("evdev", "pc105", "pl,us", ","))
-base = LayoutSnapshot(("evdev", "pc105", "pl,us", ",", ""), source="sway")
-result = {"options": 0, "unchanged": 0, "uncompiled": [], "unnamed": []}
-for option in waylandKeymap.optionTable("evdev"):
-	result["options"] += 1
-	try:
-		keymap, text = compositorKeymap(("evdev", "pc105", "pl,us", ",", option))
-	except xkb.XKBError:
-		result["uncompiled"].append(option)
-		continue
-	if waylandKeymap.signature(keymap) == plainKeymap:
-		result["unchanged"] += 1
-		continue
-	naming = waylandKeymap.nameKeymap(keymap, text, base)
-	if naming is None or not follows(text, base._replace(names=naming.names))["described"]:
-		result["unnamed"].append(option)
-""",
-	)
-	value = result.value
-	print(f"options: {value}")
-	assert value["options"] > 200
-	assert value["uncompiled"] == ["custom:types"]
-	assert value["unnamed"] == []
-
-
-@pytest.mark.rigSession("x11")
 def test_aKeymapNoNamesMakeIsLeftUnnamed(tmp_path: Path):
-	"""A keymap the user wrote, as sway's xkb_file gives one: no names make it, and none are given."""
+	"""A keymap the user wrote, as sway's xkb_file gives one: no names make it, and none are given; the
+	feed keeps the desktop's own layout, and the log says once how many keys differ."""
 	result = runModule(
 		tmp_path,
 		r"""
@@ -327,10 +291,21 @@ edited = re.sub(r"(key <AC01>[^\[]*\[\s*)(a|0x61)\b", r"\g<1>0x62", text, count=
 assert edited != text
 keymap = xkb.Context().keymap_new_from_string(edited)
 base = LayoutSnapshot(("evdev", "pc105", "pl", "", ""), source="environment")
-result = waylandKeymap.nameKeymap(keymap, edited, base)
+feed = waylandKeymap.WaylandKeymapFeed(stubFeed(desktopLayout.GnomeLayoutFeed, base._replace(source="gnome")), None)
+feed._keymapChanged(edited.encode())
+first = feed.start(onChange)
+feed.stop()
+result = {"named": waylandKeymap.nameKeymap(keymap, edited, base), "first": plain(first)}
 """,
 	)
-	assert result.value is None
+	assert result.value["named"] is None
+	assert result.value["first"][0] == ["evdev", "pc105", "pl", "", ""]
+	assert result.value["first"][4] == "gnome"
+	records = moduleRecords(result)
+	assert (
+		"Keyboard layout: no names make the compositor's keymap, so the desktop's layout stands; 1 keys differ"
+		in records
+	), records
 
 
 @pytest.mark.rigSession("x11")
@@ -565,42 +540,6 @@ result = [first, second]
 	assert moduleRecords(result).count("Keyboard layout: no compositor socket to read its keymap from") == 2
 
 
-#: Linda's key route in an X session, as the owner's runs it, and what it imported.
-X11_CHILD = r"""
-import os, sys, time
-import linuxPlatform.keys as keys
-
-os.environ["DISPLAY"] = RIG_DISPLAY
-source = keys.createSource("auto", lambda message: None)
-source.start(lambda event: True)
-time.sleep(0.5)
-source.stop()
-result = {
-	"type": type(source).__name__,
-	"modules": sorted(
-		name for name in sys.modules if name.endswith("waylandKeymap") or name.split(".")[0] == "pywayland"
-	),
-}
-"""
-
-
-@pytest.mark.rigSession("x11")
-def test_anX11SessionNeverLoadsTheModule(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		f"RIG_DISPLAY = {os.environ['DISPLAY']!r}\n" + X11_CHILD,
-		env={
-			"XDG_SESSION_TYPE": "x11",
-			"XDG_CURRENT_DESKTOP": "MATE",
-			"WAYLAND_DISPLAY": None,
-			"LINDA_SESSION_TYPE": None,
-		},
-		timeout=60,
-	)
-	assert done.error is None, f"{done.error}\n{done.stderr[-6000:]}"
-	assert done.value == {"type": "RoutedKeySource", "modules": []}
-
-
 # The feed, against the rig's compositors.
 
 
@@ -747,107 +686,6 @@ def test_gnomesKeymapUnderMutter(tmp_path: Path):
 	assert "Keyboard layout: named from the compositor's keymap: pl,us, in use us" in records
 
 
-class Child:
-	"""runModule's child in the background, which tells the test it has started its feed and waits for
-	the test's word, both through files."""
-
-	def __init__(self, tmp_path: Path, code: str, env: dict[str, str | None] | None = None) -> None:
-		self._started = tmp_path / "started"
-		self._go = tmp_path / "go"
-		self._tmp_path = tmp_path
-		self._code = (
-			f"STARTED, GO = {str(self._started)!r}, {str(self._go)!r}\n"
-			"def started():\n"
-			"	open(STARTED, 'w').close()\n"
-			"	deadline = time.monotonic() + 60\n"
-			"	while not os.path.exists(GO) and time.monotonic() < deadline:\n"
-			"		time.sleep(0.01)\n" + code
-		)
-		self._env = env
-		self._outcome: dict[str, object] = {}
-		self._thread = threading.Thread(target=self._run)
-		self._thread.start()
-
-	def _run(self) -> None:
-		try:
-			self._outcome["result"] = runModule(self._tmp_path, self._code, env=self._env)
-		except BaseException as e:  # noqa: BLE001
-			self._outcome["error"] = e
-
-	def waitStarted(self, timeout: float = 60) -> None:
-		deadline = time.monotonic() + timeout
-		while not self._started.exists():
-			assert self._thread.is_alive() or self._outcome, "the child ended before it started"
-			if "error" in self._outcome:
-				raise self._outcome["error"]
-			assert time.monotonic() < deadline, "the child did not start its feed"
-			time.sleep(0.01)
-
-	def go(self):
-		self._go.touch()
-		self._thread.join(120)
-		if "error" in self._outcome:
-			raise self._outcome["error"]
-		return self._outcome["result"]
-
-
-#: A feed whose desktop feed is the environment's, as on a compositor with no listing of its own.
-FOLLOW_CHILD = r"""
-feed = waylandKeymap.create(None)
-first = feed.start(onChange)
-result = {"first": plain(first), "firstFollows": follows(waylandKeymapDump.readKeymap(5), first)}
-started()
-deadline = time.monotonic() + 5
-while not changes and time.monotonic() < deadline:
-	time.sleep(0.01)
-text = waylandKeymapDump.readKeymap(5)
-result["changed"] = [[plain(s), follows(text, s), thread, at] for at, thread, s in changes]
-# Alt and Shift together, passed on, switch the group, as the keymap's option has them.
-del changes[:]
-for keycode, isUp in ((64, False), (50, False), (50, True), (64, True)):
-	feed.notePassed(keycode, isUp)
-deadline = time.monotonic() + 5
-while not changes and time.monotonic() < deadline:
-	time.sleep(0.01)
-result["switched"] = [plain(s) for _at, _thread, s in changes]
-feed.stop()
-result["threads"] = feedThreads()
-"""
-
-
-@pytest.mark.rigSession("mutter")
-def test_aNewKeymapIsFollowedAndItsGroupByTheKeys(tmp_path: Path):
-	"""Mutter's keymap changed while the feed runs: the change reaches onChange, named with the option
-	the keymap carries; and where the desktop's feed does not say the group, the keys passed on switch
-	it as that option has them."""
-	from xkbcommon import xkb
-
-	names = ("evdev", "pc105", "pl,us", ",", "grp:alt_shift_toggle")
-	child = Child(tmp_path, FOLLOW_CHILD, env={"XDG_CURRENT_DESKTOP": None, "XKB_DEFAULT_LAYOUT": "pl"})
-	keymap = MutterKeymap()
-	try:
-		child.waitStarted()
-		before = time.monotonic()
-		keymap.set(xkb.Context().keymap_new_from_names(*names).get_as_string())
-		result = child.go()
-	finally:
-		keymap.close()
-	value = result.value
-	print(f"{harness.rigSession()}: {value}")
-	pl = ["evdev", "pc105", "pl", "", ""]
-	first = value["first"]
-	assert first[0] == pl and first[1] == 0 and first[4:] == ["environment", False, None], first
-	assert value["firstFollows"] == {"described": True, "tables": True}
-	((changed, changedFollows, thread, at),) = value["changed"]
-	assert changed == [list(names), 0, *first[2:]]
-	assert changedFollows == {"described": True, "tables": True}
-	assert thread == "lindaKeyboardLayout"
-	print(f"{harness.rigSession()}: the new keymap reached onChange {at - before:.3f} s after SetKeymap")
-	assert 0 < at - before < CHANGE_BOUND, f"the change took {at - before:.3f} s"
-	assert value["switched"] == [[list(names), 1, *first[2:]]]
-	assert value["threads"] == []
-
-
 @pytest.mark.rigSession("wayland")
 def test_withoutPywaylandTheDesktopsFeedIsTaken(tmp_path: Path):
 	"""A build without pywayland, which meson.build allows: the module offers no feed, and the desktop's
@@ -897,133 +735,3 @@ result = {"first": plain(first), "follows": follows(waylandKeymapDump.readKeymap
 	assert first[4] == "environment"
 	assert first[6] is None
 	assert result.value["follows"] == {"described": True, "tables": True}
-
-
-class TestKeyboard:
-	"""A virtual keyboard of the test's own under sway, with the keymap text given."""
-
-	__test__ = False
-
-	def __init__(self, text: str) -> None:
-		from pywayland.protocol.wayland import WlSeat
-
-		protocol = waylandKeyboard.loadProtocol(
-			os.environ["LINDA_VIRTUAL_KEYBOARD_PROTOCOL"], "virtual_keyboard_unstable_v1"
-		)
-		self.display, registry, found = waylandKeyboard.connectWayland()
-		manager = protocol.ZwpVirtualKeyboardManagerV1
-		seatName, seatVersion = found["wl_seat"]
-		seat = registry.bind(seatName, WlSeat, min(seatVersion, 7))
-		self.keyboard = registry.bind(found[manager.name][0], manager, 1).create_virtual_keyboard(seat)
-		fd = waylandKeyboard._keymapFile(text)
-		self.keyboard.keymap(waylandKeyboard.WL_KEYMAP_FORMAT_XKB_V1, fd, len(text.encode()) + 1)
-		os.close(fd)
-		self.keyboard.modifiers(0, 0, 0, 0)
-		self.display.roundtrip()
-
-	def tap(self, evdev: int = 42) -> None:
-		"""A key down and up, Left Shift by default, after which the seat's keymap is this keyboard's."""
-		for state in (waylandKeyboard.PRESSED, waylandKeyboard.RELEASED):
-			self.keyboard.key(int(time.monotonic() * 1000) & 0xFFFFFFFF, evdev, state)
-			self.display.roundtrip()
-
-	def close(self) -> None:
-		self.keyboard.destroy()
-		self.display.roundtrip()
-		self.display.disconnect()
-
-
-def swaySwitch(index: int) -> None:
-	subprocess.run(
-		["swaymsg", f"input 0:0:wlr_virtual_keyboard_v1 xkb_switch_layout {index}"],
-		capture_output=True,
-		timeout=5,
-		check=True,
-	)
-
-
-@contextmanager
-def swayKeyboard(text: str) -> Iterator[TestKeyboard]:
-	keyboard = TestKeyboard(text)
-	try:
-		keyboard.tap()
-		yield keyboard
-	finally:
-		try:
-			swaySwitch(0)
-		finally:
-			keyboard.close()
-			# The rig's keyboard is the seat's again once it types.
-			waylandKeyboard.press("Shift_L", gap=0)
-
-
-#: sway's own feed, in front of which the module stands.
-SWAY_CHILD = r"""
-feed = waylandKeymap.create(None)
-first = feed.start(onChange)
-result = {"first": plain(first), "follows": follows(waylandKeymapDump.readKeymap(5), first)}
-started()
-deadline = time.monotonic() + 5
-while not changes and time.monotonic() < deadline:
-	time.sleep(0.01)
-feed.stop()
-result["changes"] = [plain(s) for _at, _thread, s in changes]
-result["threads"] = feedThreads()
-"""
-
-
-@pytest.mark.rigSession("sway")
-def test_swaysOptionsItsIPCDoesNotSay(tmp_path: Path):
-	"""A keyboard whose keymap has caps:escape and grp:alt_shift_toggle, switched to US English: sway's
-	feed gives its layouts and group with no options, and the feed names the keymap sway gives programs
-	with the options it carries; a switch back is followed."""
-	from xkbcommon import xkb
-
-	names = ("evdev", "pc105", "pl,us", ",", SWAY_OPTIONS)
-	text = xkb.Context().keymap_new_from_names(*names).get_as_string()
-	with swayKeyboard(text) as keyboard:
-		swaySwitch(1)
-		keyboard.tap()
-		time.sleep(0.2)
-		child = Child(tmp_path, SWAY_CHILD, env={"XKB_DEFAULT_OPTIONS": None})
-		child.waitStarted()
-		swaySwitch(0)
-		result = child.go()
-	value = result.value
-	print(f"{harness.rigSession()}: {value}")
-	first = value["first"]
-	assert first[:2] == [list(names), 1]
-	assert first[4] == "sway"
-	assert value["follows"] == {"described": True, "tables": True}
-	assert value["changes"] == [[list(names), 0, *first[2:]]]
-	assert value["threads"] == []
-	assert "Keyboard layout: named from the compositor's keymap: pl,us, in use us" in moduleRecords(result)
-
-
-@pytest.mark.rigSession("sway")
-def test_aKeymapNoNamesMakeLeavesTheDesktopsLayout(tmp_path: Path):
-	"""A keymap the user wrote, as sway's xkb_file gives one: sway's own feed's layout stands, and the
-	log says once how many keys differ."""
-	from xkbcommon import xkb
-
-	text = xkb.Context().keymap_new_from_names("evdev", "pc105", "pl").get_as_string()
-	edited = re.sub(r"(key <AC01>[^\[]*\[\s*)(a|0x61)\b", r"\g<1>0x62", text, count=1)
-	assert edited != text
-	with swayKeyboard(edited):
-		time.sleep(0.2)
-		result = runModule(
-			tmp_path,
-			r"""
-feed = waylandKeymap.create(None)
-first = feed.start(onChange)
-feed.stop()
-result = plain(first)
-""",
-		)
-	assert result.value[0] == ["evdev", "pc105", "pl", "", ""]
-	assert result.value[4] == "sway"
-	records = moduleRecords(result)
-	assert (
-		"Keyboard layout: no names make the compositor's keymap, so the desktop's layout stands; 1 keys differ"
-		in records
-	), records

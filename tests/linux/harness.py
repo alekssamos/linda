@@ -19,6 +19,7 @@ one started with -I or one running tests in its own process, can load this file 
 its checks, without putting tests/linux, whose synthDrivers would shadow NVDA's, on sys.path.
 """
 
+import errno
 import faulthandler
 import importlib.util
 import json
@@ -957,6 +958,19 @@ class Launch:
 				return
 			if exited or time.monotonic() >= deadline:
 				raise AssertionError(f"{text!r} was not in {name} within {timeout} s\n{self.describe()}")
+			time.sleep(0.05)
+
+	def openFifo(self, fifo: Path, timeout: float) -> int:
+		"""Open fifo for writing once a plugin of this NVDA has opened it to read commands from, and
+		return its descriptor; fails if NVDA exits, or opens nothing within timeout."""
+		deadline = time.monotonic() + timeout
+		while True:
+			try:
+				return os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+			except OSError as e:
+				# Nobody reads the FIFO until NVDA has loaded the plugin.
+				if e.errno != errno.ENXIO or time.monotonic() >= deadline or self.process.poll() is not None:
+					raise AssertionError(f"NVDA never read its commands\n{self.describe()}") from None
 			time.sleep(0.05)
 
 	def waitForExit(self, timeout: float) -> int:

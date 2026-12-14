@@ -15,7 +15,7 @@ from pathlib import Path
 import harness
 import pytest
 from desktopSession import DesktopSession
-from test_keys import configText
+from keySession import configText
 
 STARTUP_TIMEOUT = 60.0
 STAND_IN = harness.HERE / "fixtures" / "upower.py"
@@ -53,12 +53,6 @@ class UPower:
 			self.process.wait()
 		self.process.stdout.close()
 		self._stderr.close()
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.fixture
@@ -114,15 +108,15 @@ def test_batteryReportAndCharger(desktop: DesktopSession, upower: UPower, tmp_pa
 	quit(desktop)
 
 
-def test_noUPower(desktop: DesktopSession, tmp_path: Path):
-	# A system bus with no UPower on it.
+def test_withNoUPowerOrNoSystemBusThePowerStatusIsUnknown(desktop: DesktopSession, tmp_path: Path):
+	# A system bus with no UPower on it, then, in a second copy, no system bus at all.
 	startNVDA(desktop, tmp_path, {"DBUS_SYSTEM_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"]})
 	report(desktop, "Unknown power status")
 	quit(desktop)
-
-
-def test_noSystemBus(desktop: DesktopSession, tmp_path: Path):
-	startNVDA(desktop, tmp_path, {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/system_bus_socket"})
+	desktop.startNVDA(
+		tmp_path / "nvda.ini", env={"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/system_bus_socket"}
+	)
+	desktop.expect("Fixture window", since=0, timeout=STARTUP_TIMEOUT)
 	report(desktop, "Unknown power status")
 	quit(desktop)
 

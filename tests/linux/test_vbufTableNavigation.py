@@ -12,6 +12,9 @@ from pathlib import Path
 
 import harness
 
+#: Milliseconds any one cell lookup in the large table may take.
+LOOKUP_MS = 250.0
+
 SCRIPT = """
 import ctypes
 import time
@@ -215,10 +218,11 @@ def test_largeTableNavigationPerformanceAndSpans(tmp_path: Path):
 	assert v["rightEdgeRaised"] is True, v
 	assert v["prevRow"] == [997, 5], v
 	assert v["sameCell"] == [999, 5], v
-	# Previously >1500 ms at right edge and >500 ms across an empty row at the bottom of a large table.
-	assert v["rightEdgeMs"] < 50.0, f"right-edge lookup took {v['rightEdgeMs']:.1f} ms"
-	assert v["prevRowMs"] < 100.0, f"previous-row across empty row took {v['prevRowMs']:.1f} ms"
-	assert v["sameCellMs"] < 50.0, f"current-cell lookup took {v['sameCellMs']:.1f} ms"
+	# Previously >1500 ms at right edge and >500 ms across an empty row at the bottom of a large table;
+	# half the smaller of those still tells the old walk from the new on a loaded machine.
+	assert v["rightEdgeMs"] < LOOKUP_MS, f"right-edge lookup took {v['rightEdgeMs']:.1f} ms"
+	assert v["prevRowMs"] < LOOKUP_MS, f"previous-row across empty row took {v['prevRowMs']:.1f} ms"
+	assert v["sameCellMs"] < LOOKUP_MS, f"current-cell lookup took {v['sameCellMs']:.1f} ms"
 	assert v["downColSpan"] == [2, 2], v
 	assert v["upRowSpan"] == [2, 1], v
 	assert v["rightRowSpan"] == [3, 2], v

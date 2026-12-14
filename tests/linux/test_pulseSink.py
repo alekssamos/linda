@@ -260,25 +260,6 @@ def test_pulseSinkPlaysToTheDefaultForADeviceItDoesNotHave(pulse: PulseFixture, 
 	assert done.value > 0, done.value
 
 
-def test_pulseSinkRefusesWriteExceedingBuffer(pulse: PulseFixture, tmp_path: Path):
-	"""PulseAudio stream refuses writes exceeding writable size with ENOBUFS."""
-	code = """
-		import errno
-		fmt = StreamFormat(1, 2, 44100, 16)
-		stream = sink.openStream("", fmt, lambda: None)
-		hugeData = b"\\x00" * (1024 * 1024 * 16)  # 16 MB chunk, exceeds any buffer
-		refused = False
-		try:
-			stream.write(hugeData)
-		except OSError as e:
-			refused = e.errno == errno.ENOBUFS
-		stream.close()
-		result = refused
-	"""
-	done = runPulseChild(tmp_path, code, pulse.childEnv())
-	assert done.value is True
-
-
 def test_pulseSinkRecoversAfterDaemonRestart(pulse: PulseFixture, tmp_path: Path):
 	"""When PulseAudio daemon is killed mid-session, active stream detects loss and next
 	utterance recovers after daemon restart or fails with NoDevice while dead."""

@@ -1,1 +1,0 @@
-{ imports = [ ../keyd.nix ]; }

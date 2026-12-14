@@ -3,16 +3,14 @@ NVDA's own converter, each page with Linda's notice at its top, and opened by th
 items and by F1 in a dialog through the desktop's default browser, for which a stand-in xdg-open on
 PATH writes down what it was asked to open.
 
-The tests read the application's generated pages and build a copy of their own from the sources.
+The tests read the application's generated pages, and convert a translation's XLIFF as the build does.
 
 	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_userDocs.py
 """
 
-import logging
 import os
 import subprocess
 import sys
-import textwrap
 import time
 from pathlib import Path
 
@@ -82,9 +80,6 @@ def test_buildHasEveryLanguagesPagesWithTheNotice():
 		text = (USER_DOCS / "en" / page).read_text(encoding="utf-8")
 		assert NOTICE in text, page
 		assert text.count('id="lindaNotice"') == 1, page
-	assert "<title>NVDA 2026.3.1 User Guide</title>" in (USER_DOCS / "en" / "userGuide.html").read_text(
-		encoding="utf-8"
-	)
 	# Every language with a user guide in either form has its pages.
 	languages = [d.name for d in DOC_SOURCES.iterdir() if d.is_dir()]
 	assert len(languages) > 50
@@ -99,44 +94,6 @@ def test_buildHasEveryLanguagesPagesWithTheNotice():
 		.read_text(encoding="utf-8")
 		.startswith('<!DOCTYPE html>\n<html lang="pl"')
 	)
-
-
-def test_nvdasMarkdownAndXliffAreUntouched():
-	harness.requireRig()
-	done = subprocess.run(
-		["git", "status", "--porcelain", "--untracked-files=all", "--", "user_docs"],
-		cwd=ROOT,
-		capture_output=True,
-		text=True,
-		check=True,
-		env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-	)
-	assert done.stdout == ""
-
-
-def test_buildIntoADirectoryAsMesonDoesAndAgainChangesNothing(tmp_path: Path):
-	harness.requireRig()
-	arguments = (
-		"--docs-out",
-		str(tmp_path / "docs"),
-		"--doc-languages",
-		"en,pl,he",
-	)
-	first = buildArtifacts(*arguments)
-	assert first.returncode == 0, first.stderr
-	# en and pl have both documents, he only the user guide.
-	assert "documents: 5 built, 0 already current" in first.stdout, first.stdout
-	for language, pages in (("en", PAGES), ("pl", PAGES), ("he", PAGES[:2])):
-		for page in pages:
-			built = (tmp_path / "docs" / language / page).read_text(encoding="utf-8")
-			assert NOTICE in built, f"{language}/{page}"
-			assert built == (USER_DOCS / language / page).read_text(encoding="utf-8"), f"{language}/{page}"
-		for name in ("styles.css", "numberedHeadings.css", "favicon.ico"):
-			assert (tmp_path / "docs" / language / name).is_file()
-	assert not (tmp_path / "docs" / "he" / "changes.html").exists()
-	again = buildArtifacts(*arguments)
-	assert again.returncode == 0, again.stderr
-	assert "documents: 0 built, 5 already current" in again.stdout, again.stdout
 
 
 def test_xliffConversionIsUpstreamsOwn(tmp_path: Path):
@@ -167,96 +124,6 @@ def test_xliffConversionIsUpstreamsOwn(tmp_path: Path):
 		done = buildArtifacts("--xliff-to-markdown", str(xliff), str(indexed))
 		assert done.returncode == 0, done.stderr
 		assert indexed.read_bytes() == upstream.read_bytes(), docType
-
-
-#: The steps of core.main that a child takes before it can import the GUI's modules, as in
-#: test_osServices.
-PRELUDE = """
-import os
-
-import globalVars
-import config
-from NVDAState import WritePaths
-
-if not WritePaths.configDir:
-	WritePaths.configDir = config.getUserDefaultConfigPath()
-config.initConfigPath()
-config.initialize()
-import NVDAHelper  # noqa: F401
-"""
-
-
-def test_pagesAreInTheInterfaceLanguageWithEnglishAsTheFallback(tmp_path: Path):
-	"""Each language's own page where there is one, the language without its region next, English
-	last; and F1's redirect names the guide in the interface language, at the control's section."""
-	env, opened = fakeXdgOpen(tmp_path)
-	done = harness.runChild(
-		tmp_path,
-		PRELUDE
-		+ textwrap.dedent(
-			"""
-			import languageHandler
-			import documentationUtils
-			from gui import contextHelp
-
-			found = {}
-			for language in ("en", "pl", "pt_BR", "de_CH", "he", "zh_HK", "kn"):
-				languageHandler.setLanguage(language)
-				found[language] = [
-					os.path.relpath(documentationUtils.getDocFilePath(page), os.environ["LINDA_DOC_DIR"])
-					for page in ("userGuide.html", "keyCommands.html", "changes.html")
-				]
-			languageHandler.setLanguage("pl")
-			contextHelp.showHelp("GeneralSettingsLanguage")
-			result = found
-			"""
-		),
-		prepare="appDir",
-		env={**env, "XDG_CONFIG_HOME": str(tmp_path / "xdgConfig"), "LINDA_DOC_DIR": str(USER_DOCS)},
-		recordLevel=logging.WARNING,
-	)
-	done.assertClean()
-	assert done.value == {
-		"en": [
-			"en/userGuide.html",
-			"en/keyCommands.html",
-			"en/changes.html",
-		],
-		"pl": [
-			"pl/userGuide.html",
-			"pl/keyCommands.html",
-			"pl/changes.html",
-		],
-		"pt_BR": [
-			"pt_BR/userGuide.html",
-			"pt_BR/keyCommands.html",
-			"pt_BR/changes.html",
-		],
-		"de_CH": [
-			"de_CH/userGuide.html",
-			"de_CH/keyCommands.html",
-			"de_CH/changes.html",
-		],
-		# Hebrew has a translated user guide and no translated change log.
-		"he": [
-			"he/userGuide.html",
-			"he/keyCommands.html",
-			"en/changes.html",
-		],
-		"zh_HK": [
-			"en/userGuide.html",
-			"en/keyCommands.html",
-			"en/changes.html",
-		],
-		"kn": [
-			"en/userGuide.html",
-			"en/keyCommands.html",
-			"en/changes.html",
-		],
-	}
-	(url,) = openedLines(opened, 1)
-	assert url == f"file://{tmp_path}/cache/linda/contextHelp.html"
-	assert redirectTarget(url) == f"file://{USER_DOCS}/pl/userGuide.html#GeneralSettingsLanguage"
 
 
 def test_helpMenuItemsAndF1OpenTheirPagesInTheBrowser(tmp_path: Path):

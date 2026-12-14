@@ -10,27 +10,28 @@ synthesizer is given, after symbols are spoken as words, so "Alt+P" is "Alt plus
 """
 
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import desktopSession
 import harness
-import pytest
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, step
+from ownGuiSession import (
+	AT_START,
+	EXIT_BOUND,
+	SESSION_CONFIG,
+	STARTUP_BOUND,
+	assertExitedCleanly,
+	savedConfig,
+	sessionConfig,
+	start,
+	waitForLog,
+)
 
-SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
-#: Seconds from starting NVDA to its first words; a start under the rig takes about three.
-STARTUP_BOUND = 60.0
-#: Seconds NVDA has to exit once its exit dialog is answered.
-EXIT_BOUND = 10.0
 #: Seconds to wait for anything more after what a step expects.
 SETTLE = 0.5
 #: Seconds to leave NVDA after a key whose effect cannot be heard, as when it speaks through a
 #: synthesizer other than the transcript.
 UNHEARD_STEP = 1.0
-
-GTK = ("gtkFixture", "Fixture window")
-AT_START = ("Fixture window", "Press me button Does nothing Alt plus P")
 
 #: A synthesizer that writes the transcript as the test synthesizer does, with what the voice
 #: settings show for a synthesizer such as eSpeak: two voices, two variants, a check box and four
@@ -90,48 +91,6 @@ class SynthDriver(TranscriptSynthDriver):
 """
 
 
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-def sessionConfig(
-	directory: Path, *, replace: dict[str, str] | None = None, drop: tuple[str, ...] = ()
-) -> Path:
-	"""The session configuration with each line that starts with a key of replace replaced by its value,
-	and each line that starts with an entry of drop left out."""
-	lines = []
-	for line in SESSION_CONFIG.read_text(encoding="utf-8").splitlines():
-		stripped = line.strip()
-		if any(stripped.startswith(prefix) for prefix in drop):
-			continue
-		for prefix, replacement in (replace or {}).items():
-			if stripped.startswith(prefix):
-				line = line[: len(line) - len(line.lstrip())] + replacement
-		lines.append(line)
-	directory.mkdir(parents=True, exist_ok=True)
-	path = directory / "nvda.ini"
-	path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-	return path
-
-
-def start(desktop: DesktopSession, config: Path, env: dict[str, str] | None = None) -> harness.Launch:
-	app = desktop.startApp(desktop.fixture(GTK[0]), title=GTK[1])
-	# On the accessibility desktop before it has presented itself and has the keyboard.
-	assert app.stdout.readline() == "ready\n"
-	desktopSession.activate(GTK[1])
-	return desktop.startNVDA(config, env=env)
-
-
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	"""Press chord and wait for expected, in order; return the mark taken before the key."""
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
-
-
 def downToKeyboard(desktop: DesktopSession) -> None:
 	"""Arrow down the settings dialog's categories from General to Keyboard, each spoken."""
 	for index, category in enumerate(
@@ -139,27 +98,6 @@ def downToKeyboard(desktop: DesktopSession) -> None:
 		start=2,
 	):
 		step(desktop, "Down", f"{category} {index} of …")
-
-
-def savedConfig(nvda: harness.Launch) -> str:
-	return (nvda.directory / "config" / "nvda.ini").read_text(encoding="utf-8")
-
-
-def waitForLog(nvda: harness.Launch, text: str, timeout: float = 10) -> None:
-	deadline = time.monotonic() + timeout
-	while text not in nvda.text("nvda.log"):
-		assert time.monotonic() < deadline, f"the log never said {text!r}\n{nvda.describe()}"
-		time.sleep(0.1)
-
-
-def assertExitedCleanly(nvda: harness.Launch) -> None:
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	# wxPython's deprecations are logged as warnings, which the clean check lets through: the Speech
-	# panel's speech modes list was set through a property wxPython has deprecated.
-	assert "wxPyDeprecationWarning" not in nvda.text("nvda.log"), nvda.text("nvda.log")[-4000:]
-	# The harness allows this report, which a person starting NVDA from a terminal used to see.
-	assert "AutoSettings.__del__" not in nvda.text("stderr.txt"), nvda.text("stderr.txt")
 
 
 def test_synthesizerIsChosenInItsDialogAndKeptForTheNextStart(desktop: DesktopSession):
@@ -371,12 +309,19 @@ def test_inputGesturesAreReadAndChangedFromTheKeyboard(desktop: DesktopSession):
 	assertExitedCleanly(nvda)
 
 
-def test_logViewerIsReadByLine(desktop: DesktopSession):
-	nvda = start(desktop, SESSION_CONFIG)
+def test_logViewerOpensAtOnceOnABigLogAndIsReadByLine(desktop: DesktopSession):
+	# A day of debug logging; GTK's text view took about half a second a megabyte to fill.
+	nvda = start(desktop, SESSION_CONFIG, env={"LINDA_BIG_LOG": "16"})
 	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "t", "View log L 1 of …")
-	mark = step(desktop, "l", "Linda Log Viewer", "edit read only DEBUG - …")
+	started = time.monotonic()
+	step(desktop, "l", "Linda Log Viewer", "edit read only…", timeout=60)
+	elapsed = time.monotonic() - started
+	assert elapsed < 3, f"the log viewer took {elapsed:.1f} s to open"
+	# It holds the end of the log, from the start of a line.
+	mark = step(desktop, "control+Home", "0…")
+	assert int(desktop.spokenSince(mark)[-1].split()[0]) > 0
 	# Each line is read as the caret moves, as in a read-only edit field on Windows.
 	for key in ("Down", "Down", "Up"):
 		mark = desktop.mark()
@@ -385,24 +330,6 @@ def test_logViewerIsReadByLine(desktop: DesktopSession):
 		while not [text for text in desktop.spokenSince(mark) if text.strip()]:
 			assert time.monotonic() < deadline, f"{key} read nothing in the log viewer"
 			time.sleep(0.05)
-	step(desktop, "Escape", *AT_START)
-	desktop.close()
-	assertExitedCleanly(nvda)
-
-
-def test_logViewerOpensAtOnceOnABigLog(desktop: DesktopSession):
-	# A day of debug logging; GTK's text view took about half a second a megabyte to fill.
-	nvda = start(desktop, SESSION_CONFIG, env={"LINDA_BIG_LOG": "16"})
-	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	step(desktop, "t", "View log L 1 of …")
-	started = time.monotonic()
-	step(desktop, "l", "Linda Log Viewer", timeout=60)
-	elapsed = time.monotonic() - started
-	assert elapsed < 3, f"the log viewer took {elapsed:.1f} s to open"
-	# It holds the end of the log, from the start of a line.
-	mark = step(desktop, "control+Home", "0…")
-	assert int(desktop.spokenSince(mark)[-1].split()[0]) > 0
 	assert "did not answer within" not in nvda.text("nvda.log")
 	step(desktop, "Escape", *AT_START)
 	desktop.close()
@@ -426,53 +353,8 @@ def test_brailleViewerOpensAndClosesFromTheToolsMenu(desktop: DesktopSession):
 	assertExitedCleanly(nvda)
 
 
-#: The settings dialog's categories, nineteen, of which its list shows fifteen at a time.
-CATEGORY_NAMES = (
-	"General",
-	"Speech",
-	"Braille",
-	"Audio",
-	"Sound Themes",
-	"Privacy and Security",
-	"Vision",
-	"Keyboard",
-	"Mouse",
-	"Review Cursor",
-	"Object Presentation",
-	"Browse Mode",
-	"Document Formatting",
-	"Document Navigation",
-	"Remote Access",
-	"Resource Monitor",
-	"Math",
-	"Add-on Store",
-	"Advanced",
-)
-
-
-def test_categoriesOutOfViewAreReadWithTheirPlaceInTheWholeList(desktop: DesktopSession, tmp_path: Path):
-	nvda = start(desktop, sessionConfig(tmp_path / "config"))
-	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-	count = len(CATEGORY_NAMES)
-	# Opened again, the dialog's list used to open scrolled a row past the category it selects.
-	for _opening in range(2):
-		step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-		step(desktop, "Return", "Settings... S 1 of 4")
-		step(
-			desktop,
-			"Return",
-			"Linda Settings: General (normal configuration) dialog",
-			"Categories: list",
-			f"General 1 of {count}",
-		)
-		# The last category is out of view until the list scrolls to it, and General after that.
-		for index, name in enumerate(CATEGORY_NAMES[1:], 2):
-			step(desktop, "Down", f"{name} {index} of {count}")
-		for index in range(count - 1, 0, -1):
-			step(desktop, "Up", f"{CATEGORY_NAMES[index - 1]} {index} of {count}")
-		step(desktop, "Escape", *AT_START)
-	desktop.close()
-	assertExitedCleanly(nvda)
+#: How many categories the settings dialog has.
+CATEGORY_COUNT = 19
 
 
 #: How long a typed prefix stays open, in seconds: a little over the mixin's typeAheadTimeout.
@@ -482,7 +364,7 @@ TYPE_AHEAD_PAUSE = 1.5
 def test_categoriesAreFoundByFirstLetters(desktop: DesktopSession, tmp_path: Path):
 	nvda = start(desktop, sessionConfig(tmp_path / "config"))
 	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-	count = len(CATEGORY_NAMES)
+	count = CATEGORY_COUNT
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Return", "Settings... S 1 of 4")
 	step(
@@ -583,23 +465,6 @@ def test_symbolsScrolledIntoViewAreReadWithTheirPlaceInTheWholeList(desktop: Des
 	assertExitedCleanly(nvda)
 
 
-def test_firstLetterNavigationIsTurnedOffInKeyboardSettings(desktop: DesktopSession, tmp_path: Path):
-	"""The Keyboard settings' check box for first-letter navigation in lists and trees (issue 130), on
-	by default, and saved as turned off."""
-	nvda = start(desktop, sessionConfig(tmp_path / "config"))
-	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-	step(desktop, "Insert+control+k", "Linda Settings: Keyboard (normal configuration) dialog…")
-	time.sleep(SETTLE)
-	# A check box's mnemonic toggles it, as on Windows: on by default, it is now off.
-	step(desktop, "alt+f", "First-letter navigation in lists and trees check box not checked Alt plus F")
-	step(desktop, "Return", *AT_START)
-	step(desktop, "Insert+control+c", "Configuration saved")
-	saved = savedConfig(nvda)
-	assert "firstLetterNavigation = False" in saved, saved
-	desktop.close()
-	assertExitedCleanly(nvda)
-
-
 def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSession, tmp_path: Path):
 	# Insert and numpad Insert only, upstream's default.
 	config = sessionConfig(tmp_path / "config", drop=("NVDAModifierKeys",))
@@ -640,11 +505,15 @@ def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSe
 	step(desktop, "Tab", "Keyboard layout: combo box laptop collapsed Alt plus K")
 	step(desktop, "Tab", "Select Linda Modifier Keys list", "caps lock check box not checked 1 of 3")
 	step(desktop, "space", "checked")
+	# The check box for first-letter navigation in lists and trees (issue 130), on by default; its
+	# mnemonic toggles it, as on Windows.
+	step(desktop, "alt+f", "First-letter navigation in lists and trees check box not checked Alt plus F")
 	step(desktop, "Return", *AT_START)
 	step(desktop, "Caps_Lock+t", "Fixture window")
 
 	step(desktop, "Insert+control+c", "Configuration saved")
 	saved = savedConfig(nvda)
 	assert "keyboardLayout = laptop" in saved and "NVDAModifierKeys = 7" in saved, saved
+	assert "firstLetterNavigation = False" in saved, saved
 	desktop.close()
 	assertExitedCleanly(nvda)

@@ -14,7 +14,8 @@
     cores = 2;
   };
 
-  # The QEMU monitor's keys reach the emulated keyboard; the fake keyboards are made through uinput.
+  # The QEMU monitor's keys reach the emulated keyboard; the fake keyboards are made through uhid
+  # (keyd.nix), and linda-keyd makes its virtual keyboard through uinput.
   boot.kernelModules = [ "uinput" ];
 
   users.users.alice = {
@@ -56,8 +57,6 @@
 
   environment.systemPackages = [
     tools
-    pkgs.xdotool
-    pkgs.xinput
     pkgs.xprop
   ];
 

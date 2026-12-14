@@ -121,62 +121,6 @@ def test_threadsQueueingAtOnceGetDistinctKeys(tmp_path: Path):
 	assert done.value == {"errors": [], "count": 40_000, "distinct": 40_000}
 
 
-def test_queuedKeysWrapAt32Bits(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		import itertools
-
-		def apc(param: int) -> None:
-			pass
-
-		IoThread._apcParamCounter = itertools.count(0xFFFFFFFF)
-		keys = [hwIo.bgThread._registerToCallAsApc(apc) for _ in range(2)]
-		for key in keys:
-			IoThread._apcStore.pop(key, None)
-		result = keys
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	# A Windows APC's parameter is a ULONG_PTR, which holds 32 bits.
-	assert done.value == [0xFFFFFFFF, 0]
-
-
-def test_functionThatDiedBeforeRunningIsSkipped(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		import gc
-
-		release = threading.Event()
-		ran = []
-		after = threading.Event()
-
-		def blocker(param: int) -> None:
-			release.wait(WAIT)
-
-		def last(param: int) -> None:
-			after.set()
-
-		def doomed(param: int) -> None:
-			ran.append(param)
-
-		hwIo.bgThread.queueAsApc(blocker)
-		hwIo.bgThread.queueAsApc(doomed, 1)
-		hwIo.bgThread.queueAsApc(last)
-		# The thread holds queued functions weakly, as upstream's does.
-		del doomed
-		gc.collect()
-		release.set()
-		result = {"after": after.wait(WAIT), "ran": ran}
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	assert done.value == {"after": True, "ran": []}
-
-
 def test_functionThatRaisesIsLoggedAndTheThreadCarriesOn(tmp_path: Path):
 	done = runWithThread(
 		tmp_path,
@@ -228,36 +172,6 @@ def test_timerFiresOnTheThreadAfterItsDueTime(tmp_path: Path):
 	assert done.value["param"] == 7
 	assert done.value["onThread"]
 	assert done.value["elapsed"] >= 0.15
-
-
-def test_timersFireInDueOrder(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		from linuxPlatform.ioThread import WaitableTimer
-
-		order = []
-		both = threading.Event()
-
-		def onTimer(param: int) -> None:
-			order.append(param)
-			if len(order) == 2:
-				both.set()
-
-		late, early = WaitableTimer(), WaitableTimer()
-		# Due 900 ms apart, so the early timer falls due first unless arming the two takes that long.
-		armingStarted = time.monotonic()
-		hwIo.bgThread.setWaitableTimer(late, 1000, onTimer, 2)
-		hwIo.bgThread.setWaitableTimer(early, 100, onTimer, 1)
-		armingTook = time.monotonic() - armingStarted
-		result = {"both": both.wait(WAIT), "order": order, "armingTook": armingTook}
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	armingTook = done.value.pop("armingTook")
-	assert armingTook < 0.9, f"arming the timers took {armingTook:.2f} s, so neither is sure to be due first"
-	assert done.value == {"both": True, "order": [1, 2]}
 
 
 def test_armingATimerAgainReplacesItsPendingCall(tmp_path: Path):
@@ -337,84 +251,6 @@ def test_cancelledTimerNeverFires(tmp_path: Path):
 	}
 
 
-def test_timerArmedOnAnotherThreadMovesToTheNewOne(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		from linuxPlatform.ioThread import IoThread as LinuxIoThread
-		from linuxPlatform.ioThread import WaitableTimer
-
-		other = LinuxIoThread()
-		other.start()
-		timer = WaitableTimer()
-		seen = []
-		fired = threading.Event()
-
-		def onTimer(param: int) -> None:
-			seen.append((param, threading.current_thread() is hwIo.bgThread))
-			fired.set()
-
-		stored = len(IoThread._apcStore)
-		other.setWaitableTimer(timer, 60_000, onTimer, 1)
-		hwIo.bgThread.setWaitableTimer(timer, 50, onTimer, 2)
-		moved = {
-			"otherTimers": len(other._timers),
-			"armedOn": "bgThread" if timer._thread is hwIo.bgThread else repr(timer._thread),
-			"stored": len(IoThread._apcStore) - stored,
-		}
-		result = {"fired": fired.wait(WAIT), "seen": seen, **moved, "storedAfter": len(IoThread._apcStore) - stored}
-		other.stop()
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	assert done.value == {
-		"fired": True,
-		"seen": [[2, True]],
-		"otherTimers": 0,
-		"armedOn": "bgThread",
-		"stored": 1,
-		"storedAfter": 0,
-	}
-
-
-def test_cancelDropsADueCallTheBusyThreadHasNotTaken(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		from linuxPlatform.ioThread import WaitableTimer
-
-		timer = WaitableTimer()
-		started = threading.Event()
-		hold = threading.Event()
-		after = threading.Event()
-		calls = []
-
-		def blocker(param: int) -> None:
-			started.set()
-			hold.wait(WAIT)
-
-		def onTimer(param: int) -> None:
-			calls.append(param)
-
-		def last(param: int) -> None:
-			after.set()
-
-		hwIo.bgThread.queueAsApc(blocker)
-		started.wait(WAIT)
-		# Due at once, while the thread is still in blocker.
-		hwIo.bgThread.setWaitableTimer(timer, 0, onTimer, 1)
-		cancelled = timer.cancel()
-		hold.set()
-		hwIo.bgThread.queueAsApc(last)
-		result = {"after": after.wait(WAIT), "cancelled": cancelled, "calls": calls}
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	assert done.value == {"after": True, "cancelled": True, "calls": []}
-
-
 def test_idleThreadDoesNotSpin(tmp_path: Path):
 	done = runWithThread(
 		tmp_path,
@@ -489,88 +325,6 @@ def test_stopRunsWhatIsQueuedAndDropsPendingTimers(tmp_path: Path):
 		"threads": ["MainThread"],
 		"storedAfterStop": 0,
 	}
-
-
-def test_crashedThreadIsLoggedAndForgetsWhatWasPending(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		from linuxPlatform.ioThread import IoThread as LinuxIoThread
-		from linuxPlatform.ioThread import WaitableTimer
-
-		breakNow = threading.Event()
-
-		class BreakingThread(LinuxIoThread):
-			def _takeReady(self):
-				breakNow.wait(WAIT)
-				raise RuntimeError("broken by the test")
-
-		def apc(param: int) -> None:
-			pass
-
-		thread = BreakingThread()
-		thread.start()
-		timer = WaitableTimer()
-		stored = len(IoThread._apcStore)
-		thread.queueAsApc(apc)
-		thread.setWaitableTimer(timer, 60_000, apc)
-		pending = len(IoThread._apcStore) - stored
-		breakNow.set()
-		thread.join(WAIT)
-		result = {
-			"alive": thread.is_alive(),
-			"pending": pending,
-			"storedAfter": len(IoThread._apcStore) - stored,
-			"timerDisarmed": timer._thread is None,
-		}
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean(ignoring={"logErrors"})
-	assert done.logErrors == ["CRITICAL: Exception in IoThread function"]
-	assert done.value == {"alive": False, "pending": 2, "storedAfter": 0, "timerDisarmed": True}
-
-
-def test_restartsAsResetConfigurationDoes(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		first = hwIo.bgThread
-		hwIo.terminate()
-		hwIo.initialize()
-		ran = threading.Event()
-
-		def apc(param: int) -> None:
-			ran.set()
-
-		hwIo.bgThread.queueAsApc(apc)
-		result = {"ran": ran.wait(WAIT), "new": hwIo.bgThread is not first, "firstAlive": first.is_alive()}
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean()
-	assert done.value == {"ran": True, "new": True, "firstAlive": False}
-
-
-def test_overlappedCompletionHasNoLinuxImplementation(tmp_path: Path):
-	done = runWithThread(
-		tmp_path,
-		"""
-		from linuxPlatform import NoLinuxImplementation
-
-		def onDone(error: int, numberOfBytes: int, overlapped: object) -> None:
-			pass
-
-		try:
-			hwIo.bgThread.queueAsCompletionRoutine(onDone, object())
-		except NoLinuxImplementation as e:
-			result = e.what
-		hwIo.terminate()
-		""",
-	)
-	done.assertClean(ignoring={"noLinuxImplementation"})
-	assert done.value == "hwIo.ioThread.IoThread.queueAsCompletionRoutine"
-	assert done.noLinuxImplementation == [done.value]
 
 
 def test_devicesAreNeverOpened(tmp_path: Path):

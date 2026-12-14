@@ -1,8 +1,8 @@
 """BRLTTY's BrlAPI server, as NVDA's BRLTTY driver reaches it on Linux.
 
 On Windows the driver knows BRLTTY runs from the named pipes its server listens on. Here the server
-listens on a local socket in BrlAPI's sockets directory, or on TCP where BRLAPI_HOST names a host, and
-which display it drives, and whether it drives one at all, only the server can say.
+listens on a local socket in one of BrlAPI's sockets directories, or on TCP where BRLAPI_HOST names a
+host, and which display it drives, and whether it drives one at all, only the server can say.
 
 Each call into the client library that can wait for the server runs on a thread of its own, waited
 for at most a bounded time, so that a BRLTTY which accepts and never answers, as a stopped one does,
@@ -14,7 +14,7 @@ detection is running or BRLTTY is the display chosen, a timer of this module loo
 POLL_INTERVAL milliseconds for the socket, and tries BRLTTY again when the socket comes or is made
 anew, and every RETRY_INTERVAL seconds while it stays: a BRLTTY that has started, has been restarted
 or has been given a display is taken up without the user doing anything. Without a socket a look is
-one stat call.
+a stat call for each sockets directory.
 """
 
 import os
@@ -27,9 +27,12 @@ from typing import Any
 from logHandler import log
 
 DRIVER_NAME = "brltty"
-#: BrlAPI's sockets directory: BRLTTY's default, which distributions and nixpkgs keep. The socket
-#: named 0 is the server's default, and BRLAPI_HOST=:N names socket N.
-SOCKET_DIRECTORY = "/var/lib/BrlAPI"
+#: BrlAPI's sockets directories, of which a build of BRLTTY and its client library uses one:
+#: /run/BrlAPI, as Debian 13 does, and /var/lib/BrlAPI, as nixpkgs and older releases do. /run is
+#: emptied at every boot, so a socket there is one a BRLTTY made since, where /var/lib/BrlAPI can
+#: keep a socket of a BRLTTY that has gone, and is looked in first. The socket named 0 is the
+#: server's default, and BRLAPI_HOST=:N names socket N.
+SOCKET_DIRECTORIES = ("/run/BrlAPI", "/var/lib/BrlAPI")
 #: Seconds the server may take to accept a connection and put it in tty mode, and to leave it, which
 #: a server that answers at all does in milliseconds.
 CONNECT_TIMEOUT = 3.0
@@ -42,26 +45,41 @@ class NoDisplayError(RuntimeError):
 	"""BRLTTY's server answers, but BRLTTY drives no braille display."""
 
 
-def localSocketPath() -> str | None:
-	"""The local socket the client library connects to, or None if BRLAPI_HOST names a TCP host."""
+def _socketName() -> str | None:
+	"""The name of the local socket BRLAPI_HOST names, or None if it names a TCP host."""
 	host = os.environ.get("BRLAPI_HOST", "")
 	if not host:
-		return os.path.join(SOCKET_DIRECTORY, "0")
+		return "0"
 	name, separator, number = host.rpartition(":")
 	if separator and not name:
-		return os.path.join(SOCKET_DIRECTORY, number)
+		return number
 	return None
+
+
+def _socketStatus(path: str) -> os.stat_result | None:
+	try:
+		status = os.stat(path)
+	except OSError:
+		return None
+	return status if stat.S_ISSOCK(status.st_mode) else None
+
+
+def localSocketPath() -> str | None:
+	"""The local socket the client library connects to: the first of SOCKET_DIRECTORIES that holds
+	it, or the first's if none does. None if BRLAPI_HOST names a TCP host."""
+	name = _socketName()
+	if name is None:
+		return None
+	paths = [os.path.join(directory, name) for directory in SOCKET_DIRECTORIES]
+	return next((path for path in paths if _socketStatus(path)), paths[0])
 
 
 def _socketIdentity() -> tuple[int, int] | None:
 	path = localSocketPath()
 	if path is None:
 		return (0, 0)
-	try:
-		status = os.stat(path)
-	except OSError:
-		return None
-	if not stat.S_ISSOCK(status.st_mode):
+	status = _socketStatus(path)
+	if status is None:
 		return None
 	return (status.st_dev, status.st_ino)
 

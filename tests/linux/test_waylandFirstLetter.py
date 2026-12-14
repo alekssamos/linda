@@ -12,9 +12,13 @@ from pathlib import Path
 
 import desktopSession
 import pytest
+from firstLetterApp import NEW_SEARCH, TITLE, appState
 from keydStandIn import code
-from test_firstLetterNavigation import NEW_SEARCH, TITLE, appState
-from test_waylandKeys import STARTUP_BOUND, socketDir, waylandLinda  # noqa: F401
+from waylandSession import (
+	STARTUP_BOUND,
+	socketDir,  # noqa: F401
+	waylandLinda,
+)
 
 pytestmark = pytest.mark.rigSession("wayland")
 

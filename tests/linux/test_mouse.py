@@ -12,16 +12,14 @@ import statistics
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import desktopSession
 import harness
 import pytest
-import webSession
 from desktopSession import DesktopSession
-from test_inputAtRest import OBJECTS, PRELUDE
-from test_keys import LAYOUTS, configText
+from inputChild import OBJECTS, PRELUDE
+from keySession import LAYOUTS, configText
 from Xlib import X, display
 from Xlib.ext import xtest
 
@@ -158,12 +156,6 @@ def startSession(desktop: DesktopSession, tmpPath: Path, layoutName: str, extraC
 
 #: Mouse tracking off, so that only the commands speak.
 NO_TRACKING = "[mouse]\n\tenableMouseTracking = False\n"
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.mark.parametrize("layoutName", LAYOUTS)
@@ -424,55 +416,4 @@ def test_motionStormDelaysNoKey(desktop: DesktopSession, tmp_path: Path):
 		f"{statistics.median(stormy) * 1000:.0f} ms under {storm.moves} pointer moves",
 	)
 	assert statistics.median(stormy) < statistics.median(quiet) + 0.1, (quiet, stormy)
-	quitClean(desktop)
-
-
-def timings(launch: harness.Launch) -> list[tuple[float, float]]:
-	"""(total, hit test) milliseconds of each move the mouseTiming plugin logged."""
-	pattern = re.compile(r"mouse move: ([\d.]+) ms, hit test ([\d.]+) ms")
-	return [(float(m[1]), float(m[2])) for m in pattern.finditer(launch.text("nvda.log"))]
-
-
-def sweep(extents: tuple[int, int, int, int], steps: int = 12) -> None:
-	"""Move the pointer over a grid of points in extents, waiting after each for NVDA to follow."""
-	left, top, width, height = extents
-	for row in range(steps):
-		for column in range(steps):
-			x = left + width * (2 * column + 1) // (2 * steps)
-			y = top + height * (2 * row + 1) // (2 * steps)
-			subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
-			time.sleep(0.06)
-
-
-def summary(name: str, measured: list[tuple[float, float]]) -> str:
-	totals = sorted(t for t, _h in measured)
-	hits = sorted(h for _t, h in measured)
-	return (
-		f"{name}: {len(measured)} moves, total median {statistics.median(totals):.1f} ms, "
-		f"90th {totals[len(totals) * 9 // 10]:.1f} ms, max {totals[-1]:.1f} ms; "
-		f"hit test median {statistics.median(hits):.1f} ms, max {hits[-1]:.1f} ms"
-	)
-
-
-def test_trackingCost(desktop: DesktopSession, tmp_path: Path):
-	"""What NVDA's main thread spends on each move it follows, over a GTK window and over Firefox."""
-	webSession.requireBrowseLibraries()
-	config = tmp_path / "config"
-	config.mkdir()
-	(config / "nvda.ini").write_text(configText("desktop", 6) + trackingConfig())
-	Fixture(desktop)
-	desktop.startNVDA(config, env={"LINDA_MOUSE_TIMING": "1"})
-	desktop.expect(TITLE, since=0, timeout=STARTUP_TIMEOUT)
-	launch = desktop.nvda
-	before = len(timings(launch))
-	sweep(nodeExtents("frame", TITLE))
-	gtk = timings(launch)[before:]
-	webSession.startFirefox(desktop, "realSayAll.html")
-	webSession.waitForDocument("Say all page")
-	time.sleep(1)
-	before = len(timings(launch))
-	sweep((100, 150, 900, 700))
-	gecko = timings(launch)[before:]
-	print(f"\n{summary('GTK', gtk)}\n{summary('Firefox', gecko)}")
-	assert gtk and gecko
 	quitClean(desktop)

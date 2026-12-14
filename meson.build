@@ -17,14 +17,38 @@ prefix = get_option('prefix')
 pkglibdir = prefix / get_option('libdir') / 'linda'
 pkglibexecdir = prefix / get_option('libexecdir') / 'linda'
 appdir = prefix / get_option('datadir') / 'linda'
+# MathCAT's speech and braille rules: the program has them where NVDA looks, in its own tree; the
+# libraries alone, beside them, for a later build's -Dprebuilt_libraries.
+mathcat_assets_dir = get_option('program') ? appdir : pkglibdir
 docsdir = prefix / get_option('datadir') / 'doc' / 'linda'
 localedir = prefix / get_option('localedir')
-libraries = ['libnvdaVbuf.so', 'libpwsink.so', 'libbre_vbuf.so']
+libraries = ['libnvdaVbuf.so', 'libpwsink.so', 'libbre_vbuf.so', 'liblinda_mathcat.so']
 # The key capture helper runs as a system service independently of the screen reader.
 helper = 'linda-keyd'
 
 if get_option('program')
-  python = pymod.find_installation('python3')
+  # The interpreter the build runs and probes is the one the installed command starts, so that the
+  # modules found here are the ones Linda imports.
+  python_name = get_option('python')
+  # Meson stops with an OSError on a path that is not there, before it can say which option was wrong.
+  if python_name.contains('/') and not fs.is_file(python_name)
+    error('-Dpython names @0@, which is not a Python interpreter'.format(python_name))
+  endif
+  python = pymod.find_installation(python_name == '' ? 'python3' : python_name, required: false)
+  if not python.found()
+    error(python_name == '' ? 'No python3 was found on PATH; name Python 3.13 with -Dpython'
+      : '-Dpython names @0@, which is not a Python interpreter'.format(python_name))
+  endif
+  # Linda puts this directory ahead of the interpreter's site-packages, so configure's checks import
+  # from it too.
+  private_modules = get_option('private_modules')
+  if private_modules != '' and not fs.is_dir(private_modules)
+    error('-Dprivate_modules names @0@, which is not a directory'.format(private_modules))
+  endif
+  probe_env = environment()
+  if private_modules != ''
+    probe_env.prepend('PYTHONPATH', private_modules)
+  endif
   if not python.language_version().version_compare('>=3.13')
     error('Linda requires Python 3.13 or newer; @0@ is Python @1@'.format(
       python.full_path(), python.language_version(),
@@ -45,6 +69,11 @@ if prebuilt != ''
     endif
     install_data(prebuilt / name, install_dir: pkglibdir, install_mode: 'rwxr-xr-x', install_tag: 'runtime')
   endforeach
+  # MathCAT's rules, which the libraries' own build installs beside them.
+  if not fs.is_dir(prebuilt / 'mathcatAssets' / 'Rules')
+    error('-Dprebuilt_libraries names @0@, which holds no mathcatAssets/Rules'.format(prebuilt))
+  endif
+  install_subdir(prebuilt / 'mathcatAssets', install_dir: mathcat_assets_dir, install_tag: 'runtime')
   helper_dir = get_option('prebuilt_helpers')
   keyd_path = (helper_dir == '' ? prebuilt : helper_dir) / helper
   if not fs.is_file(keyd_path)
@@ -81,17 +110,28 @@ else
   vendor_args = vendor == '' ? [] : ['--vendor-dir', vendor]
   cargo_target = meson.current_build_dir() / 'cargo-target'
   engine = custom_target('engine',
-    output: ['libpwsink.so', 'libbre_vbuf.so', helper],
+    output: ['libpwsink.so', 'libbre_vbuf.so', helper, 'liblinda_mathcat.so'],
     command: [python, src / 'tools' / 'cargo-libraries', vendor_args, cargo, cargo_target, '@OUTDIR@'],
     console: true,
     depend_files: cargo_sources,
     build_by_default: true,
     install: true,
-    install_dir: [pkglibdir, pkglibdir, pkglibexecdir],
-    install_tag: ['runtime', 'runtime', 'keyd'],
+    install_dir: [pkglibdir, pkglibdir, pkglibexecdir, pkglibdir],
+    install_tag: ['runtime', 'runtime', 'keyd', 'runtime'],
     install_mode: 'rwxr-xr-x',
   )
-  native_targets = [vbuf, engine]
+  # MathCAT's rules, from the crate the engine built it with.
+  mathcat_assets = custom_target('mathcat-assets',
+    output: 'mathcatAssets',
+    command: [python, src / 'tools' / 'cargo-libraries', '--rules', vendor_args, cargo, cargo_target, '@OUTDIR@'],
+    depends: engine,
+    depend_files: cargo_sources,
+    build_by_default: true,
+    install: true,
+    install_dir: mathcat_assets_dir,
+    install_tag: 'runtime',
+  )
+  native_targets = [vbuf, engine, mathcat_assets]
   keyd_path = engine[2].full_path()
   test('engine core', python,
     args: [src / 'tools' / 'cargo-libraries', '--test', vendor_args, cargo.full_path(), cargo_target],
@@ -186,19 +226,37 @@ if get_option('keyd_service')
 endif
 
 if get_option('program')
+  # The user guide, the commands quick reference and the change log, built already: what meson dist
+  # puts in a release tarball as user_docs-built, or a directory -Dprebuilt_docs names. With them the
+  # build needs neither lxml nor the Markdown extensions they are built with.
+  prebuilt_docs = get_option('prebuilt_docs')
+  if prebuilt_docs == '' and fs.is_dir(src / 'user_docs-built')
+    prebuilt_docs = src / 'user_docs-built'
+  endif
+  if prebuilt_docs != '' and not fs.is_file(prebuilt_docs / 'en' / 'userGuide.html')
+    error('@0@ holds no en/userGuide.html, so it is not documentation tools/build-artifacts wrote'.format(prebuilt_docs))
+  endif
+
   # What the Linux side imports beyond the standard library, and the GObject typelibs it asks for.
-  # The last five are the Markdown extensions md2html builds the user guide with.
   modules = [
-    'bleak', 'configobj', 'cryptography', 'detect_secrets', 'fast_diff_match_patch', 'fuzzysearch',
-    'gi', 'louis', 'lxml', 'markdown', 'nh3', 'pyphen', 'regex', 'requests', 'schedule',
+    'configobj', 'cryptography', 'detect_secrets',
+    'gi', 'louis', 'markdown', 'nh3', 'pyphen', 'regex', 'requests', 'schedule',
     'serial', 'url_normalize', 'wx', 'xkbcommon', 'Xlib',
-    'l2m4m', 'markdown_link_attr_modifier', 'mdx_gh_links', 'mdx_truly_sane_lists', 'pymdownx',
   ]
+  if prebuilt_docs == ''
+    # markdownTranslate's lxml, and the Markdown extensions md2html builds the user guide with.
+    modules += ['lxml', 'l2m4m', 'markdown_link_attr_modifier', 'mdx_gh_links', 'mdx_truly_sane_lists', 'pymdownx']
+  endif
   typelibs = ['Atspi:2.0', 'Gdk:3.0', 'GdkX11:3.0', 'Gtk:3.0']
-  # What it imports where it is there, and does without where it is not: pywayland reads the keymap a
-  # Wayland compositor gives its clients, and without it a Wayland session's keys are read in the layout
-  # the desktop's settings name.
-  optional_modules = ['pywayland']
+  # What it imports where it is there, and does without where it is not, by what is lost without it.
+  # Not every distribution packages these.
+  optional_modules = {
+    'pywayland': 'in a Wayland session keys are read in the layout the desktop\'s settings name, not in the keymap the compositor compiled',
+    'brlapi': 'braille displays driven by BRLTTY are not available; BRLTTY\'s Python bindings must be built for this interpreter',
+    'fast_diff_match_patch': 'terminals and other changing text are diffed by line with difflib, whatever the diff algorithm setting',
+    'fuzzysearch': 'the add-on store\'s search finds only the text as typed, not near misses',
+    'bleak.args.winrt': 'Bluetooth LE braille displays are not available; bleak 1.0 or newer has what Linda uses',
+  }
   module_probe = '''
 import importlib
 import sys
@@ -221,13 +279,37 @@ if "gi" in sys.modules:
             missing.append(f"the GObject typelib {namespace} {version}")
 print("; ".join(missing))
 '''
-  probe = run_command(python, '-c', module_probe, ' '.join(modules), ' '.join(typelibs), check: true)
+  probe = run_command(python, '-c', module_probe, ' '.join(modules), ' '.join(typelibs), check: true, env: probe_env)
   if probe.stdout().strip() != ''
     error('@0@ lacks @1@'.format(python.full_path(), probe.stdout().strip()))
   endif
-  optional_probe = run_command(python, '-c', module_probe, ' '.join(optional_modules), '', check: true)
-  if optional_probe.stdout().strip() != ''
-    warning('@0@ lacks @1@, so in a Wayland session keys are read in the layout the desktop\'s settings name, not in the keymap the compositor compiled'.format(python.full_path(), optional_probe.stdout().strip()))
+  # wxWidgets draws wx.ListCtrl itself on GTK, and gives GTK an object for each of its rows only from
+  # 3.3.4, which wxPython bundles from 4.3.2: with an older one, the settings dialog's categories and
+  # every other list in NVDA's own dialogs reach AT-SPI as an empty panel. Where the distribution's is
+  # older, a package installs 4.3.2 into the directory -Dprivate_modules names.
+  wx_version = run_command(python, '-c', 'import wx; print(wx.__version__)', check: true, env: probe_env).stdout().strip()
+  if not wx_version.version_compare('>=4.3.2')
+    error('@0@ has wxPython @1@, whose lists cannot be read; Linda needs wxPython 4.3.2 or later, which -Dprivate_modules can name a directory of'.format(python.full_path(), wx_version))
+  endif
+  foreach name, without : optional_modules
+    optional_probe = run_command(python, '-c', module_probe, name, '', check: true, env: probe_env)
+    if optional_probe.stdout().strip() != ''
+      warning('@0@ lacks @1@, so @2@'.format(python.full_path(), optional_probe.stdout().strip(), without))
+    endif
+  endforeach
+
+  # NVDA's braille reads each table's language through louis.getTableInfo, which the Python bindings
+  # have, with the lou_free* functions it calls, from liblouis 3.35.0. Without it the interface
+  # language stands in, as it does for a table that names none.
+  louis_probe = run_command(python, '-c', '''
+import louis
+
+print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_freeTableInfo") else louis.version())
+''', check: true, env: probe_env)
+  if louis_probe.stdout().strip() != 'ok'
+    warning('@0@\'s louis module, for liblouis @1@, lacks getTableInfo, so braille takes the interface language for every table\'s; liblouis 3.35.0 or newer, with the Python bindings of the same release, has it'.format(
+      python.full_path(), louis_probe.stdout().strip(),
+    ))
   endif
 
   dependency('atspi-2')
@@ -307,6 +389,7 @@ print("; ".join(missing))
     'ICU_VERSION_MAJOR': icu_major,
     'OPENEVV_DRIVER_DIR': openevv,
     'LOUIS_TABLES_DIR': tables,
+    'PRIVATE_MODULES_DIR': private_modules,
   })
   install_config.set_quoted('LIB_DIR', pkglibdir)
   install_config.set_quoted('DATA_DIR', appdir)
@@ -329,18 +412,27 @@ print("; ".join(missing))
 
   # The user guide, the commands quick reference and the change log go beside the program's folder,
   # where NVDA looks for them when it runs from source.
-  docs = meson.current_build_dir() / 'user_docs'
-  built_artefacts = custom_target('artefacts',
-    output: 'artefacts.stamp',
-    command: [
-      python, '-B', src / 'tools' / 'build-artifacts',
-      '--docs-out', docs,
-      '--doc-languages', get_option('doc_languages'),
-      '--stamp', '@OUTPUT@',
-    ],
-    build_always_stale: true,
-    build_by_default: true,
-  )
+  if prebuilt_docs != ''
+    docs = prebuilt_docs
+    docs_targets = []
+  else
+    docs = meson.current_build_dir() / 'user_docs'
+    docs_targets = [custom_target('artefacts',
+      output: 'artefacts.stamp',
+      command: [
+        python, '-B', src / 'tools' / 'build-artifacts',
+        '--docs-out', docs,
+        '--doc-languages', get_option('doc_languages'),
+        '--stamp', '@OUTPUT@',
+      ],
+      env: probe_env,
+      build_always_stale: true,
+      build_by_default: true,
+    )]
+  endif
+  # A release tarball carries the documentation in every language, built, so that a distribution's
+  # build of it needs nothing to build it with.
+  meson.add_dist_script(python, '-B', src / 'tools' / 'build-artifacts', '--dist')
   subdir('source')
   install_data('linux/testHooks.py', install_dir: appdir / 'linuxPlatform', install_tag: 'runtime')
   meson.add_install_script(python, src / 'tools' / 'install-tree', docsdir, docs,
@@ -361,7 +453,7 @@ print("; ".join(missing))
     if meson_cli.found()
       test('staged installation', python,
         args: ['-I', '-B', files('tests/linux/test_installPlan.py'), meson_cli.full_path(), meson.current_build_dir()],
-        depends: [built_artefacts] + native_targets + catalogues + cldr_targets,
+        depends: docs_targets + native_targets + catalogues + cldr_targets,
         suite: 'packaging',
         is_parallel: false,
       )
@@ -397,6 +489,11 @@ print("; ".join(missing))
   build_env.set('LINDA_VBUF_LIB', lib_dir / 'libnvdaVbuf.so')
   build_env.set('LINDA_VBUF_ENGINE', lib_dir / 'libbre_vbuf.so')
   build_env.set('LINDA_PWSINK_LIB', lib_dir / 'libpwsink.so')
+  build_env.set('LINDA_MATHCAT_LIB', lib_dir / 'liblinda_mathcat.so')
+  build_env.set('LINDA_MATHCAT_DIR', lib_dir / 'mathcatAssets')
+  if private_modules != ''
+    build_env.set('LINDA_PRIVATE_MODULES_DIR', private_modules)
+  endif
   if wine_dev_dir != ''
     build_env.set('LINDA_WINE_DIR', wine_dev_dir)
   endif
@@ -413,20 +510,20 @@ print("; ".join(missing))
     # Tests rebuild processes, launch private desktops and check timing in those sessions.
     test('Python unit tests', rig,
       args: [python.full_path(), files('tests/linux/rununittests.py')], env: build_env,
-      depends: [built_artefacts] + native_targets + catalogues + cldr_targets, workdir: src, suite: 'linux-unit',
+      depends: docs_targets + native_targets + catalogues + cldr_targets, workdir: src, suite: 'linux-unit',
       is_parallel: false, timeout: 300,
     )
     has_pytest = run_command(python, '-c', 'import pytest', check: false).returncode() == 0
     if has_pytest
       test('Linux harness', rig,
         args: [python.full_path(), '-m', 'pytest', '-q', files('tests/linux/test_harness.py')],
-        env: build_env, depends: [built_artefacts] + native_targets + catalogues + cldr_targets,
+        env: build_env, depends: docs_targets + native_targets + catalogues + cldr_targets,
         workdir: src, suite: 'linux-rig', is_parallel: false, timeout: 300,
       )
       if prebuilt == ''
         test('PipeWire playback', rig,
           args: [python.full_path(), '-m', 'pytest', '-q', 'tests/linux/test_pipewireSink.py::test_everyFormatIsHeardAtItsLevel'],
-          env: build_env, depends: [built_artefacts, pwmon] + native_targets + catalogues + cldr_targets,
+          env: build_env, depends: docs_targets + [pwmon] + native_targets + catalogues + cldr_targets,
           workdir: src, suite: 'linux-audio', is_parallel: false, timeout: 180,
         )
       endif
@@ -446,7 +543,7 @@ print("; ".join(missing))
     input: 'linux/launcher.in',
     output: 'linda',
     configuration: {
-      'PYTHON': fs.read('linux/installed-python').strip(),
+      'PYTHON': python.full_path(),
       'APPDIR': appdir,
       'ICU_LIB_DIR': bundled_icu_dir,
     },

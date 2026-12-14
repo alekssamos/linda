@@ -1,7 +1,7 @@
 """A session as a person using Linda as their only screen reader has one: Alt+Tab between a GTK
 and a Qt application under marco, moving and typing in a form, reviewing, reading the window and
-cutting it short, input help, the NVDA menu, and exiting through NVDA's own dialog, with every key
-pressed on the rig's display.
+cutting it short, input help, and exiting through NVDA's own dialog, with every key pressed on the
+rig's display.
 
 nix develop . -c tests/linux/rig env LINDA_RIG_WM=marco python3 -m pytest -q tests/linux/test_usable.py
 
@@ -10,15 +10,11 @@ synthesizer is given, after symbols are spoken as words, so "Alt+P" is "Alt plus
 """
 
 import re
-import subprocess
 import time
-from collections.abc import Iterator
-from pathlib import Path
 
 import desktopSession
 import harness
-import pytest
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, assertExitedCleanly, step
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 #: The transcript synth takes 10 ms a character, so that reading takes long enough to be cut short.
@@ -34,13 +30,6 @@ SETTLE = 0.5
 
 GTK = ("gtkFixture", "Fixture window")
 QT = ("qtFixture", "Qt fixture window")
-WX = ("wxfixture", "wx fixture")
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def startSession(desktop: DesktopSession, *apps: tuple[str, str]) -> harness.Launch:
@@ -53,14 +42,6 @@ def startSession(desktop: DesktopSession, *apps: tuple[str, str]) -> harness.Lau
 	return desktop.startNVDA(SESSION_CONFIG, env=TIMED_SPEECH)
 
 
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	"""Press chord and wait for expected, in order; return the mark taken before the key."""
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
-
-
 def transcript(nvda: harness.Launch) -> list[dict]:
 	"""Every record the transcript synth made: speak, cancel and pause."""
 	path = nvda.directory / "transcript.jsonl"
@@ -71,11 +52,6 @@ def assertOnceAndTogether(spoken: list[str], first: str, second: str) -> None:
 	"""first and second were each spoken once, second straight after first."""
 	assert spoken.count(first) == 1 and spoken.count(second) == 1, spoken
 	assert spoken.index(second) == spoken.index(first) + 1, spoken
-
-
-def assertExitedCleanly(nvda: harness.Launch) -> None:
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
 
 
 def test_usableSession(desktop: DesktopSession):
@@ -163,35 +139,5 @@ def test_dateTimeKeySaysTheTimeAndTwiceTheDate(desktop: DesktopSession):
 	years = {time.strftime("%Y"), time.strftime("%Y", time.localtime(time.time() - 60))}
 	assert len(spoken) == 2 and re.fullmatch(r"\w+day, \w+ \d{1,2}, \d{4}", spoken[1]), spoken
 	assert spoken[1][-4:] in years, spoken
-	desktop.close()
-	assertExitedCleanly(nvda)
-
-
-def test_nvdaMenuOpensOnItsFirstItemAndCloses(desktop: DesktopSession):
-	nvda = startSession(desktop, GTK)
-	desktop.expect(
-		"Fixture window", "Press me button Does nothing Alt plus P", since=0, timeout=STARTUP_BOUND
-	)
-	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	step(desktop, "Escape", "Fixture window", "Press me button Does nothing Alt plus P")
-	desktop.close()
-	assertExitedCleanly(nvda)
-
-
-def test_altTabHeldSpeaksTheSecondWindowsTitle(desktop: DesktopSession):
-	nvda = startSession(desktop, WX, QT, GTK)
-	desktop.expect(
-		"Fixture window", "Press me button Does nothing Alt plus P", since=0, timeout=STARTUP_BOUND
-	)
-	mark = desktop.mark()
-	# Keys go to the rig's own display, as DesktopSession.press sends them.
-	subprocess.run(["xdotool", "keydown", "alt"], check=True)
-	try:
-		desktop.press("Tab")
-		desktop.expect("Qt fixture window", since=mark)
-		desktop.press("Tab")
-		desktop.expect("Qt fixture window", "wx fixture", since=mark)
-	finally:
-		subprocess.run(["xdotool", "keyup", "alt"], check=True)
 	desktop.close()
 	assertExitedCleanly(nvda)

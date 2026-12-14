@@ -1,8 +1,14 @@
 """Plasma's own interfaces with Linda, its keys taken by linda-keyd: KWin's Alt+Tab switcher speaks the
 window each Tab selects and then the window Alt's release activates; Alt+F2 speaks KRunner; Plasma's
 polkit agent, raised by pkexec, is read and speaks none of a password typed into it through the
-helper, which is in neither Linda's log nor the helper's journal. Neither the switcher's frame nor the
-launcher's is said. The launcher and a notification are logged as heard.
+helper. Neither the switcher's frame nor the launcher's is said. The launcher and a notification are
+logged as heard.
+
+Then the lock screen, as wl/lockScreen.py holds it: KWin's screen locker owns
+org.freedesktop.ScreenSaver, runs its greeter, kscreenlocker_greet, as its child, and sets logind's
+LockedHint. Linda says the session is locked, reads the greeter's password field, speaks none of the
+password typed into it, and says the session is unlocked, while a page in browse mode below the lock
+keeps none of the keys. No password is in Linda's log or the helper's journal.
 
 What the desktop sent along the way is written to the log as each step ends, by a recorder that reads
 the accessibility bus and asks nothing of the programs; it records no text event, so nothing typed.
@@ -13,6 +19,7 @@ import shlex
 from typing import TYPE_CHECKING
 
 from ground import GROUND, KERNEL_ROUTE, LOGS, PREFIX_MARK, USER, WINDOW_TITLE, Mark
+from wl import lockScreen
 from wl.lockScreen import MARKER, assertPasswordAbsent, passwordHeldIn, passwordUnspoken, typePassword
 
 if TYPE_CHECKING:
@@ -283,7 +290,7 @@ def run(ground: "Ground") -> None:
 	openWindow(ground, WINDOW_TITLE, "app", "window", ["ground-window", LOGS["app"], WINDOW_TITLE])
 	ground.waitForHelper()
 	keyboard = ground.uhidKeyboard(UHID)
-	ground.startLinda()
+	ground.startLinda(lockScreen.LINDA_SETTINGS)
 	ground.waitForLindaLog(KERNEL_ROUTE, timeout=30)
 	startRecorder(ground)
 	ground.settle(2)
@@ -293,6 +300,10 @@ def run(ground: "Ground") -> None:
 		runner(ground, keyboard, figures)
 		heardOnly(ground, keyboard, figures)
 		polkit(ground, keyboard, figures)
+		# E9 found KWin and plasmashell on the bus once a reader claims it, and the greeter is a Qt
+		# program that starts after Linda's claim. A key that is no character wakes it without typing
+		# into it.
+		figures["the lock screen"] = lockScreen.run(ground, keyboard, raisePrompt=["KEY_LEFTCTRL"])
 		with ground.subtest("neither password is in Linda's log or the helper's journal"):
 			figures["the password's occurrences"] = assertPasswordAbsent(ground)
 			texts = {

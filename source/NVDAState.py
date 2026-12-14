@@ -6,7 +6,6 @@
 import os
 import sys
 import time
-from importlib.util import find_spec
 
 import globalVars
 
@@ -117,11 +116,10 @@ class _ReadPaths:
 		"""
 		Base directory for MathCAT assets (rules etc.).
 		"""
-		if (binding := find_spec("libmathcat_py")) and binding.origin:
-			assets = os.path.join(os.path.dirname(os.path.realpath(binding.origin)), "mathcatAssets")
-			if os.path.isdir(assets):
-				return assets
-		return os.path.join(globalVars.appDir, "mathcatAssets")
+		# Meson names a build directory's rules; an installation has them in its own tree.
+		from linuxPlatform import installSettings
+
+		return installSettings.get("LINDA_MATHCAT_DIR") or os.path.join(globalVars.appDir, "mathcatAssets")
 
 
 WritePaths = _WritePaths()

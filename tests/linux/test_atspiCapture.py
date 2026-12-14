@@ -870,26 +870,23 @@ def runStarts(tmp_path: Path, code: str) -> object:
 	return runLogic(tmp_path, STARTS + textwrap.dedent(code))
 
 
-def test_startStraightAfterAStartThatFoundNoBus(tmp_path: Path) -> None:
-	assert runStarts(
+def test_aStartStraightAfterTheThreadBeforeListens(tmp_path: Path) -> None:
+	"""A start while the thread before is still letting go is not lost to it: after a start that found no
+	bus, after the connection closed, and after a stop that timed out."""
+	value = runStarts(
 		tmp_path,
 		"""\
+		result = {}
 		feed = Feed([False, True])
 		feed.start()
 		assert not feed.canLook
 		# Its thread is still letting go as start returns, and this start must not be lost to it.
 		feed.start()
 		listening = feed.canLook
-		result = [listening, looked(feed)]
+		result["afterAStartThatFoundNoBus"] = [listening, looked(feed)]
 		feed.stop()
-		""",
-	) == [True, True]
 
 
-def test_startStraightAfterTheConnectionClosed(tmp_path: Path) -> None:
-	assert runStarts(
-		tmp_path,
-		"""\
 		class Held(Feed):
 			# canLook goes False in the closed handler, before the thread reaches its finally: a start
 			# then must be held to that thread's ending too, not only to the finally's.
@@ -904,45 +901,35 @@ def test_startStraightAfterTheConnectionClosed(tmp_path: Path) -> None:
 		closeUnder(feed)
 		answer = feed.start()
 		listening = feed.canLook
-		result = [answer, listening, looked(feed)]
+		result["afterTheConnectionClosed"] = [answer, listening, looked(feed)]
 		feed.stop()
-		""",
-	) == [True, True, True]
 
-
-def test_startSaysWhenTheThreadBeforeDoesNotEnd(tmp_path: Path) -> None:
-	value = runStarts(
-		tmp_path,
-		"""\
 		feed = Feed([True, True])
-		feed.ending = STOP_TIMEOUT + 1
-		feed.start()
-		closeUnder(feed)
-		warnings.lines.clear()
-		started = time.monotonic()
-		refused = feed.start()
-		took = time.monotonic() - started
-		said = warnings.lines[:]
-		# The thread ends in its own time, and the next start finds it gone.
-		while feed._thread.is_alive():
-			time.sleep(0.01)
 		feed.ending = 0
-		again = feed.start()
-		result = {"refused": refused, "took": took, "said": said, "again": [again, feed.canLook, looked(feed)]}
+		feed.start()
+		before = feed._thread
+		# The feed's thread is in a callback past stop's join, and quits only after it.
+		feed._later(0, lambda: time.sleep(STOP_TIMEOUT + 1))
+		time.sleep(0.1)
+		feed.stop()
+		answer = feed.start()
+		before.join(5)
+		result["afterAStopThatTimedOut"] = [answer, feed.canLook, looked(feed)]
 		feed.stop()
 		""",
 	)
-	assert value["refused"] is False, value
-	assert value["said"] == [
-		"AT-SPI capture feed: its connection before has not ended, so browse mode's keys are not captured"
-	], value
-	assert value["took"] < 2.0 + 0.5, value
-	assert value["again"] == [True, True, True], value
+	assert value == {
+		"afterAStartThatFoundNoBus": [True, True],
+		"afterTheConnectionClosed": [True, True, True],
+		"afterAStopThatTimedOut": [True, True, True],
+	}, value
 
 
-def test_stopDuringASlowStartLeavesNoThread(tmp_path: Path) -> None:
+def test_aThreadBeforeThatDoesNotEndIsSaidAndLeftNoThread(tmp_path: Path) -> None:
 	"""The environment's keeper may still be in a start, which can take STOP_TIMEOUT and START_TIMEOUT,
-	as the environment stops the feed; that stop must end the thread the start makes."""
+	as the environment stops the feed; that stop must end the thread the start makes. And a start whose
+	thread before does not end within STOP_TIMEOUT says so, rather than wait on, and the next start
+	listens once that thread has ended."""
 	value = runStarts(
 		tmp_path,
 		"""\
@@ -962,30 +949,39 @@ def test_stopDuringASlowStartLeavesNoThread(tmp_path: Path) -> None:
 		feed.stop()
 		starter.join(10)
 		alive = [thread.name for thread in threading.enumerate() if thread.name == "lindaAtspiCapture"]
-		result = {"alive": alive, "forgotten": feed._thread is None}
+		stopDuringStart = {"alive": alive, "forgotten": feed._thread is None}
+
+		feed = Feed([True, True])
+		feed.ending = STOP_TIMEOUT + 1
+		feed.start()
+		closeUnder(feed)
+		warnings.lines.clear()
+		started = time.monotonic()
+		refused = feed.start()
+		took = time.monotonic() - started
+		said = warnings.lines[:]
+		# The thread ends in its own time, and the next start finds it gone.
+		while feed._thread.is_alive():
+			time.sleep(0.01)
+		feed.ending = 0
+		again = feed.start()
+		result = {
+			"stopDuringStart": stopDuringStart,
+			"refused": refused,
+			"took": took,
+			"said": said,
+			"again": [again, feed.canLook, looked(feed)],
+		}
+		feed.stop()
 		""",
 	)
-	assert value == {"alive": [], "forgotten": True}, value
-
-
-def test_startAfterAStopThatTimedOut(tmp_path: Path) -> None:
-	assert runStarts(
-		tmp_path,
-		"""\
-		feed = Feed([True, True])
-		feed.ending = 0
-		feed.start()
-		before = feed._thread
-		# The feed's thread is in a callback past stop's join, and quits only after it.
-		feed._later(0, lambda: time.sleep(STOP_TIMEOUT + 1))
-		time.sleep(0.1)
-		feed.stop()
-		answer = feed.start()
-		before.join(5)
-		result = [answer, feed.canLook, looked(feed)]
-		feed.stop()
-		""",
-	) == [True, True, True]
+	assert value["stopDuringStart"] == {"alive": [], "forgotten": True}, value
+	assert value["refused"] is False, value
+	assert value["said"] == [
+		"AT-SPI capture feed: its connection before has not ended, so browse mode's keys are not captured"
+	], value
+	assert value["took"] < 2.0 + 0.5, value
+	assert value["again"] == [True, True, True], value
 
 
 #: The child of the alternation test: the feed started, the anchor set in each window in turn while it

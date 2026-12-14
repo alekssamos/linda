@@ -23,7 +23,7 @@ import harness
 import pytest
 import webSession
 from desktopSession import DesktopSession
-from test_browseUsable import (
+from webSteps import (
 	EXIT_BOUND,
 	SETTLE,
 	STARTUP_BOUND,
@@ -373,7 +373,7 @@ finally:
 
 
 class _ModeSwitchSuite:
-	"""Shared end-to-end mode-switching assertions run against both Electron and Firefox."""
+	"""End-to-end mode switching, run in Firefox; Electron runs only what differs in Chromium."""
 
 	def test_iframeAndForcedBrowseModeInApplicationInput(self, session: Session):
 		# An iframe inside role="application" gets its own buffer before the application has one.
@@ -501,10 +501,17 @@ class _ModeSwitchSuite:
 		nvda.assertClean(logNames=("nvda.log",))
 
 
-class TestElectronModeSwitch(_ModeSwitchSuite):
+class TestElectronModeSwitch:
+	"""Chromium exposes role="group" inside a tree as a panel, which the buffer walks past for it
+	alone; the rest is the same code as in Firefox."""
+
 	@pytest.fixture
 	def session(self, electronSession: Session) -> Session:
 		return electronSession
+
+	test_unrenderedControlsAndPageDialogToggleMode = (
+		_ModeSwitchSuite.test_unrenderedControlsAndPageDialogToggleMode
+	)
 
 
 class TestFirefoxModeSwitch(_ModeSwitchSuite):

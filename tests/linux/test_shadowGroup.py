@@ -27,14 +27,19 @@ import desktopSession
 import harness
 import pytest
 import waylandKeyboard
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, findField
 from keydStandIn import StandIn
-from test_deletedCharacter import findField
-from test_desktopLayout import noSystemBus, standIn
-from test_keys import STARTUP_TIMEOUT, configText
-from test_waylandKeys import HINT, SESSION_CONFIG, lindaSays
-from test_waylandMenu import KeyProbe
-from test_waylandRoute import OWNER_CHILD, OWNER_SESSION, runRouteChild
+from keySession import STARTUP_TIMEOUT, configText
+from layoutStandIn import noSystemBus, standIn
+from waylandSession import (
+	HINT,
+	OWNER_CHILD,
+	OWNER_SESSION,
+	SESSION_CONFIG,
+	KeyProbe,
+	lindaSays,
+	runRouteChild,
+)
 
 DEBUG = 10
 #: The option every test switches groups with, which must never be logged.
@@ -450,16 +455,13 @@ def wireFeed(environment):
 	return "test"
 """
 
-ROUTE_CODE = (
-	WIRING
-	+ r"""
+ROUTE_CODE = r"""
 from xkbcommon import xkb
 
 sink = NullSink(layout=LAYOUT, options=OPTIONS)
 standIn()
 source = startRoute()
 environment = source._environment
-wiredBy = wireFeed(environment) if WIRE else None
 
 
 def sinkGroup():
@@ -479,62 +481,20 @@ for turn in range(3):
 	keyboard.press("shift+alt")
 	time.sleep(0.3)
 source.stop()
-result = {"turns": turns, "source": environment.layout.source, "wiredBy": wiredBy}
+result = {"turns": turns, "source": environment.layout.source}
 """
-)
 
 #: VK_RMENU and the A key. AltGr, which picks a level, is not told of at all.
 RIGHT_ALT, KEY_A = 0xA5, 0x41
 OGONEK = "\N{LATIN SMALL LETTER A WITH OGONEK}"
 
 
-#: The change package SG asked of WaylandEnvironment.notePassed, made here as its owner might make it, to
-#: show that the stand-ins for it step aside once it is in.
-LANDED = r"""
-from linuxPlatform.keys import waylandEnvironment
-
-
-def _givesTheFeedTheKeys(self, keycode, isUp):
-	notePassed = getattr(self._layoutFeed, "notePassed", None)
-	if notePassed is not None:
-		notePassed(keycode, isUp)
-	self.onPassed(keycode, isUp)
-
-
-waylandEnvironment.WaylandEnvironment.notePassed = _givesTheFeedTheKeys
-"""
-
-
-def routeTurns(tmp_path: Path, layout: str, *, wire: bool = True, landed: bool = False) -> dict:
+def routeTurns(tmp_path: Path, layout: str) -> dict:
 	return runRouteChild(
 		tmp_path,
-		f"LAYOUT = {layout!r}\nOPTIONS = {TOGGLE!r}\nWIRE = {wire!r}\n"
-		+ (LANDED if landed else "")
-		+ ROUTE_CODE,
+		f"LAYOUT = {layout!r}\nOPTIONS = {TOGGLE!r}\n" + ROUTE_CODE,
 		env={**noSystemBus(), "XKB_DEFAULT_LAYOUT": layout, "XKB_DEFAULT_OPTIONS": TOGGLE},
 	)
-
-
-@pytest.mark.rigSession("x11")
-def test_theRouteReadsKeysInTheGroupTheDesktopSwitchedTo(tmp_path: Path):
-	"""us and pl: AltGr with a is right Alt with a in us, which types nothing; after Shift with Alt the
-	desktop is in pl, and so is Linda, for which the same keys are AltGr typing a with ogonek; after
-	the toggle again both are back in us."""
-	value = routeTurns(tmp_path, "us,pl")
-	assertFollowed(value)
-	# The test until the environment gives the keys itself, which the expected failure below tells of.
-	assert value["wiredBy"] in ("test", "environment")
-
-
-@pytest.mark.rigSession("x11")
-def test_theStandInStepsAsideOnceTheEnvironmentGivesTheFeedTheKeys(tmp_path: Path):
-	"""As test_theRouteReadsKeysInTheGroupTheDesktopSwitchedTo, with WaylandEnvironment.notePassed giving
-	the layout feed the keys as asked of it, and the test's stand-in for that left in: the feed has each
-	key once still. Given each twice, it would take the toggle's second press of Alt for a release
-	missed, and switch the group back at once."""
-	value = routeTurns(tmp_path, "us,pl", landed=True)
-	assertFollowed(value)
-	assert value["wiredBy"] == "environment"
 
 
 def assertFollowed(value: dict) -> None:
@@ -546,10 +506,12 @@ def assertFollowed(value: dict) -> None:
 
 @pytest.mark.rigSession("x11")
 def test_theEnvironmentGivesTheFeedThePassedKeys(tmp_path: Path):
-	"""As test_theRouteReadsKeysInTheGroupTheDesktopSwitchedTo, with nothing but the environment itself
-	to give the layout feed the keys passed on. Without it the desktop is in pl after the toggle while
-	Linda stays in us, and AltGr with a, typing a with ogonek there, is right Alt with a to Linda."""
-	assertFollowed(routeTurns(tmp_path, "us,pl", wire=False))
+	"""us and pl: AltGr with a is right Alt with a in us, which types nothing; after Shift with Alt the
+	desktop is in pl, and so is Linda, for which the same keys are AltGr typing a with ogonek; after the
+	toggle again both are back in us. Nothing but the environment itself gives the layout feed the keys
+	passed on: without it the desktop is in pl after the toggle while Linda stays in us, and AltGr with
+	a, typing a with ogonek there, is right Alt with a to Linda."""
+	assertFollowed(routeTurns(tmp_path, "us,pl"))
 
 
 # Linda itself.
@@ -577,11 +539,11 @@ WINDOW_TITLE = "TextFixture"
 SETTLE = 1.0
 
 
-def lindaHooks(directory: Path, landed: bool = False) -> Path:
+def lindaHooks(directory: Path) -> Path:
 	hooks = directory / "hooks"
 	(hooks / "globalPlugins").mkdir(parents=True)
 	(hooks / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
-	(hooks / "globalPlugins" / "shadowGroupProbe.py").write_text((LANDED if landed else "") + WIRING_PLUGIN)
+	(hooks / "globalPlugins" / "shadowGroupProbe.py").write_text(WIRING_PLUGIN)
 	return hooks
 
 
@@ -656,12 +618,11 @@ def entryText() -> str:
 
 
 @pytest.mark.rigSession("x11")
-@pytest.mark.parametrize("landed", [False, True], ids=["standIn", "landed"])
-def test_lindaNamesAndEchoesKeysInTheGroupTheDesktopSwitchedTo(tmp_path: Path, socketDir: Path, landed: bool):
+def test_lindaNamesAndEchoesKeysInTheGroupTheDesktopSwitchedTo(tmp_path: Path, socketDir: Path):
 	"""The X display set to us and pl with the option, switching its group as a compositor would, and
 	Linda told the session is Wayland, with the same names: Shift with Alt changes what input help calls
-	AltGr with a, and whether typing it echoes a with ogonek, as the field gets one or not. The same with
-	WaylandEnvironment.notePassed giving the feed the keys as asked of it, and the probe left in."""
+	AltGr with a, and whether typing it echoes a with ogonek, as the field gets one or not. The probe
+	finds the environment giving the feed the keys, and so leaves them to it."""
 	subprocess.run(["setxkbmap", "-layout", "us,pl", "-option", "", "-option", TOGGLE], check=True)
 	try:
 		with (
@@ -671,15 +632,9 @@ def test_lindaNamesAndEchoesKeysInTheGroupTheDesktopSwitchedTo(tmp_path: Path, s
 			config = tmp_path / "nvda.ini"
 			config.write_text(configText("desktop", 7))
 			desktop.startApp(desktop.fixture("textapp", "gtk3"), title=WINDOW_TITLE)
-			hooks = lindaHooks(tmp_path, landed)
+			hooks = lindaHooks(tmp_path)
 			nvda = desktop.startNVDA(config, env=lindaEnvironment(hooks, keyboard, "us,pl"))
-			# Unless landed, the keys come from the test until the environment gives them itself.
-			nvda.waitForLog(
-				"shadow group probe: ready, keys from the environment"
-				if landed
-				else "shadow group probe: ready",
-				STARTUP_TIMEOUT,
-			)
+			nvda.waitForLog("shadow group probe: ready, keys from the environment", STARTUP_TIMEOUT)
 			keyboard.waitFor(lambda: keyboard.capturing, 10)
 			assert desktopSession._atspi().Component.grab_focus(findField(WINDOW_TITLE, "entry"))
 			time.sleep(SETTLE)

@@ -336,11 +336,12 @@ def lastSoundBefore(monitor, start: int, end: int) -> int | None:
 	return None
 
 
-def test_notListedWhenNoDaemonRunsOrCanBeStarted(tmp_path: Path):
-	absent = PrivateDaemon(tmp_path / "absent")
-	done = runDriver(
+def test_listedAndLoadedOnlyWhenTheDaemonRunsOrCanBeStarted(tmp_path: Path, daemon: PrivateDaemon):
+	"""With no daemon running and none on PATH to start, the driver is not listed; with one running it
+	is, and loads with the daemon's default module and that module's voice for NVDA's language."""
+	absent = runDriver(
 		tmp_path,
-		absent,
+		PrivateDaemon(tmp_path / "absent"),
 		"""
 		import shutil
 
@@ -350,13 +351,10 @@ def test_notListedWhenNoDaemonRunsOrCanBeStarted(tmp_path: Path):
 		}
 		""",
 	)
-	done.assertClean()
-	assert done.value["onPath"] is None
-	assert "speechDispatcher" not in done.value["names"]
-	assert "espeak" in done.value["names"]
-
-
-def test_listedAndLoadedWhenTheDaemonRuns(tmp_path: Path, daemon: PrivateDaemon):
+	absent.assertClean()
+	assert absent.value["onPath"] is None
+	assert "speechDispatcher" not in absent.value["names"]
+	assert "espeak" in absent.value["names"]
 	done = runDriver(
 		tmp_path,
 		daemon,

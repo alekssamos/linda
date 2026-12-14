@@ -23,7 +23,7 @@ def run(ground: "Ground") -> None:
 			for line in ground.shell(
 				f"systemctl show {UNIT} -p Type -p User -p Group -p SupplementaryGroups -p Restart -p WatchdogUSec "
 				"-p TimeoutAbortUSec -p WatchdogSignal -p OOMScoreAdjust -p LimitCORE -p NoNewPrivileges -p CapabilityBoundingSet "
-				"-p RuntimeDirectory -p UnitFileState -p NotifyAccess"
+				"-p RuntimeDirectory -p UnitFileState -p NotifyAccess -p StartLimitBurst -p StartLimitIntervalUSec"
 			).splitlines()
 		)
 		ground.machine.log(f"{properties}")
@@ -43,6 +43,8 @@ def run(ground: "Ground") -> None:
 			"RuntimeDirectory": "linda-keyd",
 			"UnitFileState": "enabled",
 			"NotifyAccess": "main",
+			"StartLimitBurst": "3",
+			"StartLimitIntervalUSec": "2min",
 		}
 		assert {k: properties.get(k) for k in expected} == expected, properties
 

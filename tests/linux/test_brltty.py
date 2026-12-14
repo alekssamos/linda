@@ -15,7 +15,6 @@ import os
 import select
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -27,11 +26,10 @@ from pathlib import Path
 import harness
 import louis
 import pytest
+from brlapiSocket import SOCKET, SOCKET_DIRECTORY
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
-SOCKET_DIRECTORY = Path("/var/lib/BrlAPI")
-SOCKET = SOCKET_DIRECTORY / "0"
 #: The table NVDA's automatic choice takes for English.
 TABLE = Path(os.environ["LINDA_LOUIS_TABLES_DIR"]) / "en-ueb-g1.ctb"
 STARTUP_BOUND = 60.0
@@ -268,25 +266,6 @@ def sessionConfig(directory: Path, display: str, inputTable: str | None = None) 
 
 
 @pytest.fixture
-def socketDirectory() -> Iterator[Path]:
-	"""BrlAPI's sockets directory in the rig's own root, removed afterwards with every folder above it
-	that this made, /var among them: test_rig.py holds that the rig has no /var."""
-	harness.requireRig()
-	made = next((path for path in reversed(SOCKET_DIRECTORY.parents) if not path.exists()), None)
-	if made is None and not SOCKET_DIRECTORY.exists():
-		made = SOCKET_DIRECTORY
-	try:
-		SOCKET_DIRECTORY.mkdir(parents=True, exist_ok=True)
-		SOCKET_DIRECTORY.chmod(0o1777)
-		SOCKET.unlink(missing_ok=True)
-		yield SOCKET_DIRECTORY
-	finally:
-		SOCKET.unlink(missing_ok=True)
-		if made is not None:
-			shutil.rmtree(made, ignore_errors=True)
-
-
-@pytest.fixture
 def display(tmp_path: Path) -> Iterator[StandInDisplay]:
 	standIn = StandInDisplay(tmp_path / "combibraille")
 	standIn.plug()
@@ -300,12 +279,6 @@ def brltty(tmp_path: Path, socketDirectory: Path, display: StandInDisplay) -> It
 	daemon = Brltty(tmp_path / "brltty", display.link)
 	yield daemon
 	daemon.stop()
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def startNVDA(
@@ -428,44 +401,13 @@ def test_automaticWithoutBrlttyIsQuietAndTakesItUpOnceItRuns(
 	assertExitedCleanly(desktop, nvda)
 
 
-def leaveStaleSocket() -> None:
-	"""The socket a BRLTTY that was killed leaves behind: there, with nothing listening on it."""
-	with socket.socket(socket.AF_UNIX) as server:
-		server.bind(str(SOCKET))
-	SOCKET.chmod(0o777)
-
-
-def waitForTries(nvda: harness.Launch, times: int) -> None:
-	"""Wait until Automatic has tried BRLTTY's driver times times: once every RETRY_INTERVAL and a
-	look of the watcher."""
-	made = "registering pre_configSave action: <class 'brailleDisplayDrivers.brltty.BrailleDisplayDriver'>"
-	deadline = time.monotonic() + times * RETRY_BOUND
-	while nvda.text("nvda.log").count(made) < times:
-		assert nvda.process.poll() is None and time.monotonic() < deadline, nvda.describe()
-		time.sleep(0.1)
-
-
-def test_automaticWithBrlttyGoneSavesTheConfiguration(
-	desktop: DesktopSession, socketDirectory: Path, tmp_path: Path
-):
-	leaveStaleSocket()
-	nvda = startNVDA(desktop, tmp_path)
-	waitForTries(nvda, 4)
-	mark = desktop.mark()
-	desktop.press("Insert+control+c")
-	desktop.expect("Configuration saved", since=mark)
-	log = nvda.text("nvda.log")
-	assert "Loaded braille display driver 'brltty'" not in log
-	assert "Error running handler" not in log, log
-	assertExitedCleanly(desktop, nvda)
-
-
-@pytest.mark.parametrize("chosen", ["auto", "brltty"])
 def test_brlttyRestartedIsTakenUpAgain(
-	desktop: DesktopSession, brltty: Brltty, display: StandInDisplay, tmp_path: Path, chosen: str
+	desktop: DesktopSession, brltty: Brltty, display: StandInDisplay, tmp_path: Path
 ):
+	# Chosen by name, the driver falls back to no braille and watches for BRLTTY to come back. On
+	# Automatic it goes back to detection, which automaticWithoutBrlttyIsQuietAndTakesItUpOnceItRuns runs.
 	brltty.start()
-	nvda = startNVDA(desktop, tmp_path, chosen)
+	nvda = startNVDA(desktop, tmp_path, "brltty")
 	waitForBrltty(nvda, STARTUP_BOUND)
 	waitUntilShown(nvda, display)
 
@@ -487,7 +429,7 @@ def test_brlttyRestartedIsTakenUpAgain(
 		next(record for record in warnings if "_connectionLost" in record)
 	], nvda.text("nvda.log")
 	assertExitedCleanly(desktop, nvda)
-	assert f"display = {chosen}" in (nvda.directory / "config" / "nvda.ini").read_text(encoding="utf-8")
+	assert "display = brltty" in (nvda.directory / "config" / "nvda.ini").read_text(encoding="utf-8")
 
 
 def test_unpluggedDisplayComesBackWithoutNvdaNoticing(

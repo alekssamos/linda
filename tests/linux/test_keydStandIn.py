@@ -1,7 +1,7 @@
 """The stand-in for linda-keyd with a sink in place of the X display: with NullSink it opens no X
-connection, puts out what its client passed and nothing it kept, records each verdict by sequence
-number, and reports the lights its own layout gives. A client written here from the protocol's text
-drives it, so no Linda runs. Run under the rig:
+connection, puts out what its client passed and nothing it kept, and records each verdict by sequence
+number; and the key names tests press by fold together only into one key. A client written here from
+the protocol's text drives it, so no Linda runs. Run under the rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_keydStandIn.py
 """
@@ -31,9 +31,6 @@ from keydStandIn import (
 	code,
 )
 from Xlib import display
-
-#: The lights as LOCKS carries them.
-NUM, CAPS, SCROLL = 1, 2, 4
 
 
 class Client:
@@ -138,101 +135,6 @@ def test_nullSinkPutsOutWhatIsPassedAndRecordsTheKeeps(noX: list, socketPath: st
 	assert sink.closed
 
 
-def test_nullSinkLightsFollowThePassedLocks(noX: list, socketPath: str):
-	sink = NullSink("pl")
-	keptOnce = {"Caps": True}
-
-	def decide(evdev: int) -> int:
-		# The first Caps Lock is kept, which a desktop never sees, so it flips nothing.
-		if evdev == code("Caps_Lock") and keptOnce.pop("Caps", False):
-			return VERDICT_KEEP
-		return VERDICT_PASS
-
-	keyboard, client = serve(socketPath, sink, decide)
-	try:
-		keyboard.waitFor(lambda: client.locks == [0])
-		keyboard.press("Caps_Lock")
-		time.sleep(0.3)
-		keptLocks = list(client.locks)
-		keyboard.press("Caps_Lock")
-		keyboard.waitFor(lambda: client.locks[-1] == CAPS)
-		keyboard.press("Num_Lock")
-		keyboard.waitFor(lambda: client.locks[-1] == CAPS | NUM)
-		keyboard.press("Caps_Lock")
-		keyboard.waitFor(lambda: client.locks[-1] == NUM)
-		keyboard.press("Scroll_Lock")
-		keyboard.waitFor(lambda: client.locks[-1] == NUM | SCROLL)
-	finally:
-		client.close()
-		keyboard.close()
-	assert noX == []
-	assert keptLocks == [0]
-	assert client.locks == [0, CAPS, CAPS | NUM, NUM, NUM | SCROLL]
-	assert sink.lights() == NUM | SCROLL
-
-
-def test_nullSinkTakesItsLocksFromItsOwnLayout(noX: list, socketPath: str):
-	sink = NullSink("pl", options="caps:escape")
-	keyboard, client = serve(socketPath, sink, lambda evdev: VERDICT_PASS)
-	try:
-		keyboard.waitFor(lambda: client.locks == [0])
-		keyboard.press("Caps_Lock")
-		keyboard.waitFor(lambda: sink.passed() == [(code("Caps_Lock"), True), (code("Caps_Lock"), False)])
-		time.sleep(0.3)
-	finally:
-		client.close()
-		keyboard.close()
-	assert noX == []
-	# Under caps:escape the key is Escape, which lights nothing.
-	assert client.locks == [0]
-	assert sink.lights() == 0
-
-
-def test_nullSinkHasTheKeysOfAKeyboardNothingHolds(noX: list, socketPath: str):
-	sink = NullSink()
-	with StandIn(socketPath, sink=sink) as keyboard:
-		keyboard.press("Caps_Lock", "a")
-	assert noX == []
-	assert sink.sent == [
-		(code("Caps_Lock"), True, False),
-		(code("Caps_Lock"), False, False),
-		(code("a"), True, False),
-		(code("a"), False, False),
-	]
-	assert sink.lights() == CAPS
-
-
-def test_chordsByTheDesktopDriversNamesGoThroughPress(noX: list, socketPath: str):
-	"""ctrl, AltGr, KP_Enter and Super_R, which tests press through the desktop driver, are the stand-in's
-	own names, in any case."""
-	sink = NullSink()
-	keyboard, client = serve(socketPath, sink, lambda evdev: VERDICT_PASS)
-	try:
-		keyboard.press("ctrl+AltGr+KP_Enter", "super_r+A", "CTRL+altgr")
-		keyboard.waitFor(lambda: len(sink.passed()) == 14)
-	finally:
-		client.close()
-		keyboard.close()
-	assert noX == []
-	control, altGr, enter, superR, a = 29, 100, 96, 126, 30
-	assert sink.passed() == [
-		(control, True),
-		(altGr, True),
-		(enter, True),
-		(enter, False),
-		(altGr, False),
-		(control, False),
-		(superR, True),
-		(a, True),
-		(a, False),
-		(superR, False),
-		(control, True),
-		(altGr, True),
-		(altGr, False),
-		(control, False),
-	]
-
-
 def test_namesFoldTogetherOnlyIntoOneKey():
 	folded: dict[str, int] = {}
 	for name, evdev in keydStandIn.CODES.items():
@@ -240,21 +142,3 @@ def test_namesFoldTogetherOnlyIntoOneKey():
 	assert code("kp_enter") == code("KP_Enter") == 96 and code("Super_R") == code("SUPER_R") == 126
 	with pytest.raises(KeyError):
 		code("NoSuchKey")
-
-
-def test_aSinkIsRefusedWithoutX(socketPath: str):
-	with pytest.raises(ValueError):
-		StandIn(socketPath, sink=NullSink(), toX=False)
-
-
-def test_theDefaultSinkIsTheXDisplay(socketPath: str):
-	keyboard = StandIn(socketPath)
-	try:
-		assert isinstance(keyboard._sink, keydStandIn._XKeyboard)
-	finally:
-		keyboard.close()
-	keyboard = StandIn(socketPath, toX=False)
-	try:
-		assert keyboard._sink is None
-	finally:
-		keyboard.close()

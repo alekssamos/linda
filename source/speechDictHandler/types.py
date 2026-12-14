@@ -150,13 +150,9 @@ class SpeechDictEntry:
 			case EntryType.END_OF_WORD:
 				tempPattern = rf"(?<=\w){engine.escape(self.pattern)}\b"
 			case EntryType.UNIX:
-				# fnmatch.translate appends \Z to the end of the pattern; discard that anchor.
-				translated = fnmatch.translate(self.pattern)
-				suffix = r"\Z"
-				if translated.endswith(suffix):
-					tempPattern = translated.removesuffix(suffix)
-				else:
-					tempPattern = translated
+				# fnmatch.translate appends \Z to the end of the pattern, or from Python 3.14 \z; discard that
+				# anchor. Linda: the pattern ends with the group translate wraps it in, never with either.
+				tempPattern = fnmatch.translate(self.pattern).removesuffix(r"\Z").removesuffix(r"\z")
 			case _:
 				tempPattern = engine.escape(self.pattern)
 				self.type = EntryType.ANYWHERE  # Ensure sane values.

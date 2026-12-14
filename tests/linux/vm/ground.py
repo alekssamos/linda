@@ -6,17 +6,13 @@ own (with cases/NAME.nix, if there is one, as a NixOS module added to its guest)
 machine. Everything that happens in the guest is stamped with the guest's CLOCK_MONOTONIC, which
 Ground.mark reads, so a test asks for what happened after a mark.
 
-A case whose name begins wlGnome, wlSway or wlPlasma boots that desktop's guest instead of the X one
-(default.nix). A version may come before the desktop's name, as wl49, wl50, wl65 or wl66, and choose
-the release the guest is built from: wl49GnomeLinda boots GNOME 49 from nixpkgs 25.11, in the guest
-a wlGnome case boots. Such a guest says how to wait for it in /etc/ground/guest.json, as GUEST
-describes, and the X guest has no such file: without it everything here is as the X session needs it.
+A case whose name begins wlGnome or wlPlasma boots that desktop's guest instead of the X one
+(default.nix). Such a guest says how to wait for it in /etc/ground/guest.json, as GUEST describes, and the X guest has no such file: without it everything here is as the X session needs it.
 
 Keys come two ways. Ground.press sends QEMU's own key events, which reach the guest kernel as the
-emulated keyboard's; names are QEMU's sendkey names, as "insert-t", "f10", "ret". Ground.keyboard
-makes a fake keyboard inside the guest through its uinput, and Ground.uhidKeyboard one through its
-uhid, which the key capture helper takes as it takes a plugged-in keyboard; names are evdev's, as
-"KEY_T".
+emulated keyboard's; names are QEMU's sendkey names, as "insert-t", "f10", "ret". Ground.uhidKeyboard
+makes a fake keyboard inside the guest through its uhid, which the key capture helper takes as it takes
+a plugged-in keyboard; names are evdev's, as "KEY_T".
 
 linda-keyd, the key capture helper, runs in a guest whose cases/NAME.nix imports keyd.nix. Its
 client in a test is guest/keydClient.py, which Ground.keydClient starts as the test needs it, and
@@ -65,7 +61,7 @@ TRANSCRIPT = f"{LINDA_DIRECTORY}/transcript.jsonl"
 WINDOW_TITLE = "Ground window"
 USER = "alice"
 
-#: Linda's settings in every test, as tests/linux/test_keys.py has them, before a test's own.
+#: Linda's settings in every test, as configText in tests/linux/keySession.py has them, before a test's own.
 BASE_SETTINGS = {
 	"general": {
 		"language": "en",
@@ -124,16 +120,17 @@ def unitName(prefix: str, name: str) -> str:
 
 
 class FakeKeyboard:
-	"""A keyboard made in the guest through uinput or uhid, by guest/fakeKeyboard.py running as root."""
+	"""A keyboard made in the guest through uhid, by guest/fakeKeyboard.py running as root."""
 
-	def __init__(self, ground: "Ground", name: str, kind: str = "uinput", *, started: bool = False) -> None:
-		"""started says the keyboard is made and served already, by guest/poke.py race."""
+	def __init__(self, ground: "Ground", name: str, *, started: bool = False) -> None:
+		"""started says the keyboard is made and served already, as wl/lindaAcceptance.py's pointer
+		keyboard is."""
 		self.ground = ground
 		self.name = name
 		self.unit = unitName("ground-keyboard-", name)
 		if not started:
 			ground.machine.succeed(
-				f"systemd-run --collect --unit={self.unit} ground-keyboard serve {shlex.quote(name)} {kind}"
+				f"systemd-run --collect --unit={self.unit} ground-keyboard serve {shlex.quote(name)}"
 			)
 		ready = shlex.quote(f"{GROUND}/keyboards/{name}.ready")
 		ground.waitFor(lambda: ground.machine.execute(f"test -e {ready}")[0] == 0, f"the keyboard {name}")
@@ -224,12 +221,9 @@ class KeydClient:
 	def stop(self) -> None:
 		self.call("stop")
 
-	def verdicts(self, default: object = "pass", **keys: object) -> None:
-		"""How the client answers each press: "pass", "keep", "never", or {"after": S, "keep": B}."""
+	def verdicts(self, default: str = "pass", **keys: str) -> None:
+		"""How the client answers each press: "pass" or "keep"."""
 		self.call("verdicts", default=default, keys=keys)
-
-	def heartbeats(self, on: bool) -> None:
-		self.call("heartbeats", on=on)
 
 	@property
 	def pid(self) -> int:
@@ -293,7 +287,6 @@ class Ground:
 		self.linda = linda
 		self.transcriptRecords = _loadFile("_transcriptRecords", transcriptRecords)
 		self.lindaStarted = False
-		self.keyboards: list[FakeKeyboard] = []
 		#: GUEST's contents in a Wayland guest, None in the X one.
 		self.guest: dict | None = None
 		#: Seconds on the host's clock from starting the guest to each step of its start, by name.
@@ -401,15 +394,6 @@ class Ground:
 		"""Run a short command in the X session as its user, and answer how it ended."""
 		answer = self.session({"op": "run", "argv": list(argv), "timeout": timeout})
 		return subprocess.CompletedProcess(argv, answer["returncode"], answer["stdout"], answer["stderr"])
-
-	def xinputDevice(self, name: str, kind: str = "keyboard") -> str | None:
-		"""The X server's number for its slave keyboard, or with kind "pointer" its slave pointer, named
-		name; None when it has none attached to a master. The virtual keyboard is both once it carries the
-		wheel of consumer controls, under one name, which xinput refuses; its "keyboard:" and "pointer:"
-		prefixes tell them apart, but find only a device attached to a master, and query-state takes no
-		prefix at all, so the number is what xinput is given."""
-		result = self.run(["xinput", "list", "--id-only", f"{kind}:{name}"])
-		return result.stdout.strip() if result.returncode == 0 else None
 
 	def running(self, name: str) -> bool:
 		return self.session({"op": "status", "name": name})["returncode"] is None
@@ -672,12 +656,6 @@ class Ground:
 		"""Type text on the emulated keyboard, one key at a time."""
 		self.machine.send_chars(text)
 
-	def keyboard(self, name: str, kind: str = "uinput") -> FakeKeyboard:
-		"""Make a fake keyboard in the guest, ready once the kernel and the X server both have it."""
-		keyboard = FakeKeyboard(self, name, kind)
-		self.keyboards.append(keyboard)
-		return keyboard
-
 	def qemuKey(self, key: str, down: bool) -> None:
 		"""Press or release one key on QEMU's own keyboard, by its QKeyCode name, as "shift": unlike
 		press, which always releases, a key can be left down."""
@@ -695,8 +673,9 @@ class Ground:
 		self.waitForDisplayDevice(USB_KEYBOARD, change="removed")
 
 	def uhidKeyboard(self, name: str) -> FakeKeyboard:
-		"""Make a keyboard through the guest's uhid, which the key capture helper takes."""
-		return self.keyboard(name, "uhid")
+		"""Make a keyboard through the guest's uhid, which the key capture helper takes, ready once the
+		kernel and the X server, or the compositor, both have it."""
+		return FakeKeyboard(self, name)
 
 	# The key capture helper.
 

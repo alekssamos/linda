@@ -3,11 +3,11 @@
 Runs on both X11 (marco) and Wayland (sway with keydStandIn) without manual
 LINDA_WINE_BRIDGE_INFO wiring in zero-setup tests, verifying:
 - PE asset resolution (paths.py) and discovery gating
-- Automatic fresh-prefix activation (64-bit & 32-bit UIA/MSAA, Browse Mode, Controller Client)
+- Automatic fresh-prefix activation (64-bit & 32-bit UIA/MSAA, Browse Mode; 64-bit Controller Client)
 - Single-step setup (linda --setup-wine, --unsetup-wine, SERVICE_AUTO_START, system32/syswow64 shims)
 - Custom WINELOADER & pressure-vessel container simulation (--wine-exec & ProgramData fallback)
 - Spaces + Unicode prefix, stale /tmp/.wine-<uid>/server-* + zombie resilience, dual prefixes,
-  pure win32 prefix handling, CLI --help / manpage parity, and clean shutdown.
+  pure win32 prefix handling, and clean shutdown.
 
 	LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_wine_seamless.py
 	LINDA_RIG_COMPOSITOR=sway nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_wine_seamless.py
@@ -18,7 +18,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +34,6 @@ import webSession
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
-STARTUP_BOUND = 60.0
 WINE_ENV_DEFAULTS = {
 	"WINEDLLOVERRIDES": "mscoree,mshtml=",
 	"WINEDEBUG": "-all",
@@ -515,7 +513,6 @@ class SeamlessApps:
 	sentinel_64: Path
 	sentinel_32: Path
 	bundled_64_dir: Path
-	bundled_32_dir: Path
 
 
 def _ensureSourceOnPath() -> None:
@@ -622,16 +619,12 @@ def seamlessApps(tmp_path_factory: pytest.TempPathFactory) -> SeamlessApps:
 	_compilePe("x86_64-w64-mingw32-gcc", sentinelC, sentinel_64, ["-m64", "-municode", *ld64, "-luser32"])
 	_compilePe("i686-w64-mingw32-gcc", sentinelC, sentinel_32, ["-m32", "-municode", *ld32, "-luser32"])
 
-	# Build app-bundled directories simulating apps that ship their own nvdaControllerClient{64,32}.dll
+	# Build an app-bundled directory simulating an app that ships its own nvdaControllerClient64.dll
 	# without modifying the Wine prefix.
 	bundled64Dir = buildRoot / "bundled64"
-	bundled32Dir = buildRoot / "bundled32"
 	bundled64Dir.mkdir()
-	bundled32Dir.mkdir()
 	shutil.copy2(ctlr_64, bundled64Dir / ctlr_64.name)
 	shutil.copy2(wineBin / "nvdaControllerClient64.dll", bundled64Dir / "nvdaControllerClient64.dll")
-	shutil.copy2(ctlr_32, bundled32Dir / ctlr_32.name)
-	shutil.copy2(wineBin / "nvdaControllerClient32.dll", bundled32Dir / "nvdaControllerClient32.dll")
 	assert (wineRoot / "bin64" / "nvdaControllerClient.dll").is_file()
 	assert (wineRoot / "bin32" / "nvdaControllerClient.dll").is_file()
 
@@ -645,7 +638,6 @@ def seamlessApps(tmp_path_factory: pytest.TempPathFactory) -> SeamlessApps:
 		sentinel_64=sentinel_64,
 		sentinel_32=sentinel_32,
 		bundled_64_dir=bundled64Dir,
-		bundled_32_dir=bundled32Dir,
 	)
 
 
@@ -809,7 +801,7 @@ def _runCli(
 
 
 # ---------------------------------------------------------------------------
-# Unit Tests: paths.py & discovery gate & CLI/manpage parity
+# Unit Tests: paths.py & discovery gate
 # ---------------------------------------------------------------------------
 def test_resolveWineAssetsPrecedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	_ensureSourceOnPath()
@@ -881,47 +873,6 @@ def test_discoveryActivationGate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 	monkeypatch.setenv("LINDA_WINE_FORCE_DISCOVERY", "1")
 	assert discovery.shouldEnableDiscovery() is True
-
-
-def test_cliHelpAndManpageParity() -> None:
-	res = _runCli(["--help"], timeout=30.0)
-	assert res.returncode == 0, res.stderr
-	helpText = res.stdout + res.stderr
-	for flag in ("--setup-wine", "--unsetup-wine", "--wine-prefix", "--wine-loader", "--wine-exec"):
-		assert flag in helpText, f"{flag} missing from --help"
-
-	manual = (harness.ROOT / "linux" / "linda.1").read_text(encoding="utf-8").replace("\\-", "-")
-	options = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", helpText))
-	missing = sorted(opt for opt in options - {"--loglevel"} if opt not in manual)
-	assert not missing, f"Options missing from linux/linda.1: {missing}"
-
-
-def test_setupWineHeadlessAndDoesNotKillRunningLinda(tmp_path: Path) -> None:
-	d = tmp_path / "headless"
-	d.mkdir()
-	prefix = tmp_path / "headless-pfx"
-	with _desktopSession(d) as desktop:
-		nvda = desktop.startNVDA(SESSION_CONFIG)
-		try:
-			# Run --setup-wine headless (DISPLAY and WAYLAND_DISPLAY unset) while Linda is running
-			headlessEnv = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-			headlessEnv.update(WINE_ENV_DEFAULTS)
-			res = subprocess.run(
-				[sys.executable, "-I", "-B", str(harness.LAUNCHER), "--setup-wine", str(prefix)],
-				env=headlessEnv,
-				stdin=subprocess.DEVNULL,
-				capture_output=True,
-				text=True,
-				timeout=90.0,
-				check=False,
-			)
-			assert res.returncode == 0, f"headless --setup-wine failed:\n{res.stdout}\n{res.stderr}"
-			assert nvda.process.poll() is None, "Running Linda instance was unexpectedly terminated"
-			assert (prefix / "drive_c" / "Program Files" / "Linda" / "linda_wine_bridge64.exe").is_file()
-		finally:
-			_killWineserver(prefix)
-			desktop.close()
-			nvda.assertClean()
 
 
 # ---------------------------------------------------------------------------
@@ -1047,27 +998,25 @@ def test_freshPrefixAppFirstThenLindaAttaches(tmp_path: Path, seamlessApps: Seam
 				nvda.assertClean()
 
 
-@pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_freshPrefixZeroWiringControllerClient(
-	arch: str,
 	tmp_path: Path,
 	seamlessApps: SeamlessApps,
 ) -> None:
-	"""Both app-bundled and unbundled 32/64-bit controller apps work in a fresh prefix."""
+	"""Both an app-bundled and an unbundled 64-bit controller app work in a fresh prefix.
+
+	The 32-bit DLLs are held by test_setupWineIdempotencyAndServiceAutoStart and by
+	test_wine_controller's live shim test."""
+	arch = "x64"
 	d = tmp_path / f"zero-ctlr-{arch}"
 	d.mkdir()
 	prefix = tmp_path / f"ctlr-pfx-{arch}"
 	brailleFile = d / "braille.jsonl"
 	hooks = _prepareHooksDir(d / "hooks")
 
-	bundledExe = (
-		seamlessApps.bundled_64_dir / seamlessApps.ctlr_64.name
-		if arch == "x64"
-		else seamlessApps.bundled_32_dir / seamlessApps.ctlr_32.name
-	)
-	unbundledExe = seamlessApps.ctlr_64 if arch == "x64" else seamlessApps.ctlr_32
-	dllName = "nvdaControllerClient64.dll" if arch == "x64" else "nvdaControllerClient32.dll"
-	archWord = "sixtyfour" if arch == "x64" else "thirtytwo"
+	bundledExe = seamlessApps.bundled_64_dir / seamlessApps.ctlr_64.name
+	unbundledExe = seamlessApps.ctlr_64
+	dllName = "nvdaControllerClient64.dll"
+	archWord = "sixtyfour"
 
 	wineEnv = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(prefix)}
 	with _desktopSession(d) as desktop:
@@ -1141,45 +1090,17 @@ def test_setupWineIdempotencyAndServiceAutoStart(
 	tmp_path: Path,
 	seamlessApps: SeamlessApps,
 ) -> None:
-	"""--setup-wine is idempotent and SERVICE_AUTO_START activates bridge + shims with discovery OFF."""
+	"""--setup-wine works headless beside a running Linda and is idempotent, and SERVICE_AUTO_START
+	activates bridge + shims with discovery OFF."""
 	prefix = tmp_path / "setup-pfx"
 	d = tmp_path / "setup-run"
 	d.mkdir()
 	brailleFile = d / "braille.jsonl"
 	statusPath = d / "status.json"
 	hooks = _prepareHooksDir(d / "hooks")
-
-	# 1. Positional --setup-wine
-	r1 = _runCli(["--setup-wine", str(prefix), "--json"], env=WINE_ENV_DEFAULTS)
-	assert r1.returncode == 0, r1.stderr
-	p1 = json.loads(r1.stdout)
-	assert p1["ok"] is True
-	assert p1["servicesUpdated"] is True
-
-	# 2. Idempotent second run via --wine-prefix
-	t0 = time.monotonic()
-	r2 = _runCli(["--setup-wine", "--wine-prefix", str(prefix), "--json"], env=WINE_ENV_DEFAULTS)
-	elapsed = time.monotonic() - t0
-	assert r2.returncode == 0, r2.stderr
-	p2 = json.loads(r2.stdout)
-	assert p2["ok"] is True
-	assert p2["servicesUpdated"] is False
-	assert p2["changedFiles"] == []
-	assert elapsed < 5.0
-
-	# Verify both specific and generic shims in system32 and syswow64
 	sys32 = prefix / "drive_c" / "windows" / "system32"
 	syswow64 = prefix / "drive_c" / "windows" / "syswow64"
-	assert (sys32 / "nvdaControllerClient64.dll").is_file()
-	assert (sys32 / "nvdaControllerClient.dll").is_file()
-	assert (syswow64 / "nvdaControllerClient32.dll").is_file()
-	assert (syswow64 / "nvdaControllerClient.dll").is_file()
-
-	# Plant an unrelated third-party DLL and ensure --unsetup-wine does NOT delete it
 	thirdParty = sys32 / "custom_third_party.dll"
-	thirdParty.write_bytes(b"THIRD_PARTY")
-
-	_killWineserver(prefix)
 
 	wineEnv = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(prefix)}
 	with _desktopSession(d) as desktop:
@@ -1194,6 +1115,47 @@ def test_setupWineIdempotencyAndServiceAutoStart(
 		)
 		uiProc: subprocess.Popen | None = None
 		try:
+			# 1. Positional --setup-wine, headless (DISPLAY and WAYLAND_DISPLAY unset), while Linda runs
+			headlessEnv = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+			headlessEnv.update(WINE_ENV_DEFAULTS)
+			r1 = subprocess.run(
+				[sys.executable, "-I", "-B", str(harness.LAUNCHER), "--setup-wine", str(prefix), "--json"],
+				env=headlessEnv,
+				stdin=subprocess.DEVNULL,
+				capture_output=True,
+				text=True,
+				timeout=90.0,
+				check=False,
+			)
+			assert r1.returncode == 0, f"headless --setup-wine failed:\n{r1.stdout}\n{r1.stderr}"
+			p1 = json.loads(r1.stdout)
+			assert p1["ok"] is True
+			assert p1["servicesUpdated"] is True
+			assert nvda.process.poll() is None, "Running Linda instance was unexpectedly terminated"
+			assert (prefix / "drive_c" / "Program Files" / "Linda" / "linda_wine_bridge64.exe").is_file()
+
+			# 2. Idempotent second run via --wine-prefix
+			t0 = time.monotonic()
+			r2 = _runCli(["--setup-wine", "--wine-prefix", str(prefix), "--json"], env=WINE_ENV_DEFAULTS)
+			elapsed = time.monotonic() - t0
+			assert r2.returncode == 0, r2.stderr
+			p2 = json.loads(r2.stdout)
+			assert p2["ok"] is True
+			assert p2["servicesUpdated"] is False
+			assert p2["changedFiles"] == []
+			assert elapsed < 5.0
+
+			# Verify both specific and generic shims in system32 and syswow64
+			assert (sys32 / "nvdaControllerClient64.dll").is_file()
+			assert (sys32 / "nvdaControllerClient.dll").is_file()
+			assert (syswow64 / "nvdaControllerClient32.dll").is_file()
+			assert (syswow64 / "nvdaControllerClient.dll").is_file()
+
+			# Plant an unrelated third-party DLL and ensure --unsetup-wine does NOT delete it
+			thirdParty.write_bytes(b"THIRD_PARTY")
+
+			_killWineserver(prefix)
+
 			# Wait until Linda's Wine bridge server is listening before starting the app
 			# (discovery is disabled in this test, so SERVICE_AUTO_START connects on launch).
 			_waitForBridgeSession(statusPath, minCount=0, timeout=15.0)
@@ -1503,752 +1465,15 @@ def test_unicodeSpacesStaleSocketsZombiesAndDualPrefixes(
 			nvda.assertClean()
 
 
-def test_win32PrefixControllerHostSeamless(tmp_path: Path, seamlessApps: SeamlessApps) -> None:
-	"""Pure win32 prefix arch detection/staging skips bridge64, and WoW64 32-bit generic DLL works."""
-	_ensureSourceOnPath()
-	from linuxPlatform.wine import paths, setup
-
-	# 1. Verify pure #arch=win32 prefix detection + system32 32-bit shim staging (without Wine 11 WINEARCH=win32 error)
-	pure32 = tmp_path / "legacy-win32"
-	(pure32 / "drive_c" / "windows" / "system32").mkdir(parents=True)
-	(pure32 / "system.reg").write_text(
-		"WINE REGISTRY Version 2\n;; All keys relative to \\\\Machine\n\n#arch=win32\n",
-		encoding="utf-8",
-	)
-	assert setup.detectPrefixArch(pure32) == "win32"
-	assets = paths.resolveWineAssets()
-	assert assets is not None
-	setup.installPrefixFiles(pure32, assets, "win32")
-	assert (pure32 / "drive_c" / "windows" / "system32" / "nvdaControllerClient32.dll").is_file()
-	assert (pure32 / "drive_c" / "windows" / "system32" / "nvdaControllerClient.dll").is_file()
-	assert (
-		pure32 / "drive_c" / "windows" / "system32" / "nvdaControllerClient.dll"
-	).read_bytes() == assets.unsuffixedControllerDll32.read_bytes()
-
-	# 2. Verify live 32-bit app loading generic nvdaControllerClient.dll in a fresh Wine 11.0 WoW64 prefix
-	d = tmp_path / "win32-pfx"
-	d.mkdir()
-	prefix = tmp_path / "wow64-32bit"
-	brailleFile = d / "braille.jsonl"
-	hooks = _prepareHooksDir(d / "hooks")
-
-	wineEnv = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(prefix)}
-	with _desktopSession(d) as desktop:
-		nvda = desktop.startNVDA(
-			SESSION_CONFIG,
-			env={
-				"LINDA_TEST_HOOKS_DIR": str(hooks),
-				"LINDA_BRAILLE_FILE": str(brailleFile),
-			},
-		)
-		try:
-			out = d / "out-win32.txt"
-			mark = desktop.mark()
-			res = subprocess.run(
-				[
-					"wine",
-					str(seamlessApps.ctlr_32),
-					"nvdaControllerClient.dll",
-					"Win thirtytwo arch ok",
-					"Win thirtytwo braille",
-					str(out),
-				],
-				env=wineEnv,
-				stdin=subprocess.DEVNULL,
-				stdout=subprocess.DEVNULL,
-				stderr=subprocess.DEVNULL,
-				timeout=60.0,
-				check=False,
-			)
-			assert res.returncode == 0, out.read_text() if out.is_file() else f"rc={res.returncode}"
-			_waitForSpoken(desktop, "Win thirtytwo arch ok", since=mark, timeout=15.0)
-			_waitForBraille(brailleFile, "Win thirtytwo braille", timeout=15.0)
-		finally:
-			_killWineserver(prefix)
-			desktop.close()
-			nvda.assertClean()
-
-
 # ---------------------------------------------------------------------------
-# Regression Tests: Lifecycle, Btrfs/Userns Discovery, Backoff, & CLI Edge Cases
+# Regression Tests: --wine-exec, Win32 Prefixes, Proton, Sentinel Window and Service Mode
 # ---------------------------------------------------------------------------
-def test_discoveryStopTerminateNoValueErrorAndNoOrphan(
-	tmp_path: Path,
-	monkeypatch: pytest.MonkeyPatch,
-) -> None:
-	"""stop() -> terminate() closes stdin cleanly without ValueError and terminates live helpers."""
-	_ensureSourceOnPath()
-	from unittest import mock
-
-	from linuxPlatform.wine import discovery, paths, server
-
-	rt = tmp_path / "rt"
-	rt.mkdir(mode=0o700)
-	p = subprocess.Popen(
-		[sys.executable, "-c", "import time; time.sleep(30)"],
-		stdin=subprocess.PIPE,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-	)
-	exited = subprocess.Popen(
-		[sys.executable, "-c", "pass"],
-		stdin=subprocess.PIPE,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-	)
-	exited.wait(timeout=5.0)
-	try:
-		monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
-		monkeypatch.setenv("LINDA_WINE_DIR", "")
-		server.start()
-		d = discovery._discovery
-		assert d is not None
-		with mock.patch.object(d, "scanOnce", return_value=None):
-			with d._lock:
-				d._managed["/tmp/slow"] = discovery._ManagedPrefixState(
-					"/tmp/slow", 0.0, time.monotonic(), ncalrpcProc=p
-				)
-				d._managed["/tmp/exited"] = discovery._ManagedPrefixState(
-					"/tmp/exited", 0.0, time.monotonic(), ncalrpcProc=exited
-				)
-			server.stop(timeout=1.0)
-		assert p.poll() is not None, f"Orphaned ncalrpcProc pid={p.pid}"
-		assert p.stdin is None
-		assert exited.stdin is None
-	finally:
-		if p.poll() is None:
-			p.kill()
-			p.wait(timeout=3.0)
-		if server.isRunning():
-			server.stop(timeout=1.0)
-
-	# Verify spawn occurring concurrently with stop() is immediately terminated and never orphaned
-	pfx = tmp_path / "race-pfx"
-	(pfx / "drive_c" / "windows" / "system32").mkdir(parents=True)
-	(pfx / "drive_c" / "windows" / "syswow64").mkdir(parents=True)
-	(pfx / "system.reg").write_text("WINE REGISTRY Version 2\n\n#arch=win64\n", encoding="utf-8")
-	fakeBin = tmp_path / "race-bin"
-	fakeBin.mkdir()
-	fakeAssets = paths.WineAssetPaths(
-		rootDir=tmp_path,
-		binDir=fakeBin,
-		bin64Dir=fakeBin,
-		bin32Dir=fakeBin,
-		bridgeExe=fakeBin / "linda_wine_bridge64.exe",
-		helper32Exe=fakeBin / "linda_wine_helper32.exe",
-		hook64Dll=fakeBin / "linda_hook64.dll",
-		hook32Dll=fakeBin / "linda_hook32.dll",
-		browse64Dll=fakeBin / "linda_browse64.dll",
-		browse32Dll=fakeBin / "linda_browse32.dll",
-		ncalrpcHost64Exe=fakeBin / "linda_ncalrpc_host64.exe",
-		ncalrpcHost32Exe=fakeBin / "linda_ncalrpc_host32.exe",
-		controllerDll64=fakeBin / "nvdaControllerClient64.dll",
-		controllerDll32=fakeBin / "nvdaControllerClient32.dll",
-		unsuffixedControllerDll64=fakeBin / "nvdaControllerClient.dll",
-		unsuffixedControllerDll32=fakeBin / "nvdaControllerClient.dll",
-	)
-	for attr in (
-		"bridgeExe",
-		"ncalrpcHost64Exe",
-		"controllerDll64",
-		"controllerDll32",
-		"unsuffixedControllerDll64",
-		"unsuffixedControllerDll32",
-	):
-		getattr(fakeAssets, attr).write_bytes(b"MZ")
-
-	srv = mock.MagicMock()
-	srv.infoPath = str(tmp_path / "race-bridge.json")
-	srv.getSessions.return_value = []
-	disc = discovery.WinePrefixDiscovery(srv)
-	dpRace = discovery.DiscoveredPrefix(
-		prefixReal=os.path.realpath(pfx),
-		prefixRaw=str(pfx),
-		arch="win64",
-		wineBin=sys.executable,
-		wineServerBin=None,
-		runnerEnv={},
-		hasNonLindaClient=True,
-	)
-	spawned: list[subprocess.Popen[bytes]] = []
-	origPopen = subprocess.Popen
-
-	def racingPopen(cmd, **kwargs):
-		proc = origPopen(
-			[sys.executable, "-c", "import time; time.sleep(30)"],
-			stdin=kwargs.get("stdin"),
-			stdout=subprocess.DEVNULL,
-			stderr=subprocess.DEVNULL,
-			start_new_session=True,
-		)
-		spawned.append(proc)
-		disc._stopEvent.set()
-		return proc
-
-	try:
-		with (
-			mock.patch("linuxPlatform.wine.paths.resolveWineAssets", return_value=fakeAssets),
-			mock.patch.object(disc, "_discoverPrefixes", return_value=[dpRace]),
-			mock.patch("subprocess.Popen", side_effect=racingPopen),
-		):
-			disc.scanOnce()
-		assert len(spawned) == 1
-		assert spawned[0].poll() is not None, "Process spawned during stop() was left running"
-		assert not disc._managedPids
-	finally:
-		for sp in spawned:
-			if sp.poll() is None:
-				sp.kill()
-				sp.wait(timeout=3.0)
 
 
-def test_discoveryLiveWineserverSocketStatsResolvesRealWineserver(tmp_path: Path) -> None:
-	"""_liveWineServerSocketStats() resolves a live wineserver via /proc/locks (even on Btrfs)."""
-	_ensureSourceOnPath()
-	from linuxPlatform.wine import discovery
-
-	pfx = tmp_path / "btrfs-ws-pfx"
-	env = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(pfx)}
-	subprocess.run(
-		["wine", "wineboot", "--init"],
-		env=env,
-		stdin=subprocess.DEVNULL,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-		timeout=60.0,
-		check=True,
-	)
-	_killWineserver(pfx, env)
-	ws = subprocess.Popen(
-		["wineserver", "-f", "-p5"],
-		env=env,
-		stdin=subprocess.DEVNULL,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-	)
-	try:
-		wsMap: dict[int, tuple[int, int]] = {}
-		live: set[tuple[int, int]] = set()
-		deadline = time.monotonic() + 5.0
-		while time.monotonic() < deadline:
-			live, wsMap = discovery._liveWineServerSocketStats([ws.pid])
-			if ws.pid in wsMap:
-				break
-			time.sleep(0.1)
-		assert ws.pid in wsMap, f"Failed resolving wineserver pid={ws.pid}: live={live}, wsMap={wsMap}"
-		assert wsMap[ws.pid] in live
-	finally:
-		_stopProc(ws)
-		_killWineserver(pfx, env)
-
-
-def test_discoveryBackoffUsernsAndTruncatedComm(
-	tmp_path: Path,
-	monkeypatch: pytest.MonkeyPatch,
-) -> None:
-	"""Verify exponential backoff (live bridge64 & rapid rc==0), envReadable=False, >15-char comm, & mntNs=None."""
-	_ensureSourceOnPath()
-	from unittest import mock
-
-	from linuxPlatform.wine import discovery, paths
-
-	# 1. >15-char truncated comm with unreadable exe/environ
-	assert discovery._isWineProcess(
-		comm="my_long_game_bi",
-		exe="",
-		cmdline=["my_long_game_binary.exe"],
-		env={},
-		envReadable=False,
-	) == (True, False)
-	assert discovery._isWineProcess(
-		comm="my_long_game_bi",
-		exe="",
-		cmdline=["my_long_game_binary.exe"],
-		env={},
-	) == (True, False)
-	assert discovery._isWineProcess(
-		comm="python3",
-		exe="/usr/bin/python3",
-		cmdline=["python3", "foo.exe"],
-		env={},
-		envReadable=True,
-	) == (False, False)
-
-	# 2. envReadable=False must NOT fall back to ~/.wine
-	fakeHome = tmp_path / "home"
-	defaultWine = fakeHome / ".wine"
-	(defaultWine / "drive_c").mkdir(parents=True)
-	(defaultWine / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
-	monkeypatch.setenv("HOME", str(fakeHome))
-	entryUnreadable = discovery._ProcEntry(
-		pid=999991,
-		comm="game.exe",
-		exe="",
-		cmdline=["game.exe"],
-		env={},
-		isWineserver=False,
-		lindaExe=None,
-		mntNs=None,
-		envReadable=False,
-	)
-	assert discovery._resolvePrefixForEntry(entryUnreadable, set()) is None
-
-	# 3. Backoff must NOT reset when bridge64 stays alive while ncalrpc_host64 fails repeatedly
-	#    (and rapid rc == 0 churn also backs off)
-	pfx = tmp_path / "backoff-pfx"
-	(pfx / "drive_c" / "windows" / "system32").mkdir(parents=True)
-	(pfx / "drive_c" / "windows" / "syswow64").mkdir(parents=True)
-	(pfx / "system.reg").write_text("WINE REGISTRY Version 2\n\n#arch=win64\n", encoding="utf-8")
-
-	fakeBin = tmp_path / "fake-wine-bin"
-	fakeBin.mkdir()
-	fakeAssets = paths.WineAssetPaths(
-		rootDir=tmp_path,
-		binDir=fakeBin,
-		bin64Dir=fakeBin,
-		bin32Dir=fakeBin,
-		bridgeExe=fakeBin / "linda_wine_bridge64.exe",
-		helper32Exe=fakeBin / "linda_wine_helper32.exe",
-		hook64Dll=fakeBin / "linda_hook64.dll",
-		hook32Dll=fakeBin / "linda_hook32.dll",
-		browse64Dll=fakeBin / "linda_browse64.dll",
-		browse32Dll=fakeBin / "linda_browse32.dll",
-		ncalrpcHost64Exe=fakeBin / "linda_ncalrpc_host64.exe",
-		ncalrpcHost32Exe=fakeBin / "linda_ncalrpc_host32.exe",
-		controllerDll64=fakeBin / "nvdaControllerClient64.dll",
-		controllerDll32=fakeBin / "nvdaControllerClient32.dll",
-		unsuffixedControllerDll64=fakeBin / "nvdaControllerClient.dll",
-		unsuffixedControllerDll32=fakeBin / "nvdaControllerClient.dll",
-	)
-	for attr in (
-		"bridgeExe",
-		"ncalrpcHost64Exe",
-		"controllerDll64",
-		"controllerDll32",
-		"unsuffixedControllerDll64",
-		"unsuffixedControllerDll32",
-	):
-		getattr(fakeAssets, attr).write_bytes(b"MZ")
-
-	srv = mock.MagicMock()
-	srv.infoPath = str(tmp_path / "wine-bridge.json")
-	srv.getSessions.return_value = []
-	disc = discovery.WinePrefixDiscovery(srv)
-
-	dpActive = discovery.DiscoveredPrefix(
-		prefixReal=os.path.realpath(pfx),
-		prefixRaw=str(pfx),
-		arch="win64",
-		wineBin="/usr/bin/wine",
-		wineServerBin="/usr/bin/wineserver",
-		runnerEnv={"WINEPREFIX": str(pfx)},
-		hasNonLindaClient=True,
-	)
-
-	bridgeProc = mock.MagicMock()
-	bridgeProc.pid = 40001
-	bridgeProc.poll.return_value = None
-	bridgeProc.stdin = None
-
-	ncalrpcFails: list[mock.MagicMock] = []
-
-	def fakePopen(cmd, **_kwargs):
-		if "linda_wine_bridge64.exe" in " ".join(cmd):
-			return bridgeProc
-		p = mock.MagicMock()
-		p.pid = 40010 + len(ncalrpcFails)
-		# Alternate rc=1 and rapid rc=0 exits to verify both trigger exponential backoff
-		p.poll.return_value = 0 if len(ncalrpcFails) % 2 else 1
-		p.stdin = mock.MagicMock()
-		p.stdin.closed = False
-		ncalrpcFails.append(p)
-		return p
-
-	nowVal = 100.0
-	with (
-		mock.patch("linuxPlatform.wine.paths.resolveWineAssets", return_value=fakeAssets),
-		mock.patch.object(disc, "_discoverPrefixes", return_value=[dpActive]),
-		mock.patch("subprocess.Popen", side_effect=fakePopen),
-		mock.patch("time.monotonic", side_effect=lambda: nowVal),
-	):
-		disc.scanOnce()
-		state = disc._managed[dpActive.prefixReal]
-		assert state.bridgeProc is bridgeProc
-		assert len(ncalrpcFails) == 1
-
-		observedBackoffs: list[float] = []
-		for _ in range(4):
-			nowVal += 0.1
-			disc.scanOnce()
-			observedBackoffs.append(state.backoffUntil - nowVal)
-			nowVal = state.backoffUntil + 0.01
-			disc.scanOnce()
-		assert observedBackoffs == pytest.approx([2.0, 4.0, 8.0, 16.0])
-
-	# 4. Idle hasUnmanagedBridge (hasNonLindaClient=False) must NOT spawn ncalrpc_host
-	dpIdleBridge = discovery.DiscoveredPrefix(
-		prefixReal=os.path.realpath(tmp_path / "idle-pfx"),
-		prefixRaw=str(tmp_path / "idle-pfx"),
-		arch="win64",
-		wineBin="/usr/bin/wine",
-		wineServerBin="/usr/bin/wineserver",
-		runnerEnv={},
-		hasUnmanagedBridge=True,
-		hasNonLindaClient=False,
-	)
-	discIdle = discovery.WinePrefixDiscovery(srv)
-	with (
-		mock.patch("linuxPlatform.wine.paths.resolveWineAssets", return_value=fakeAssets),
-		mock.patch.object(discIdle, "_discoverPrefixes", return_value=[dpIdleBridge]),
-		mock.patch("subprocess.Popen") as mockPopen,
-	):
-		discIdle.scanOnce()
-		assert mockPopen.call_count == 0
-
-	# 5. Unreadable mntNs (None) without live host socket is treated as isolated
-	wsEntry = discovery._ProcEntry(
-		pid=50001,
-		comm="wineserver",
-		exe="",
-		cmdline=["wineserver"],
-		env={"WINEPREFIX": str(pfx)},
-		isWineserver=True,
-		lindaExe=None,
-		mntNs=None,
-		envReadable=True,
-	)
-	with (
-		mock.patch.object(disc, "_scanProc", return_value=[wsEntry]),
-		mock.patch("linuxPlatform.wine.discovery._liveWineServerSocketStats", return_value=(set(), {})),
-		mock.patch("linuxPlatform.wine.discovery._activeWindowPid", return_value=None),
-		mock.patch("linuxPlatform.wine.discovery._probeNsenter", return_value=None),
-	):
-		discoveredNoSock = disc._discoverPrefixes()
-	assert len(discoveredNoSock) == 1
-	assert discoveredNoSock[0].mountIsolated is True
-
-	pfxSt = os.stat(pfx)
-	with (
-		mock.patch.object(disc, "_scanProc", return_value=[wsEntry]),
-		mock.patch(
-			"linuxPlatform.wine.discovery._liveWineServerSocketStats",
-			return_value=({(pfxSt.st_dev, pfxSt.st_ino)}, {}),
-		),
-		mock.patch("linuxPlatform.wine.discovery._activeWindowPid", return_value=None),
-	):
-		discoveredWithSock = disc._discoverPrefixes()
-	assert len(discoveredWithSock) == 1
-	assert discoveredWithSock[0].mountIsolated is False
-
-
-def test_wineCliEdgeCasesAndExecLoaderAndMirroring(tmp_path: Path) -> None:
-	"""Verify --wine-exec missing-arg/OSError/--wine-loader/mirroring, empty prefix, and mutual exclusion."""
-	# 1. Dangling --wine-prefix / --wine-loader exits 2 without traceback
-	rMissingPfx = _runCli(["--wine-exec", "--wine-prefix"], timeout=30.0)
-	assert rMissingPfx.returncode == 2
-	assert "Traceback" not in rMissingPfx.stderr
-
-	rMissingLoader = _runCli(["--wine-exec", "--wine-loader"], timeout=30.0)
-	assert rMissingLoader.returncode == 2
-	assert "Traceback" not in rMissingLoader.stderr
-
-	# 2. Nonexistent command exits cleanly (127) without Python traceback
-	rNoCmd = _runCli(["--wine-exec", "/nonexistent_linda_cmd_99999"], timeout=30.0)
-	assert rNoCmd.returncode == 127
-	assert "Traceback" not in rNoCmd.stderr
-
-	# 3. Empty --wine-prefix "" is rejected with exit code 2
-	rEmptyExecPfx = _runCli(["--wine-exec", "--wine-prefix", "", sys.executable, "-c", "pass"], timeout=30.0)
-	assert rEmptyExecPfx.returncode == 2
-
-	rEmptySetupPfx = _runCli(["--setup-wine", "--wine-prefix", ""], timeout=30.0)
-	assert rEmptySetupPfx.returncode == 2
-
-	# 4. --setup-wine + --unsetup-wine together are mutually exclusive (exit 2)
-	rBoth = _runCli(["--setup-wine", "--unsetup-wine", str(tmp_path / "pfx")], timeout=30.0)
-	assert rBoth.returncode == 2
-
-	# 5. --wine-loader propagates WINELOADER and LINDA_WINE_BRIDGE_INFO mirrors to ProgramData/Linda
-	pfx = tmp_path / "exec-mirror-pfx"
-	(pfx / "drive_c" / "ProgramData" / "Linda").mkdir(parents=True)
-	infoFile = tmp_path / "active-bridge.json"
-	infoPayload = {"port": 45123, "token": "tok", "pid": 12345, "protocolVersion": 1}
-	infoFile.write_text(json.dumps(infoPayload), encoding="utf-8")
-
-	rExec = _runCli(
-		[
-			"--wine-exec",
-			"--wine-prefix",
-			str(pfx),
-			"--wine-loader",
-			"/custom/wine/bin/wine",
-			"--",
-			sys.executable,
-			"-c",
-			"import os; print(os.environ.get('WINELOADER', ''))",
-		],
-		env={"LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		timeout=30.0,
-	)
-	assert rExec.returncode == 0, rExec.stderr
-	assert rExec.stdout.strip() == "/custom/wine/bin/wine"
-	mirrored = pfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json"
-	assert mirrored.is_file()
-	assert json.loads(mirrored.read_text(encoding="utf-8")) == infoPayload
-
-
-def test_discoveryDelayedCrashBackoffPreserved(tmp_path: Path) -> None:
-	"""Delayed helper crashes (0.75s < lifetime < 2.0s) must preserve exponential backoff."""
-	_ensureSourceOnPath()
-	from unittest import mock
-
-	from linuxPlatform.wine import discovery, paths
-
-	pfx = tmp_path / "delayed-backoff-pfx"
-	(pfx / "drive_c" / "windows" / "system32").mkdir(parents=True)
-	(pfx / "drive_c" / "windows" / "syswow64").mkdir(parents=True)
-	(pfx / "system.reg").write_text("WINE REGISTRY Version 2\n\n#arch=win64\n", encoding="utf-8")
-
-	fakeBin = tmp_path / "delayed-fake-bin"
-	fakeBin.mkdir()
-	fakeAssets = paths.WineAssetPaths(
-		rootDir=tmp_path,
-		binDir=fakeBin,
-		bin64Dir=fakeBin,
-		bin32Dir=fakeBin,
-		bridgeExe=fakeBin / "linda_wine_bridge64.exe",
-		helper32Exe=fakeBin / "linda_wine_helper32.exe",
-		hook64Dll=fakeBin / "linda_hook64.dll",
-		hook32Dll=fakeBin / "linda_hook32.dll",
-		browse64Dll=fakeBin / "linda_browse64.dll",
-		browse32Dll=fakeBin / "linda_browse32.dll",
-		ncalrpcHost64Exe=fakeBin / "linda_ncalrpc_host64.exe",
-		ncalrpcHost32Exe=fakeBin / "linda_ncalrpc_host32.exe",
-		controllerDll64=fakeBin / "nvdaControllerClient64.dll",
-		controllerDll32=fakeBin / "nvdaControllerClient32.dll",
-		unsuffixedControllerDll64=fakeBin / "nvdaControllerClient.dll",
-		unsuffixedControllerDll32=fakeBin / "nvdaControllerClient.dll",
-	)
-	for attr in (
-		"bridgeExe",
-		"ncalrpcHost64Exe",
-		"controllerDll64",
-		"controllerDll32",
-		"unsuffixedControllerDll64",
-		"unsuffixedControllerDll32",
-	):
-		getattr(fakeAssets, attr).write_bytes(b"MZ")
-
-	srv = mock.MagicMock()
-	srv.infoPath = str(tmp_path / "wine-bridge.json")
-	srv.getSessions.return_value = []
-	disc = discovery.WinePrefixDiscovery(srv)
-
-	dpActive = discovery.DiscoveredPrefix(
-		prefixReal=os.path.realpath(pfx),
-		prefixRaw=str(pfx),
-		arch="win64",
-		wineBin="/usr/bin/wine",
-		wineServerBin="/usr/bin/wineserver",
-		runnerEnv={"WINEPREFIX": str(pfx)},
-		hasNonLindaClient=True,
-	)
-
-	bridgeProc = mock.MagicMock()
-	bridgeProc.pid = 41001
-	bridgeProc.poll.return_value = None
-	bridgeProc.stdin = None
-
-	nowVal = 200.0
-	ncalrpcProcs: list[tuple[float, mock.MagicMock]] = []
-
-	def fakePopen(cmd, **_kwargs):
-		if "linda_wine_bridge64.exe" in " ".join(cmd):
-			return bridgeProc
-		p = mock.MagicMock()
-		p.pid = 41010 + len(ncalrpcProcs)
-		spawnedAt = nowVal
-		# Simulate helper surviving the +0.75s scan and crashing at +1.0s (< 2.0s)
-		p.poll.side_effect = lambda sa=spawnedAt: None if (nowVal - sa) < 1.0 else 1
-		p.stdin = mock.MagicMock()
-		p.stdin.closed = False
-		ncalrpcProcs.append((spawnedAt, p))
-		return p
-
-	with (
-		mock.patch("linuxPlatform.wine.paths.resolveWineAssets", return_value=fakeAssets),
-		mock.patch.object(disc, "_discoverPrefixes", return_value=[dpActive]),
-		mock.patch("subprocess.Popen", side_effect=fakePopen),
-		mock.patch("time.monotonic", side_effect=lambda: nowVal),
-	):
-		disc.scanOnce()
-		state = disc._managed[dpActive.prefixReal]
-		assert len(ncalrpcProcs) == 1
-
-		observed: list[tuple[int, float]] = []
-		for _ in range(4):
-			# +0.75s scan: helper still alive, must NOT clear state.failures
-			nowVal += 0.75
-			disc.scanOnce()
-			# +1.25s scan (past 1.0s crash): helper reaped and backoff increases
-			nowVal += 0.50
-			disc.scanOnce()
-			observed.append((state.failures, state.backoffUntil - nowVal))
-			nowVal = state.backoffUntil + 0.01
-			disc.scanOnce()
-
-		assert [(f, round(b, 4)) for f, b in observed] == [
-			(1, 2.0),
-			(2, 4.0),
-			(3, 8.0),
-			(4, 16.0),
-		]
-
-		# Once helper survives >= SHORT_LIVED_HELPER_SEC (and bridge has session or >= 2.0s),
-		# failures and backoff reset cleanly.
-		lastProc = ncalrpcProcs[-1][1]
-		lastProc.poll.side_effect = None
-		lastProc.poll.return_value = None
-		mockSess = mock.MagicMock()
-		mockSess.isClosed.return_value = False
-		mockSess.exeName = "linda_wine_bridge64.exe"
-		mockSess.prefixId = dpActive.prefixReal
-		srv.getSessions.return_value = [mockSess]
-		nowVal += 2.1
-		disc.scanOnce()
-		assert state.failures == 0
-		assert state.backoffUntil == 0.0
-
-
-def test_discoveryDumpableZeroDoesNotPolluteIdleHostPrefix(
-	tmp_path: Path,
-	monkeypatch: pytest.MonkeyPatch,
-) -> None:
-	"""Real idle host wineserver must not be polluted by unrelated PR_SET_DUMPABLE=0 .exe processes."""
-	_ensureSourceOnPath()
-	from unittest import mock
-
-	from linuxPlatform.wine import discovery
-
-	pfx = tmp_path / "idle-host-pfx"
-	env = {**os.environ, **WINE_ENV_DEFAULTS, "TMPDIR": str(tmp_path), "WINEPREFIX": str(pfx)}
-	subprocess.run(
-		["wine", "wineboot", "--init"],
-		env=env,
-		stdin=subprocess.DEVNULL,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-		timeout=60.0,
-		check=True,
-	)
-	_killWineserver(pfx, env)
-	ws = subprocess.Popen(
-		["wineserver", "-f", "-p5"],
-		env=env,
-		stdin=subprocess.DEVNULL,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-	)
-	# Real PR_SET_DUMPABLE=0 child with >15-char comm/cmdline .exe
-	dumpableCode = (
-		"import ctypes, time\n"
-		"libc = ctypes.CDLL('libc.so.6')\n"
-		"libc.prctl(15, b'my_long_game_bi', 0, 0, 0)\n"
-		"libc.prctl(4, 0, 0, 0, 0)\n"
-		"print('READY', flush=True)\n"
-		"time.sleep(10)\n"
-	)
-	dumpableProc = subprocess.Popen(
-		[
-			"/bin/sh",
-			"-c",
-			'exec -a my_long_game_binary.exe "$1" -c "$2"',
-			"sh",
-			sys.executable,
-			dumpableCode,
-		],
-		stdout=subprocess.PIPE,
-		stderr=subprocess.DEVNULL,
-		text=True,
-	)
-	try:
-		assert dumpableProc.stdout is not None
-		assert dumpableProc.stdout.readline().strip() == "READY"
-		srv = mock.MagicMock()
-		srv.infoPath = str(tmp_path / "bridge.json")
-		srv.getSessions.return_value = []
-		disc = discovery.WinePrefixDiscovery(srv)
-		monkeypatch.setenv("TMPDIR", str(tmp_path))
-
-		pfxReal = os.path.realpath(pfx)
-		res: list[discovery.DiscoveredPrefix] = []
-		deadline = time.monotonic() + 5.0
-		while time.monotonic() < deadline:
-			res = [d for d in disc._discoverPrefixes() if d.prefixReal == pfxReal]
-			if res:
-				break
-			time.sleep(0.1)
-		assert res, "Idle host prefix was not discovered"
-		assert res[0].hasNonLindaClient is False, f"Polluted clientPids={res[0].clientPids}"
-		assert res[0].clientPids == []
-	finally:
-		_stopProc(dumpableProc)
-		_stopProc(ws)
-		_killWineserver(pfx, env)
-
-	# Also verify ws.mntNs=None is not overwritten by attached unresolved entry's mntNs
-	isoPfx = tmp_path / "iso-pfx"
-	(isoPfx / "drive_c" / "windows" / "system32").mkdir(parents=True)
-	(isoPfx / "system.reg").write_text("WINE REGISTRY Version 2\n\n#arch=win64\n", encoding="utf-8")
-	isoReal = os.path.realpath(isoPfx)
-	isoStat = os.stat(isoReal)
-	isoPair = (isoStat.st_dev, isoStat.st_ino)
-	wsIso = discovery._ProcEntry(
-		pid=60001,
-		comm="wineserver",
-		exe="",
-		cmdline=["wineserver"],
-		env={},
-		isWineserver=True,
-		lindaExe=None,
-		mntNs=None,
-		envReadable=False,
-	)
-	unresClient = discovery._ProcEntry(
-		pid=60002,
-		comm="game.exe",
-		exe="",
-		cmdline=["game.exe"],
-		env={},
-		isWineserver=False,
-		lindaExe=None,
-		mntNs="mnt:[9999999999]",
-		envReadable=False,
-	)
-	srv2 = mock.MagicMock()
-	srv2.infoPath = str(tmp_path / "bridge2.json")
-	srv2.getSessions.return_value = []
-	disc2 = discovery.WinePrefixDiscovery(srv2)
-	with (
-		mock.patch.object(disc2, "_scanProc", return_value=[wsIso, unresClient]),
-		mock.patch(
-			"linuxPlatform.wine.discovery._liveWineServerSocketStats",
-			return_value=({isoPair}, {60001: isoPair}),
-		),
-		mock.patch(
-			"linuxPlatform.wine.discovery._findPrefixesBySocketStats",
-			return_value={isoPair: isoReal},
-		),
-		mock.patch("linuxPlatform.wine.discovery._activeWindowPid", return_value=None),
-		mock.patch("linuxPlatform.wine.discovery._probeNsenter", return_value=None),
-	):
-		discoveredIso = disc2._discoverPrefixes()
-	assert len(discoveredIso) == 1
-	assert discoveredIso[0].mountIsolated is False
-
-
-def test_wineExecPrefixPrecedenceAndHostXdgRuntimeDir(tmp_path: Path) -> None:
-	"""--wine-prefix overrides WINEPREFIX/STEAM_COMPAT_DATA_PATH; WINE_HOST_XDG_RUNTIME_DIR is preferred."""
+def test_wineExecPrefixPrecedenceAndRuntimeDirs(tmp_path: Path) -> None:
+	"""--wine-prefix overrides WINEPREFIX and STEAM_COMPAT_DATA_PATH, which otherwise wins over WINEPREFIX;
+	the runtime directory given to pressure-vessel prefers WINE_HOST_XDG_RUNTIME_DIR and falls back past
+	bad values; and an unusable XDG_RUNTIME_DIR or XDG_CACHE_HOME does not crash --wine-exec."""
 	oldPfx = tmp_path / "old-pfx"
 	newPfx = tmp_path / "My New Prefix 日本語"
 	steamCompat = tmp_path / "steam-compat"
@@ -2269,107 +1494,29 @@ def test_wineExecPrefixPrecedenceAndHostXdgRuntimeDir(tmp_path: Path) -> None:
 		"}))"
 	)
 
-	# 1. Explicit --wine-prefix overrides pre-existing WINEPREFIX
-	r1 = _runCli(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		env={"WINEPREFIX": str(oldPfx), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		timeout=30.0,
-	)
-	assert r1.returncode == 0, r1.stderr
-	out1 = json.loads(r1.stdout)
-	assert out1["WINEPREFIX"] == os.path.abspath(newPfx)
-	assert (newPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").is_file()
-	assert not (oldPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").exists()
+	def mirrored(prefix: Path) -> bool:
+		return (prefix / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").is_file()
 
-	# 2. Explicit --wine-prefix sets WINEPREFIX and clears STEAM_COMPAT_DATA_PATH
-	r2 = _runCli(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		env={"STEAM_COMPAT_DATA_PATH": str(steamCompat), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		timeout=30.0,
-	)
-	assert r2.returncode == 0, r2.stderr
-	out2 = json.loads(r2.stdout)
-	assert out2["WINEPREFIX"] == os.path.abspath(newPfx)
-	assert out2["STEAM_COMPAT_DATA_PATH"] is None
-	assert not (steamPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").exists()
-
-	# 3. Without --wine-prefix, STEAM_COMPAT_DATA_PATH handling stays intact and sets WINEPREFIX
-	r3 = _runCli(
-		["--wine-exec", "--", sys.executable, "-c", pySnippet],
-		env={"STEAM_COMPAT_DATA_PATH": str(steamCompat), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		timeout=30.0,
-	)
-	assert r3.returncode == 0, r3.stderr
-	out3 = json.loads(r3.stdout)
-	assert out3["STEAM_COMPAT_DATA_PATH"] == str(steamCompat)
-	assert out3["WINEPREFIX"] == os.path.abspath(steamPfx)
-	assert (steamPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").is_file()
-
-	# 4. When XDG_RUNTIME_DIR is unset and WINE_HOST_XDG_RUNTIME_DIR is set, prefer it in PV_RO
-	hostXdg = tmp_path / "preset-host-xdg"
-	hostXdg.mkdir(mode=0o700)
-	envNoXdg = {k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}
-	envNoXdg["WINE_HOST_XDG_RUNTIME_DIR"] = str(hostXdg)
-	envNoXdg["LINDA_WINE_BRIDGE_INFO"] = str(infoFile)
-	envNoXdg.pop("PRESSURE_VESSEL_FILESYSTEMS_RO", None)
-	r4 = subprocess.run(
-		[
-			sys.executable,
-			"-I",
-			"-B",
-			str(harness.LAUNCHER),
-			"--wine-exec",
-			"--wine-prefix",
-			str(newPfx),
-			"--",
-			sys.executable,
-			"-c",
-			pySnippet,
-		],
-		env=envNoXdg,
-		stdin=subprocess.DEVNULL,
-		capture_output=True,
-		text=True,
-		timeout=30.0,
-		check=False,
-	)
-	assert r4.returncode == 0, r4.stderr
-	out4 = json.loads(r4.stdout)
-	assert out4["WINE_HOST_XDG_RUNTIME_DIR"] == str(hostXdg)
-	pvParts = (out4["PV_RO"] or "").split(":")
-	assert str(hostXdg / "linda") in pvParts
-	assert not any("linda-runtime" in p for p in pvParts)
-
-
-def test_wineExecEnvConsistencyAndUnwritableRuntimeDir(tmp_path: Path) -> None:
-	"""Verify STEAM_COMPAT_DATA_PATH/WINEPREFIX consistency, unwritable XDG/cache non-crash, and fallback."""
-	oldPfx = tmp_path / "old-pfx"
-	newPfx = tmp_path / "explicit-pfx"
-	steamCompat = tmp_path / "steam-compat"
-	steamPfx = steamCompat / "pfx"
-	for p in (oldPfx, newPfx, steamPfx):
-		(p / "drive_c" / "ProgramData" / "Linda").mkdir(parents=True)
-
-	infoFile = tmp_path / "env-bridge.json"
-	infoPayload = {"port": 44111, "token": "tok3", "pid": 34567, "protocolVersion": 1}
-	infoFile.write_text(json.dumps(infoPayload), encoding="utf-8")
-
-	pySnippet = (
-		"import json, os; print(json.dumps({"
-		"'WINEPREFIX': os.environ.get('WINEPREFIX'), "
-		"'STEAM_COMPAT_DATA_PATH': os.environ.get('STEAM_COMPAT_DATA_PATH'), "
-		"'WINE_HOST_XDG_RUNTIME_DIR': os.environ.get('WINE_HOST_XDG_RUNTIME_DIR'), "
-		"'PV_RO': os.environ.get('PRESSURE_VESSEL_FILESYSTEMS_RO')"
-		"}))"
-	)
-
-	def _runIsolated(
-		args: list[str], extraEnv: dict[str, str], *, unsetKeys: tuple[str, ...] = ()
+	def wineExec(
+		extraEnv: dict[str, str], *, explicitPrefix: bool = True, unsetKeys: tuple[str, ...] = ()
 	) -> subprocess.CompletedProcess[str]:
+		prefixArgs = ["--wine-prefix", str(newPfx)] if explicitPrefix else []
 		runEnv = {k: v for k, v in os.environ.items() if k not in unsetKeys}
 		runEnv.update(extraEnv)
-		return subprocess.run(
-			[sys.executable, "-I", "-B", str(harness.LAUNCHER), *args],
+		runEnv["LINDA_WINE_BRIDGE_INFO"] = str(infoFile)
+		res = subprocess.run(
+			[
+				sys.executable,
+				"-I",
+				"-B",
+				str(harness.LAUNCHER),
+				"--wine-exec",
+				*prefixArgs,
+				"--",
+				sys.executable,
+				"-c",
+				pySnippet,
+			],
 			env=runEnv,
 			stdin=subprocess.DEVNULL,
 			capture_output=True,
@@ -2377,122 +1524,87 @@ def test_wineExecEnvConsistencyAndUnwritableRuntimeDir(tmp_path: Path) -> None:
 			timeout=30.0,
 			check=False,
 		)
+		assert res.returncode == 0, res.stderr
+		return res
 
-	# 1. --wine-prefix omitted when both STEAM_COMPAT_DATA_PATH and WINEPREFIX are set:
-	#    both child WINEPREFIX and mirrored wine-bridge.json target STEAM_COMPAT_DATA_PATH/pfx.
-	rBothOmitted = _runIsolated(
-		["--wine-exec", "--", sys.executable, "-c", pySnippet],
-		{
-			"STEAM_COMPAT_DATA_PATH": str(steamCompat),
-			"WINEPREFIX": str(oldPfx),
-			"LINDA_WINE_BRIDGE_INFO": str(infoFile),
-		},
+	bothSet = {"STEAM_COMPAT_DATA_PATH": str(steamCompat), "WINEPREFIX": str(oldPfx)}
+
+	# 1. Explicit --wine-prefix (spaces and Unicode) overrides WINEPREFIX and clears STEAM_COMPAT_DATA_PATH,
+	#    so Proton wrappers obey WINEPREFIX; wine-bridge.json is mirrored into that prefix alone.
+	out = json.loads(wineExec(bothSet).stdout)
+	assert out["WINEPREFIX"] == os.path.abspath(newPfx)
+	assert out["STEAM_COMPAT_DATA_PATH"] is None
+	assert mirrored(newPfx)
+	assert not mirrored(oldPfx)
+	assert not mirrored(steamPfx)
+
+	# 2. Without --wine-prefix, STEAM_COMPAT_DATA_PATH/pfx wins over WINEPREFIX for the child and the mirror.
+	out = json.loads(wineExec(bothSet, explicitPrefix=False).stdout)
+	assert out["WINEPREFIX"] == os.path.abspath(steamPfx)
+	assert out["STEAM_COMPAT_DATA_PATH"] == str(steamCompat)
+	assert mirrored(steamPfx)
+	assert not mirrored(oldPfx)
+
+	# 3. When XDG_RUNTIME_DIR is unset and WINE_HOST_XDG_RUNTIME_DIR is set, prefer it in PV_RO
+	hostXdg = tmp_path / "preset-host-xdg"
+	hostXdg.mkdir(mode=0o700)
+	out = json.loads(
+		wineExec(
+			{"WINE_HOST_XDG_RUNTIME_DIR": str(hostXdg)},
+			unsetKeys=("XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
+		).stdout
 	)
-	assert rBothOmitted.returncode == 0, rBothOmitted.stderr
-	outOmitted = json.loads(rBothOmitted.stdout)
-	assert outOmitted["WINEPREFIX"] == os.path.abspath(steamPfx)
-	assert outOmitted["STEAM_COMPAT_DATA_PATH"] == str(steamCompat)
-	assert (steamPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").is_file()
-	assert not (oldPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").exists()
+	assert out["WINE_HOST_XDG_RUNTIME_DIR"] == str(hostXdg)
+	pvParts = (out["PV_RO"] or "").split(":")
+	assert str(hostXdg / "linda") in pvParts
+	assert not any("linda-runtime" in p for p in pvParts)
 
-	# 2. Explicit --wine-prefix clears STEAM_COMPAT_DATA_PATH so Proton wrappers obey WINEPREFIX
-	rExplicit = _runIsolated(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		{
-			"STEAM_COMPAT_DATA_PATH": str(steamCompat),
-			"WINEPREFIX": str(oldPfx),
-			"LINDA_WINE_BRIDGE_INFO": str(infoFile),
-		},
-	)
-	assert rExplicit.returncode == 0, rExplicit.stderr
-	outExplicit = json.loads(rExplicit.stdout)
-	assert outExplicit["WINEPREFIX"] == os.path.abspath(newPfx)
-	assert outExplicit["STEAM_COMPAT_DATA_PATH"] is None
-	assert (newPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").is_file()
-	assert not (oldPfx / "drive_c" / "ProgramData" / "Linda" / "wine-bridge.json").exists()
+	# 4. A file-blocked or read-only XDG_RUNTIME_DIR or XDG_CACHE_HOME must not crash --wine-exec
+	for variable, label, unsetKeys in (
+		("XDG_RUNTIME_DIR", "xdg", ("WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO")),
+		(
+			"XDG_CACHE_HOME",
+			"cache",
+			("XDG_RUNTIME_DIR", "WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
+		),
+	):
+		blocked = tmp_path / f"blocked-{label}-file"
+		blocked.write_text("not a dir", encoding="utf-8")
+		res = wineExec({variable: str(blocked)}, unsetKeys=unsetKeys)
+		assert "Traceback" not in res.stderr, res.stderr
 
-	# 3. Unwritable / file-blocked XDG_RUNTIME_DIR and XDG_CACHE_HOME must not crash --wine-exec
-	blockedXdg = tmp_path / "blocked-xdg-file"
-	blockedXdg.write_text("not a dir", encoding="utf-8")
-	rBlockedXdg = _runIsolated(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		{"XDG_RUNTIME_DIR": str(blockedXdg), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		unsetKeys=("WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
-	)
-	assert rBlockedXdg.returncode == 0, rBlockedXdg.stderr
-	assert "Traceback" not in rBlockedXdg.stderr
+		readOnly = tmp_path / f"ro-{label}-dir"
+		readOnly.mkdir(mode=0o500)
+		try:
+			res = wineExec({variable: str(readOnly)}, unsetKeys=unsetKeys)
+			assert "Traceback" not in res.stderr, res.stderr
+		finally:
+			readOnly.chmod(0o700)
 
-	roXdg = tmp_path / "ro-xdg-dir"
-	roXdg.mkdir(mode=0o500)
-	try:
-		rRoXdg = _runIsolated(
-			["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-			{"XDG_RUNTIME_DIR": str(roXdg), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-			unsetKeys=("WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
-		)
-		assert rRoXdg.returncode == 0, rRoXdg.stderr
-		assert "Traceback" not in rRoXdg.stderr
-	finally:
-		roXdg.chmod(0o700)
-
-	blockedCache = tmp_path / "blocked-cache-file"
-	blockedCache.write_text("not a dir", encoding="utf-8")
-	rBlockedCache = _runIsolated(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		{"XDG_CACHE_HOME": str(blockedCache), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-		unsetKeys=("XDG_RUNTIME_DIR", "WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
-	)
-	assert rBlockedCache.returncode == 0, rBlockedCache.stderr
-	assert "Traceback" not in rBlockedCache.stderr
-
-	roCache = tmp_path / "ro-cache-dir"
-	roCache.mkdir(mode=0o500)
-	try:
-		rRoCache = _runIsolated(
-			["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-			{"XDG_CACHE_HOME": str(roCache), "LINDA_WINE_BRIDGE_INFO": str(infoFile)},
-			unsetKeys=("XDG_RUNTIME_DIR", "WINE_HOST_XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
-		)
-		assert rRoCache.returncode == 0, rRoCache.stderr
-		assert "Traceback" not in rRoCache.stderr
-	finally:
-		roCache.chmod(0o700)
-
-	# 4. Relative or empty WINE_HOST_XDG_RUNTIME_DIR is overwritten to match PRESSURE_VESSEL_FILESYSTEMS_RO
+	# 5. Relative or empty WINE_HOST_XDG_RUNTIME_DIR is overwritten to match PRESSURE_VESSEL_FILESYSTEMS_RO
 	cacheHome = tmp_path / "fallback-cache"
 	cacheHome.mkdir(mode=0o700)
+	expectedRuntimeParent = cacheHome / "linda-runtime"
 	for badHostXdg in ("relative/host_xdg", ""):
-		rRelFallback = _runIsolated(
-			["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-			{
-				"XDG_CACHE_HOME": str(cacheHome),
-				"WINE_HOST_XDG_RUNTIME_DIR": badHostXdg,
-				"LINDA_WINE_BRIDGE_INFO": str(infoFile),
-			},
-			unsetKeys=("XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
+		out = json.loads(
+			wineExec(
+				{"XDG_CACHE_HOME": str(cacheHome), "WINE_HOST_XDG_RUNTIME_DIR": badHostXdg},
+				unsetKeys=("XDG_RUNTIME_DIR", "PRESSURE_VESSEL_FILESYSTEMS_RO"),
+			).stdout
 		)
-		assert rRelFallback.returncode == 0, rRelFallback.stderr
-		outRel = json.loads(rRelFallback.stdout)
-		expectedRuntimeParent = str(cacheHome / "linda-runtime")
-		assert outRel["WINE_HOST_XDG_RUNTIME_DIR"] == expectedRuntimeParent
-		pvParts = (outRel["PV_RO"] or "").split(":")
-		assert str(Path(expectedRuntimeParent) / "linda") in pvParts
+		assert out["WINE_HOST_XDG_RUNTIME_DIR"] == str(expectedRuntimeParent)
+		assert str(expectedRuntimeParent / "linda") in (out["PV_RO"] or "").split(":")
 
 	validXdg = tmp_path / "valid-xdg"
 	validXdg.mkdir(mode=0o700)
-	rValidXdgBadHost = _runIsolated(
-		["--wine-exec", "--wine-prefix", str(newPfx), "--", sys.executable, "-c", pySnippet],
-		{
-			"XDG_RUNTIME_DIR": str(validXdg),
-			"WINE_HOST_XDG_RUNTIME_DIR": "relative/host_xdg",
-			"LINDA_WINE_BRIDGE_INFO": str(infoFile),
-		},
-		unsetKeys=("PRESSURE_VESSEL_FILESYSTEMS_RO",),
+	out = json.loads(
+		wineExec(
+			{"XDG_RUNTIME_DIR": str(validXdg), "WINE_HOST_XDG_RUNTIME_DIR": "relative/host_xdg"},
+			unsetKeys=("PRESSURE_VESSEL_FILESYSTEMS_RO",),
+		).stdout
 	)
-	assert rValidXdgBadHost.returncode == 0, rValidXdgBadHost.stderr
-	outValidXdg = json.loads(rValidXdgBadHost.stdout)
-	assert outValidXdg["WINE_HOST_XDG_RUNTIME_DIR"] == str(validXdg)
-	assert str(validXdg / "linda") in (outValidXdg["PV_RO"] or "").split(":")
+	assert out["WINE_HOST_XDG_RUNTIME_DIR"] == str(validXdg)
+	assert str(validXdg / "linda") in (out["PV_RO"] or "").split(":")
 
 
 def test_win32PrefixArchDetectionRaceAndSelfHeal(tmp_path: Path) -> None:

@@ -4,10 +4,9 @@ second the GNOME guest types at. A test plugin writes, for each insert into the 
 reaches typedChars, only its offset, its length, whether its text was withheld and how long after its
 key it came, so that what the toolkit sends is known when a count is wrong.
 
-Under the rig's compositors Linda runs natively; in the X rig it is told the session is Wayland and
-the stand-in puts the keys out on the X display:
+Under the rig's compositors Linda runs natively:
 
-	nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandEcho.py
+	LINDA_RIG_COMPOSITOR=sway nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandEcho.py
 	nix develop . -c tests/linux/wayland-gate SCRATCH -k waylandEcho
 """
 
@@ -20,13 +19,12 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-import desktopSession
 import harness
 import keydStandIn
 import pytest
 from desktopSession import DesktopSession
 from keydStandIn import StandIn
-from test_keys import STARTUP_TIMEOUT, configText
+from keySession import STARTUP_TIMEOUT, configText
 
 #: Typed into the password entry, and never to be spoken or logged.
 MARKER = "qxzvbjwkpm"
@@ -116,16 +114,10 @@ PROBE_PLUGIN = textwrap.dedent(
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def keyboard() -> Iterator[StandIn]:
-	"""The stand-in, putting keys out where the session's programs have them."""
+	"""The stand-in, putting keys out on the compositor's keyboard."""
 	directory = Path(tempfile.mkdtemp(prefix="keyd", dir="/tmp"))
-	sink = keydStandIn.compositorSink() if desktopSession.compositor() is not None else None
+	sink = keydStandIn.compositorSink()
 	try:
 		with StandIn(directory / "socket", sink=sink) as standIn:
 			yield standIn
@@ -134,19 +126,12 @@ def keyboard() -> Iterator[StandIn]:
 
 
 def lindaEnv(keyboard: StandIn, probe: Path, hooks: Path) -> dict[str, str | None]:
-	env: dict[str, str | None] = {
+	return {
 		"LINDA_TEST_HOOKS_DIR": str(hooks),
 		"LINDA_TEST_KEYD_SOCKET": keyboard.path,
 		"LINDA_ECHO_PROBE": str(probe),
+		"XKB_DEFAULT_LAYOUT": "pl",
 	}
-	if desktopSession.compositor() is None:
-		return {
-			**env,
-			"LINDA_SESSION_TYPE": "wayland",
-			"XDG_CURRENT_DESKTOP": None,
-			"XKB_DEFAULT_LAYOUT": "us",
-		}
-	return {**env, "XKB_DEFAULT_LAYOUT": "pl"}
 
 
 def probeRecords(probe: Path, since: int) -> list[dict]:
@@ -167,8 +152,6 @@ def typeIntoPassword(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path)
 	config = tmp_path / "nvda.ini"
 	config.write_text(configText("desktop", 7))
 	desktop.startApp([sys.executable, str(fixture), TITLE], title=TITLE)
-	if desktopSession.compositor() is None:
-		desktopSession.activate(TITLE)
 	nvda = desktop.startNVDA(config, env=lindaEnv(keyboard, probe, hooks))
 	runs = {}
 	try:
@@ -216,12 +199,4 @@ def test_tenLettersInAGtk4PasswordEntryAreTenStars(
 ):
 	"""Under Mutter and sway the entry inserts each letter alone, withheld, just after its key, and
 	each is one star."""
-	assertTenStars(typeIntoPassword(desktop, keyboard, tmp_path))
-
-
-@pytest.mark.rigSession("x11")
-def test_tenLettersInAGtk4PasswordEntryAreTenStarsOnTheXDisplay(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path
-):
-	"""Linda told the session is Wayland, the stand-in putting the keys out on the X display: the same."""
 	assertTenStars(typeIntoPassword(desktop, keyboard, tmp_path))

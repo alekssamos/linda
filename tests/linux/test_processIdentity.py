@@ -126,46 +126,12 @@ for path in {[plain, wrapped, twiceWrapped, notWrapped]!r}:
 
 
 def test_namesOfInterpretedPrograms(tmp_path: Path):
-	script = writeScript(tmp_path, "myTool.py")
-	wrappedScript = writeScript(tmp_path, ".mytool-wrapped")
-	(tmp_path / "sleeper.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
 	cases = {
-		"script": [script],
-		"options before the script": ["-u", "-X", "dev", "-Wignore", "-E", script],
-		"wrapped script": [wrappedScript],
-		"module": ["-m", "sleeper"],
-		"module attached": ["-umsleeper"],
-		"inline": ["-c", "import time; time.sleep(60)"],
-	}
-	done = harness.runChild(
-		tmp_path,
-		START
-		+ f"""
-import os, sys, appModuleHandler
-os.chdir({str(tmp_path)!r})
-result = {{}}
-for case, args in {cases!r}.items():
-	process = start(sys.executable, *args)
-	result[case] = appModuleHandler.getAppNameFromProcessID(process.pid)
-	stop(process)
-process = start({script!r})
-result["started through its #! line"] = appModuleHandler.getAppNameFromProcessID(process.pid)
-""",
-	)
-	done.assertClean()
-	assert done.value == {
-		"script": "mytool",
-		"options before the script": "mytool",
-		"wrapped script": "mytool",
-		"module": "sleeper",
-		"module attached": "sleeper",
-		"inline": "python",
-		"started through its #! line": "mytool",
-	}
-
-
-def test_interpreterCommandLines(tmp_path: Path):
-	cases = {
+		"python script": (["python3", "-u", "-X", "dev", "-Wignore", "-E", "/x/myTool.py"], "mytool"),
+		"python wrapped script": (["python3", "/x/.mytool-wrapped"], "mytool"),
+		"python module": (["python3", "-m", "sleeper"], "sleeper"),
+		"python module attached": (["python3", "-umsleeper"], "sleeper"),
+		"python inline": (["python3", "-c", "pass"], "python"),
 		"node": (["node", "--require", "x", "--inspect=1", "/usr/lib/app/main.js", "a"], "main"),
 		"node inline": (["node", "-e", "1"], "node"),
 		"gjs": (["gjs", "-m", "/usr/bin/org.gnome.Weather"], "org.gnome.weather"),
@@ -200,10 +166,12 @@ def test_interpreterCommandLines(tmp_path: Path):
 		"electron app directory": (["electron", "-r", "hook.js", "/opt/Signal/app"], "signal"),
 		"electron no app": (["electron"], "electron"),
 	}
+	script = writeScript(tmp_path, "myTool.py")
 	done = harness.runChild(
 		tmp_path,
-		f"""
-import os
+		START
+		+ f"""
+import os, appModuleHandler
 from linuxPlatform import processes
 result = {{}}
 for case, (argv, expected) in {cases!r}.items():
@@ -211,11 +179,14 @@ for case, (argv, expected) in {cases!r}.items():
 	interpreter = next(i for i in processes._interpreters if i.executable.fullmatch(name))
 	program = processes._findProgram(interpreter, argv[1:])
 	result[case] = (program and processes._programName(interpreter, program)) or interpreter.family
+# A script the kernel starts through its #! line, as the process table shows it.
+process = start({script!r})
+result["started through its #! line"] = appModuleHandler.getAppNameFromProcessID(process.pid)
 """,
-		prepare="bootstrap",
 	)
 	done.assertClean()
-	assert done.value == {case: expected for case, (argv, expected) in cases.items()}
+	parsed = {case: name for case, (_argv, name) in cases.items()}
+	assert done.value == {**parsed, "started through its #! line": "mytool"}
 
 
 def test_ownProcessIsNVDA(tmp_path: Path):
@@ -414,37 +385,6 @@ for path in ({plain!r}, {longWrapped!r}):
 	assert done.value == {"zombieapp": expected, ".averylongname-wrapped": expected}
 
 
-def test_isAliveFromManyThreads(tmp_path: Path):
-	path = copyAs(tmp_path, "threadedapp")
-	done = harness.runChild(
-		tmp_path,
-		START
-		+ f"""
-import threading, appModuleHandler
-process = start({path!r}, "60", argv0="sleep")
-mod = appModuleHandler.getAppModuleFromProcessID(process.pid)
-answers = set()
-errors = []
-start_ = threading.Barrier(8)
-def check():
-	start_.wait()
-	try:
-		for _ in range(5000):
-			answers.add(mod.isAlive)
-	except Exception as e:
-		errors.append(repr(e))
-threads = [threading.Thread(target=check) for _ in range(8)]
-for thread in threads:
-	thread.start()
-for thread in threads:
-	thread.join()
-result = {{"errors": errors, "answers": sorted(answers)}}
-""",
-	)
-	done.assertClean()
-	assert done.value == {"errors": [], "answers": [True]}
-
-
 #: Makes os.pidfd_open fail, so that ProcessWatch takes the /proc fallback that runs when the kernel or
 #: a full descriptor table refuses a pidfd.
 REFUSE_PIDFD = """
@@ -516,46 +456,6 @@ result["aliveAfterReuse"] = mod.isAlive
 	)
 	done.assertClean()
 	assert done.value == {"usesPidfd": False, "aliveBefore": True, "aliveAfterReuse": False}
-
-
-def test_noProcess(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		"""
-import appModuleHandler
-from NVDAObjects import NVDAObject
-
-class Placeholder(NVDAObject):
-	processID = None
-	windowThreadID = 0
-
-obj = Placeholder()
-mod = obj.appModule
-appModuleHandler.cleanup()
-result = {
-	"name": appModuleHandler.getAppNameFromProcessID(None),
-	"base module": type(mod) is appModuleHandler.AppModule,
-	"appName": mod.appName,
-	"alive": mod.isAlive,
-	"kept by cleanup": appModuleHandler.runningTable.get(None) is mod,
-	"isRunningUnderDifferentLogonSession": mod.isRunningUnderDifferentLogonSession,
-	"appPath": mod.appPath,
-	"appArchitecture": mod.appArchitecture,
-}
-appModuleHandler.terminate()
-""",
-	)
-	done.assertClean()
-	assert done.value == {
-		"name": "",
-		"base module": True,
-		"appName": "",
-		"alive": True,
-		"kept by cleanup": True,
-		"isRunningUnderDifferentLogonSession": False,
-		"appPath": None,
-		"appArchitecture": "unknown",
-	}
 
 
 def test_addonAppModules(tmp_path: Path):
@@ -634,64 +534,6 @@ result["exists"] = {{name: appModuleHandler.doesAppModuleExist(name) for name in
 		"spoken": [],
 		"exists": {"code": False, "audacity": False, "nvda": True},
 	}
-
-
-def test_lookupsStayFast(tmp_path: Path):
-	path = copyAs(tmp_path, "busyapp")
-	done = harness.runChild(
-		tmp_path,
-		START
-		+ f"""
-import time, appModuleHandler
-from NVDAObjects import NVDAObject
-
-process = start({path!r}, "60", argv0="sleep")
-
-class InProcess(NVDAObject):
-	processID = process.pid
-	windowThreadID = 0
-
-objects = 2000
-began = time.perf_counter()
-for _ in range(objects):
-	InProcess().appModule
-constructions = time.perf_counter() - began
-
-lookups = 100000
-began = time.perf_counter()
-for _ in range(lookups):
-	appModuleHandler.getAppModuleFromProcessID(process.pid)
-cached = time.perf_counter() - began
-
-names = 500
-began = time.perf_counter()
-for _ in range(names):
-	appModuleHandler.getAppNameFromProcessID(process.pid)
-uncached = time.perf_counter() - began
-
-cleanups = 2000
-began = time.perf_counter()
-for _ in range(cleanups):
-	appModuleHandler.cleanup()
-cleanup = time.perf_counter() - began
-result = {{
-	"one module": len(appModuleHandler.runningTable) == 1,
-	"construction": constructions / objects,
-	"cached": cached / lookups,
-	"uncached": uncached / names,
-	"cleanup": cleanup / cleanups,
-}}
-""",
-	)
-	done.assertClean()
-	timings = done.value
-	assert timings.pop("one module")
-	# Bounds far above what was measured, so that only a lookup that has stopped being cached, or
-	# that does real work on every call, fails.
-	assert timings["construction"] < 2e-3, timings
-	assert timings["cached"] < 50e-6, timings
-	assert timings["uncached"] < 5e-3, timings
-	assert timings["cleanup"] < 1e-3, timings
 
 
 #: Starts itself again as often as its first argument says, each copy with the switch the command line

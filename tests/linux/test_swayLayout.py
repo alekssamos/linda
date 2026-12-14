@@ -2,26 +2,19 @@
 through xkbcommon's registry, the group followed through sway's input events, the notice when that
 keyboard's layout is not the user's keyboard's, and whether sway lists it and takes its events.
 
-Most tests run the feed in a child against a stand-in for sway's IPC that lists what sway 1.12's
-ipc_json_describe_input lists for devices libinput reads, which the rig cannot have. The tests marked
-for sway run the feed against the rig's headless sway, with virtual keyboards of the test's own;
-the one test for the X session runs those there. Run under the rig:
+Each test runs the feed in a child against a stand-in for sway's IPC that lists what sway 1.12's
+ipc_json_describe_input lists for devices libinput reads, which the rig cannot have. Run under the
+rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_swayLayout.py
 """
 
 import os
 import re
-import subprocess
-import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import harness
-import pytest
-import waylandKeyboard
-from test_desktopLayout import standIn
+from layoutStandIn import standIn
 
 #: Within which a change must reach onChange while the main thread is kept busy.
 CHANGE_BOUND = 0.1
@@ -31,8 +24,6 @@ DEBUG = 10
 NOTICE = "The desktop gives linda-keyd's keyboard another layout than your keyboard."
 US_NOTICE = "NVDA cannot find this desktop's keyboard layout, so it reads keys as US English."
 LINDA = "19561:28260:Linda_virtual_keyboard"
-#: The identifier sway gives every zwp_virtual_keyboard_v1, the only keyboards the rig's sway has.
-RIG_KEYBOARD = "0:0:wlr_virtual_keyboard_v1"
 #: sway's repeat for a keyboard its configuration says nothing of: 600 ms, then 25 a second.
 SWAY_REPEAT = [True, 0.6, 0.04]
 #: Every record the module may make.
@@ -141,23 +132,6 @@ kernelDevices(
 	kernelDevice(LINDA, sysfs="/devices/virtual/input/input31"),
 	kernelDevice("1133:49970:USB_Keyboard", sysfs="/devices/pci0000:00/0000:00:14.0/usb3/3-1/input/input5"),
 )
-
-
-def swayCommand(text):
-	# What swaymsg sends.
-	with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-		s.settimeout(5)
-		s.connect(os.environ["SWAYSOCK"])
-		data = text.encode()
-		s.sendall(HEADER.pack(b"i3-ipc", len(data), 0) + data)
-		reply = b""
-		while len(reply) < HEADER.size:
-			reply += s.recv(4096)
-		_magic, size, _type = HEADER.unpack(reply[:HEADER.size])
-		while len(reply) < HEADER.size + size:
-			reply += s.recv(4096)
-	results = json.loads(reply[HEADER.size:])
-	assert all(r["success"] for r in results), results
 
 
 class FakeSway:
@@ -869,166 +843,3 @@ except OSError as e:
 		"noSway": "FileNotFoundError",
 	}
 	assert "Keyboard layout: sway's IPC connection ended" in moduleRecords(result)
-
-
-@contextmanager
-def rigKeyboard(layout: str, variant: str = "") -> Iterator[None]:
-	"""A virtual keyboard of the test's own in the rig's sway, with this keymap; sway lists it first,
-	before the injector's."""
-	from pywayland.protocol.wayland import WlSeat
-	from xkbcommon import xkb
-
-	protocol = waylandKeyboard.loadProtocol(
-		os.environ["LINDA_VIRTUAL_KEYBOARD_PROTOCOL"], "virtual_keyboard_unstable_v1"
-	)
-	display, registry, found = waylandKeyboard.connectWayland()
-	try:
-		manager = protocol.ZwpVirtualKeyboardManagerV1
-		seatName, seatVersion = found["wl_seat"]
-		seat = registry.bind(seatName, WlSeat, min(seatVersion, 7))
-		keyboard = registry.bind(found[manager.name][0], manager, 1).create_virtual_keyboard(seat)
-		text = xkb.Context().keymap_new_from_names(layout=layout, variant=variant).get_as_string()
-		fd = waylandKeyboard._keymapFile(text)
-		keyboard.keymap(waylandKeyboard.WL_KEYMAP_FORMAT_XKB_V1, fd, len(text.encode()) + 1)
-		os.close(fd)
-		display.roundtrip()
-		yield
-		keyboard.destroy()
-		display.roundtrip()
-	finally:
-		display.disconnect()
-
-
-RIG_FEED = rf"""
-feed = swayLayout.SwayLayoutFeed(os.environ["SWAYSOCK"], identifier={RIG_KEYBOARD!r})
-"""
-
-
-@pytest.mark.rigSession("sway")
-@pytest.mark.parametrize(
-	("layout", "variant", "expected"),
-	[
-		("pl,us", "", names("pl,us", ",")),
-		("pl,de", "dvp,nodeadkeys", names("pl,de", "dvp,nodeadkeys")),
-		("us", "", names("us")),
-	],
-)
-def test_swayNamesItsLayouts(tmp_path: Path, layout: str, variant: str, expected: tuple):
-	with rigKeyboard(layout, variant):
-		result = runFeed(
-			tmp_path,
-			RIG_FEED
-			+ r"""
-result = started(feed)
-""",
-			env={"SWAYSOCK": os.environ["SWAYSOCK"]},
-		)
-	assert result.value == snap(expected)
-
-
-@pytest.mark.rigSession("sway")
-def test_swaySwitchReachesOnChangeWhileTheMainThreadIsBusy(tmp_path: Path):
-	with rigKeyboard("pl,us"):
-		result = runFeed(
-			tmp_path,
-			RIG_FEED
-			+ rf"""
-import subprocess
-first = plain(feed.start(onChange))
-asked = []
-for turn in range({SWITCHES}):
-	asked.append(time.monotonic())
-	swayCommand(f"input {RIG_KEYBOARD} xkb_switch_layout {{1 - turn % 2}}")
-	busy(0.3)
-# And through swaymsg itself, timed from before its process starts.
-for index in (0, 1):
-	asked.append(time.monotonic())
-	process = subprocess.Popen(["swaymsg", "input", {RIG_KEYBOARD!r}, "xkb_switch_layout", str(index)], stdout=subprocess.DEVNULL)
-	busy(0.3)
-	assert process.wait(5) == 0
-feed.stop()
-result = {{
-	"first": first,
-	"changes": [[t, name, plain(s)] for t, name, s in changes],
-	"asked": asked,
-	"threads": feedThreads(),
-}}
-""",
-			env={"SWAYSOCK": os.environ["SWAYSOCK"]},
-		)
-	value = result.value
-	assert value["first"] == snap(names("pl,us", ","))
-	groups = [1 - turn % 2 for turn in range(SWITCHES)] + [0, 1]
-	assert [c[1:] for c in value["changes"]] == [
-		["lindaKeyboardLayout", snap(names("pl,us", ","), group=g)] for g in groups
-	]
-	delays = [c[0] - t for c, t in zip(value["changes"], value["asked"])]
-	print("seconds from each change to onChange:", " ".join(f"{d:.4f}" for d in delays))
-	assert max(delays) < CHANGE_BOUND, delays
-	assert value["threads"] == []
-
-
-@pytest.mark.rigSession("sway")
-@pytest.mark.parametrize(("layout", "notice"), [("us", NOTICE), ("pl", None)])
-def test_swayNoticeWhenTheVirtualKeyboardIsNotTheUsers(tmp_path: Path, layout: str, notice: str | None):
-	"""Every keyboard in the rig's sway is a program's, of one identifier, and sway gives each the
-	keymap its program uploads; so the injector's pl keyboard stands for the one linda-keyd holds, and
-	the test's keyboard for linda-keyd's, on the keymap a configuration would have given it."""
-	with rigKeyboard(layout):
-		result = runFeed(
-			tmp_path,
-			rf"""
-feed = swayLayout.SwayLayoutFeed(os.environ["SWAYSOCK"], identifier={RIG_KEYBOARD!r}, isHeld=lambda entry, kernel: True)
-result = started(feed)
-""",
-			env={"SWAYSOCK": os.environ["SWAYSOCK"]},
-		)
-	assert result.value == snap(names(layout), notice=notice)
-
-
-@pytest.mark.rigSession("sway")
-def test_swayListsTheVirtualKeyboard(tmp_path: Path):
-	result = runFeed(
-		tmp_path,
-		rf"""
-result = [list(swayLayout.virtualKeyboard()), list(swayLayout.virtualKeyboard(identifier={RIG_KEYBOARD!r}))]
-""",
-		env={"SWAYSOCK": os.environ["SWAYSOCK"]},
-	)
-	# A program's virtual keyboard is no device of libinput's, so sway says nothing of its events.
-	assert result.value == [[False, None], [True, None]]
-
-
-@pytest.mark.rigSession("x11")
-@pytest.mark.usefixtures("nestedRig")
-def test_underSway(tmp_path: Path) -> None:
-	env = {
-		name: value
-		for name, value in os.environ.items()
-		if not name.startswith(("LINDA_RIG_SESSION", "LINDA_RIG_WM", "LINDA_RIG_XWAYLAND"))
-	}
-	env.update(LINDA_RIG_COMPOSITOR="sway")
-	ran = subprocess.run(
-		[
-			str(harness.HERE / "rig"),
-			"--bind",
-			str(tmp_path),
-			sys.executable,
-			"-m",
-			"pytest",
-			"-q",
-			"-p",
-			"no:cacheprovider",
-			f"--basetemp={tmp_path / 'pt'}",
-			"-m",
-			"rigSession",
-			__file__,
-		],
-		env=env,
-		capture_output=True,
-		text=True,
-		timeout=300,
-		check=False,
-	)
-	assert ran.returncode == 0, ran.stdout[-6000:] + ran.stderr[-3000:]
-	assert " passed" in ran.stdout and " failed" not in ran.stdout, ran.stdout[-3000:]

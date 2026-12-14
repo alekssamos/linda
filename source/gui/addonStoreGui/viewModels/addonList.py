@@ -21,7 +21,6 @@ from typing import (
 )
 
 from difflib import SequenceMatcher
-from fuzzysearch import find_near_matches
 from requests.structures import CaseInsensitiveDict
 
 from addonStore.models.addon import (
@@ -39,6 +38,12 @@ import core
 import extensionPoints
 from buildVersion import formatVersionForGUI
 from logHandler import log
+
+try:
+	from fuzzysearch import find_near_matches
+except ImportError:
+	# Linda: a distribution may not package it, and a search then finds only the text as typed.
+	find_near_matches = None
 
 
 if TYPE_CHECKING:
@@ -253,7 +258,7 @@ class AddonListItemVM(Generic[_AddonModelT]):  # noqa: UP046
 			return 0.99
 		# Exact matches were handled above, so a one-character fuzzy match has no
 		# matching character and its SequenceMatcher ratio is always zero.
-		if len(searchTerm) == 1:
+		if len(searchTerm) == 1 or find_near_matches is None:
 			return 0.0
 		bestRatio = 0.0
 		for match in find_near_matches(searchTerm, self.searchableText, max_l_dist=1):

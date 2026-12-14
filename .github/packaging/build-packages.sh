@@ -331,8 +331,8 @@ step "Meson"
 # environment's packages on the path the program imports from.
 export PATH="$venv/bin:$pythondir/bin:$PATH"
 # The launcher runs the package's own interpreter, whose site-packages the program imports from:
-# Meson bakes linux/installed-python's line into it, and the distribution's python3 is not that.
-printf '%s\n' "$venv/bin/python3.13" > linux/installed-python
+# -Dpython names the interpreter Meson probes and bakes into the launcher, and the distribution's
+# python3 is not that.
 # The Wine bridge's PE binaries are cross-compiled, and the headers and IDL compiler they need are
 # newer than this image's: the workflow builds them beside this one and names the directory, so
 # meson installs them instead of building them.
@@ -348,6 +348,7 @@ step "Rust crates"
 cargo vendor --locked --manifest-path engine/Cargo.toml "$rust_vendor"
 meson setup "$builddir" \
 	--prefix="$prefix" \
+	-Dpython="$python" \
 	-Dcargo_vendor_dir="$rust_vendor" \
 	--buildtype=release \
 	-Dcldr_data="$cldr" \

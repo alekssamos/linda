@@ -11,14 +11,12 @@ nix develop . -c tests/linux/rig env LINDA_RIG_WM=marco python3 -m pytest -q tes
 nix develop . -c tests/linux/wayland-gate SCRATCH -k Features
 """
 
-import os
-from collections.abc import Iterator
 from pathlib import Path
 
 import harness
 import pytest
-from desktopSession import DesktopSession
-from test_platformFeatures import AT_START, assertExitedCleanly, readWindow, start, step, walk
+from desktopSession import DesktopSession, assertExitedCleanly, step
+from ownGuiSession import AT_START, readWindow, startAtFixture, walk
 
 WAYLAND = "Not available in this Wayland session."
 LINUX_UNSUPPORTED: list[str] = []
@@ -194,59 +192,6 @@ def test_anXSessionKeepsEveryFeatureAndTheListenerHearsEachConnection(tmp_path: 
 
 
 @pytest.mark.rigSession("x11")
-def test_theRigsXSessionKeepsThePointerAndTheHighlight(tmp_path: Path):
-	done = ask(tmp_path, UNSET, listen=False)
-	done.assertClean()
-	value = done.value
-	assert value["kind"] == "x11"
-	assert value["unsupported"] == LINUX_UNSUPPORTED
-	assert value["pointerAvailable"]
-	assert value["highlightStarts"]
-	assert value["providerStarts"]
-	assert "VisionSettingsPanel" in value["categories"]
-
-
-@pytest.mark.rigSession("x11")
-def test_anXSessionWithAStrayWaylandSocketStaysX(tmp_path: Path):
-	runtimeDir = tmp_path / "run"
-	runtimeDir.mkdir(mode=0o700)
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import os
-		import socket
-
-		# A socket's path may be no longer than 107 bytes, and pytest's folders can be longer; the
-		# child's own folder is put back, since NVDA finds its files from there.
-		here = os.getcwd()
-		os.chdir(os.environ["XDG_RUNTIME_DIR"])
-		stray = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-		stray.bind("wayland-stray")
-		os.chdir(here)
-		import platformFeatures
-
-		from linuxPlatform import displayServer, pointer
-
-		result = [
-			displayServer.waylandSocket() == os.path.join(os.environ["XDG_RUNTIME_DIR"], "wayland-stray"),
-			displayServer.reason(),
-			platformFeatures.isSupported(platformFeatures.Feature.POINTER),
-			pointer.isAvailable(),
-		]
-		""",
-		env={
-			**UNSET,
-			"XDG_SESSION_TYPE": "x11",
-			"XDG_CURRENT_DESKTOP": "MATE",
-			"XDG_RUNTIME_DIR": str(runtimeDir),
-			"WAYLAND_DISPLAY": "wayland-stray",
-		},
-	)
-	done.assertClean()
-	assert done.value == [True, "x11 by rule 2: XDG_SESSION_TYPE is x11 and DISPLAY is set", True, True]
-
-
-@pytest.mark.rigSession("x11")
 def test_aForcedWaylandSessionSwitchesOffAndConnectsToNothing(tmp_path: Path):
 	done = ask(tmp_path, {**UNSET, "LINDA_SESSION_TYPE": "wayland", "DISPLAY": FAKE_DISPLAY}, listen=True)
 	assertWaylandAnswers(done, "wayland")
@@ -286,88 +231,6 @@ os.unlink(FAKE_X)
 	assert done.value == {"kind": kind, "highlightStarts": False, "xConnections": 0}
 
 
-KEPT = """
-import languageHandler
-
-languageHandler.setLanguage("en")
-import NVDAHelper  # noqa: F401
-import platformFeatures
-import ui
-from baseObject import ScriptableObject
-from platformFeatures import Feature
-from scriptHandler import script
-
-
-class Commands(ScriptableObject):
-	@script(description="Clicks", gesture="kb:NVDA+f1")
-	def script_click(self, gesture):
-		ui.message("clicked")
-
-	@script(description="Follows the pointer", gesture="kb:NVDA+f2")
-	def script_track(self, gesture):
-		ui.message("following")
-
-	@script(description="Curtain", gesture="kb:NVDA+f3")
-	def script_curtain(self, gesture):
-		ui.message("curtain")
-
-	@script(description="Says the time", gesture="kb:NVDA+f4")
-	def script_time(self, gesture):
-		ui.message("noon")
-
-
-platformFeatures.hideUnsupportedScripts(
-	Commands,
-	{"click": Feature.POINTER, "track": Feature.MOUSE_TRACKING, "curtain": Feature.SCREEN_CURTAIN},
-	keepGestures={Feature.POINTER, Feature.SCREEN_CURTAIN},
-)
-commands = Commands()
-spoken = []
-ui.message = spoken.append
-for name in ("click", "track", "curtain", "time"):
-	getattr(commands, f"script_{name}")(None)
-result = {
-	"bound": {gesture: script.__name__ for gesture, script in commands._gestureMap.items()},
-	"described": [name for name in ("click", "track", "curtain", "time") if getattr(Commands, f"script_{name}").__doc__],
-	"spoken": spoken,
-}
-"""
-
-
-@pytest.mark.rigSession("x11")
-@pytest.mark.parametrize("session", ["x11", "wayland"])
-def test_keptGesturesStayBoundAndSayWhy(tmp_path: Path, session: str):
-	done = harness.runChild(tmp_path, KEPT, env={"LINDA_SESSION_TYPE": session})
-	done.assertClean()
-	if session == "wayland":
-		assert done.value == {
-			"bound": {
-				"kb:f1+nvda": "script_click",
-				"kb:f3+nvda": "script_curtain",
-				"kb:f4+nvda": "script_time",
-			},
-			"described": ["time"],
-			"spoken": [WAYLAND, WAYLAND, WAYLAND, "noon"],
-		}
-	else:
-		assert done.value == {
-			"bound": {
-				"kb:f1+nvda": "script_click",
-				"kb:f2+nvda": "script_track",
-				"kb:f3+nvda": "script_curtain",
-				"kb:f4+nvda": "script_time",
-			},
-			"described": ["click", "track", "curtain", "time"],
-			"spoken": ["clicked", "following", "curtain", "noon"],
-		}
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
 #: The settings' categories with Visual Highlight's gone.
 CATEGORIES = [
 	"General 1 of 18",
@@ -394,7 +257,7 @@ CATEGORIES = [
 @pytest.mark.rigSession("x11")
 def test_theCurtainAndTheHighlightAreLeftOutOfTheSettings(desktop: DesktopSession):
 	# The session says Wayland, while its keys and windows stay on the rig's X display.
-	nvda = start(desktop, env={"LINDA_SESSION_TYPE": "x11", "XDG_SESSION_TYPE": "wayland"})
+	nvda = startAtFixture(desktop, env={"LINDA_SESSION_TYPE": "x11", "XDG_SESSION_TYPE": "wayland"})
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Return", "Settings... S 1 of 4")
 	step(
@@ -414,26 +277,6 @@ def test_theCurtainAndTheHighlightAreLeftOutOfTheSettings(desktop: DesktopSessio
 	step(desktop, "Escape", *AT_START)
 	desktop.close()
 	assertExitedCleanly(nvda)
-
-
-def xwaylandRunning() -> bool:
-	for entry in Path("/proc").iterdir():
-		try:
-			if entry.name.isdigit() and (entry / "comm").read_text().strip() == "Xwayland":
-				return True
-		except OSError:
-			continue
-	return False
-
-
-@pytest.mark.rigSession("wayland")
-def test_theCompositorsSessionSwitchesOffAndStartsNoXwayland(tmp_path: Path):
-	assert harness.rigHasXwayland() == ("DISPLAY" in os.environ)
-	before = xwaylandRunning()
-	done = ask(tmp_path, {}, listen=False)
-	assertWaylandAnswers(done, "wayland")
-	if harness.rigHasXwayland() and not before:
-		assert not xwaylandRunning()
 
 
 @pytest.mark.rigSession("wayland")

@@ -1,5 +1,5 @@
 """AT-SPI objects given what toolkits and pages can give, with stand-ins for the client, so that no program
-is needed."""
+is needed, and the property caches under them emptied while another thread makes objects."""
 
 from pathlib import Path
 
@@ -190,3 +190,197 @@ def test_whatTheClientAsksOfAHungOrAnotherToolkit(tmp_path: Path):
 	done = harness.runChild(tmp_path, CLIENT_CHILD, prepare="config", timeout=60)
 	done.assertClean()
 	assert done.value == {"hungProcess": 4321, "lengths": [3, 6], "evolutionCached": False}, done.value
+
+
+#: Rows of GTK 4 lists, one holding another row as pwvucontrol 0.5.3's do, and one shallow.
+DESCENDANT_TEXT_CHILD = """
+import NVDAHelper  # noqa: F401
+import languageHandler
+
+languageHandler.setLanguage("en")
+import api  # noqa: F401
+import NVDAObjects.AtSpi as atspiObjects
+from linuxPlatform.atspi.client import Node
+
+roles = {}
+names = {}
+children = {}
+
+
+def make(path, role, name="", kids=()):
+	node = Node(":1.80", path, None)
+	roles[node] = role
+	names[node] = name
+	children[node] = list(kids)
+	return node
+
+
+# pwvucontrol 0.5.3, volumebox.blp inside streambox.blp: a ListBoxRow holding a ListBoxRow.
+title = make("/title", "label", "Firefox")
+subtitle = make("/subtitle", "label", "AudioStream")
+labels = make("/labels", "panel", kids=[title, subtitle])
+icon = make("/icon", "image")
+extra = make("/extra", "panel")
+mute = make("/mute", "toggle button", "Mute audio")
+lock = make("/lock", "toggle button", "Lock channels together")
+header = make("/header", "panel", kids=[icon, labels, extra, mute, lock])
+body = make("/body", "panel", kids=[header])
+inner = make("/inner", "list item", kids=[body])
+row = make("/row", "list item", kids=[inner])
+
+# A shallow GTK 4 row: the label right inside the row.
+plain = make("/plain", "list item", kids=[make("/plainLabel", "label", "Documents")])
+
+
+class FakeClient:
+	def name(self, node):
+		return names[node]
+
+	def role(self, node):
+		return roles[node]
+
+
+fake = FakeClient()
+atspiObjects._client = lambda: fake
+atspiObjects.childNodes = lambda node, states=None, limit=40: children[node][:limit]
+
+result = {
+	"nested": atspiObjects._descendantText(row),
+	"plain": atspiObjects._descendantText(plain),
+}
+"""
+
+
+def test_aNestedGtk4RowIsNamedByItsTitle(tmp_path: Path):
+	"""An unnamed GTK 4 list item is named by the first names inside it, deep enough to reach the title of
+	a row that holds another row, as pwvucontrol's playback and output rows do: before, the walk stopped a
+	level above the labels and named the row by its icon buttons' tooltips alone."""
+	done = harness.runChild(tmp_path, DESCENDANT_TEXT_CHILD, timeout=60)
+	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
+	assert done.value == {
+		"nested": "Firefox AudioStream Mute audio Lock channels together",
+		"plain": "Documents",
+	}, done.value
+
+
+#: wnck-applet's Window List and Workspace Switcher, as MATE's and Kali's panels give them.
+WNCK_APPLET_CHILD = r"""
+import os
+
+import NVDAHelper  # noqa: F401
+import languageHandler
+
+languageHandler.setLanguage("en")
+import appModuleHandler
+import appModules
+import controlTypes
+from linuxPlatform import processes
+from NVDAObjects import NVDAObject
+from appModules import wnck_applet
+
+alias = appModules.EXECUTABLE_NAMES_TO_APP_MODS.get("wnck-applet")
+usable = processes.isAppModuleUsable(
+	"wnck_applet", wnck_applet.__file__, os.path.dirname(appModules.__file__)
+)
+exists = appModuleHandler.doesAppModuleExist("wnck_applet")
+imported = appModuleHandler._importAppModuleForExecutable("wnck-applet") is wnck_applet
+
+app = object.__new__(wnck_applet.AppModule)
+
+
+class FakeObj(NVDAObject):
+	def _get_name(self):
+		return self._name
+
+	def _get_role(self):
+		return self._role
+
+
+def makeObj(rawRole, mappedRole, name=""):
+	obj = object.__new__(FakeObj)
+	obj._propertyCache = {}
+	obj.atspiRole = rawRole
+	obj.atspiName = name
+	obj._role = mappedRole
+	obj._name = name
+	clsList = [FakeObj, NVDAObject]
+	app.chooseNVDAObjectOverlayClasses(obj, clsList)
+	obj.__class__ = type("TestWnckObj", tuple(clsList), {})
+	return obj
+
+
+emptyList = makeObj("panel", controlTypes.Role.PANEL, "")
+namedPanel = makeObj("panel", controlTypes.Role.PANEL, "Custom Panel")
+pager = makeObj("unknown", controlTypes.Role.UNKNOWN, "")
+
+result = {
+	"alias": alias,
+	"usable": usable,
+	"exists": exists,
+	"imported": imported,
+	"emptyList": (emptyList.name, emptyList.role.name, emptyList.isPresentableFocusAncestor),
+	"namedPanel": (namedPanel.name, namedPanel.role.name),
+	"pager": (pager.name, pager.role.name),
+}
+"""
+
+
+def test_wnckAppletNamesEmptyWindowListAndWorkspaceSwitcher(tmp_path: Path) -> None:
+	"""wnck-applet maps to wnck_applet, names unnamed empty Window List panels, and exposes
+	the Workspace Switcher unknown node as a named panel (issue #160)."""
+	done = harness.runChild(tmp_path, WNCK_APPLET_CHILD, timeout=60)
+	done.assertClean()
+	assert done.value == {
+		"alias": "wnck_applet",
+		"usable": True,
+		"exists": True,
+		"imported": True,
+		"emptyList": ["Window List", "PANEL", False],
+		"namedPanel": ["Custom Panel", "PANEL"],
+		"pager": ["Workspace Switcher", "PANEL"],
+	}, done.value
+
+
+#: Every core pump empties the caches; a thread makes instances all the while, its turn coming every
+#: microsecond so that it comes in the middle of the main thread's look at them.
+RACE_CHILD = r"""
+import sys, threading, baseObject
+
+sys.setswitchinterval(1e-6)
+
+
+class Thing(baseObject.AutoPropertyObject):
+	pass
+
+
+stop = threading.Event()
+
+
+def make():
+	kept = []
+	while not stop.is_set():
+		kept.append(Thing())
+		if len(kept) > 500:
+			kept.clear()
+
+
+maker = threading.Thread(target=make)
+maker.start()
+errors = 0
+for _turn in range(3000):
+	try:
+		baseObject.AutoPropertyObject.invalidateCaches()
+	except RuntimeError:
+		errors += 1
+stop.set()
+maker.join()
+result = {"errors": errors}
+"""
+
+
+def test_cachesEmptiedWhileAnotherThreadMakesInstances(tmp_path: Path):
+	"""AutoPropertyObject's caches, under every NVDA object, emptied on the main thread while another
+	thread makes instances, as the key sources' threads make a gesture for every key, raise nothing."""
+	done = harness.runChild(tmp_path, RACE_CHILD, timeout=120)
+	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
+	assert done.value == {"errors": 0}

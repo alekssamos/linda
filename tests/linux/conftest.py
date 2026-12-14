@@ -12,6 +12,8 @@ from pathlib import Path
 import harness
 import network
 import pytest
+from brlapiSocket import socketDirectory  # noqa: F401
+from desktopSession import DesktopSession
 from pipewireFixture import runningPipewire  # noqa: F401
 from pulseFixture import runningPulse  # noqa: F401
 
@@ -44,6 +46,11 @@ def pytest_configure(config: pytest.Config) -> None:
 	)
 	config.addinivalue_line(
 		"markers",
+		"xwayland: the test checks Linda beside the compositor's Xwayland, and tests/linux/wayland-gate "
+		"runs it in its Xwayland sessions as well as in those with no X display.",
+	)
+	config.addinivalue_line(
+		"markers",
 		"needsVariable(name): the test reads what is built outside the rig and named to it in this "
 		"environment variable, and is deselected while the variable is unset.",
 	)
@@ -71,7 +78,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 #: other skip fails: the rig supplies everything a test needs, so a skip there hides a test that
 #: stopped running.
 EXPECTED_SKIPS = {
-	"test_mathcat.py::test_mathcatRegistersAndPresentsMath": "MathCAT is an optional runtime dependency",
 	"test_processIdentity.py::test_processFacts": "the expected architecture is spelled out only for "
 	"x86_64 and aarch64, so on any other machine the test cannot say what to expect",
 }
@@ -128,6 +134,14 @@ def nestedRig(pytestconfig: pytest.Config) -> None:
 		if pytestconfig.getoption("require_nested_rigs"):
 			pytest.fail(reason, pytrace=False)
 		pytest.skip(reason)
+
+
+@pytest.fixture
+def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
+	"""A desktop of the test's own in the rig, closed with all it started once the test is done. A test
+	file that needs a desktop set up otherwise defines a fixture of this name of its own."""
+	with DesktopSession(tmp_path / "desktop") as session:
+		yield session
 
 
 @pytest.fixture

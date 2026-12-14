@@ -15,7 +15,7 @@ from pathlib import Path
 
 import harness
 from desktopSession import DesktopSession
-from test_mateDesktop import SESSION_CONFIG, desktop, makeFolder, startPluma  # noqa: F401
+from mateApps import SESSION_CONFIG, makeFolder, startPluma
 
 SERVICE = harness.HERE / "fixtures" / "idleServices.py"
 #: The transcript synth takes 10 ms a character, so that say all reads for minutes.
@@ -42,7 +42,7 @@ def waitForEvents(path: Path, count: int, kind: str) -> list[list[str]]:
 		time.sleep(0.05)
 
 
-def test_sayAllHoldsTheScreenSaverUntilItStopsOrLindaIsKilled(desktop: DesktopSession, tmp_path: Path):  # noqa: F811
+def test_sayAllHoldsTheScreenSaverUntilItStopsOrLindaIsKilled(desktop: DesktopSession, tmp_path: Path):
 	startPluma(desktop, longDocument())
 	nvda = desktop.startNVDA(SESSION_CONFIG, env=TIMED_SPEECH)
 	desktop.expect("edit multi line Line 0 of a document read aloud.", since=0, timeout=STARTUP_BOUND)

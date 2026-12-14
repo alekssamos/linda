@@ -54,7 +54,6 @@ session's kind; on an X display everything here does what it did before.
 import atexit
 import ctypes
 import gc
-import importlib.util
 import time
 import weakref
 from collections.abc import Callable
@@ -870,6 +869,15 @@ class _NvdaLogTarget(wx.Log):
 _logTarget: _NvdaLogTarget | None = None
 
 
+def _hasMathCAT() -> bool:
+	"""Whether libmathcat_py finds MathCAT's library, as mathPres imports it."""
+	try:
+		import libmathcat_py  # noqa: F401
+	except ImportError:
+		return False
+	return True
+
+
 def _quietAutoSettingsAtExit() -> None:
 	"""Let the driver settings that live until the interpreter is torn down go quietly.
 
@@ -951,8 +959,8 @@ def install() -> None:
 	for cls in (settingsDialogs.MultiCategorySettingsDialog, settingsDialogs.NVDASettingsDialog):
 		cls.onCategoryChange = _ignoredOnceDestroyed(cls.onCategoryChange)
 	categories = settingsDialogs.NVDASettingsDialog.categoryClasses
-	if settingsDialogs.MathSettingsPanel in categories and importlib.util.find_spec("libmathcat_py") is None:
-		# A Python without MathCAT's library, which nix/mathcat.nix builds, cannot make its panel: choosing the
+	if settingsDialogs.MathSettingsPanel in categories and not _hasMathCAT():
+		# Without MathCAT's library, which the Meson build makes, its panel cannot be made: choosing the
 		# category raised and left the previous panel's controls in the tab order.
 		categories.remove(settingsDialogs.MathSettingsPanel)
 	atexit.register(_quietAutoSettingsAtExit)

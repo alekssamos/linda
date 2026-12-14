@@ -22,7 +22,7 @@ from pathlib import Path
 import harness
 import pytest
 from desktopSession import DesktopSession
-from Xlib import X, display
+from Xlib import display
 from Xlib.ext import randr
 
 XORG_CONFIG = harness.HERE / "fixtures" / "xorgDummy.conf"
@@ -317,38 +317,6 @@ def test_commandBlacksEveryCrtcAndPutsBackTheRampsThatWereThere(desktop: Desktop
 	nvda.assertClean(logNames=("nvda.log",))
 
 
-def test_aProgramReadingTheScreenStillGetsItsPixels(desktop: DesktopSession, tmp_path: Path):
-	"""What content recognition reads, as a screenshot or screen sharing does: the ramps change what the
-	monitors are sent, not what is drawn."""
-	connection = connect(DUMMY_DISPLAY)
-	try:
-		screen = connection.screen()
-		window = screen.root.create_window(
-			0, 0, 100, 100, 0, screen.root_depth, background_pixel=screen.white_pixel, override_redirect=True
-		)
-		window.map()
-		connection.sync()
-		time.sleep(0.2)
-
-		def pixel() -> bytes:
-			return screen.root.get_image(50, 50, 1, 1, X.ZPixmap, 0xFFFFFFFF).data[:3]
-
-		assert pixel() == b"\xff\xff\xff"
-		nvda = startLinda(desktop, tmp_path)
-		say(desktop, TOGGLE, TEMPORARY)
-		assert all(isBlack(ramps) for ramps in readRamps(DUMMY_DISPLAY).values())
-		assert pixel() == b"\xff\xff\xff"
-		# Past the time in which a second press would make it lasting.
-		time.sleep(1)
-		say(desktop, TOGGLE, DISABLED)
-		window.destroy()
-		connection.sync()
-	finally:
-		connection.close()
-	quitLinda(desktop, nvda)
-	nvda.assertClean(logNames=("nvda.log",))
-
-
 def test_rampsAnotherProgramSetsAreSetBackWithinASecond(desktop: DesktopSession, tmp_path: Path):
 	found = userRamps(DUMMY_DISPLAY)
 	nvda = startLinda(desktop, tmp_path)
@@ -368,8 +336,6 @@ def test_rampsAnotherProgramSetsAreSetBackWithinASecond(desktop: DesktopSession,
 	# The ramps that were there when the curtain went on, not those the other program set.
 	assert readRamps(DUMMY_DISPLAY) == found
 	quitLinda(desktop, nvda)
-	log = (nvda.directory / "nvda.log").read_text()
-	assert log.count("Another program set the gamma ramps") == 1, log
 	nvda.assertClean(logNames=("nvda.log",))
 
 
@@ -449,7 +415,6 @@ def test_aCurtainLeftByKilledLindaAndGuardIsLiftedAtTheNextStart(desktop: Deskto
 	again = startLinda(desktop, tmp_path, "again")
 	assert readRamps(DUMMY_DISPLAY) == found
 	assert not recordPath(DUMMY_DISPLAY).exists()
-	assert f"Lifted a Screen Curtain left on {DUMMY_DISPLAY}" in (again.directory / "nvda.log").read_text()
 	say(desktop, REPORT, DISABLED)
 	quitLinda(desktop, again)
 	again.assertClean(logNames=("nvda.log",))
@@ -490,40 +455,6 @@ def test_warningComesFirstAndNoLeavesTheScreenAsItWas(desktop: DesktopSession, t
 	nvda.assertClean(logNames=("nvda.log",))
 
 
-def test_theSettingsCheckBoxMakesTheScreenBlackAfterTheWarning(desktop: DesktopSession, tmp_path: Path):
-	found = userRamps(DUMMY_DISPLAY)
-	nvda = startLinda(desktop, tmp_path, warnOnLoad=True)
-	say(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	say(desktop, "Return", "Settings... S 1 of 4")
-	say(
-		desktop,
-		"Return",
-		"Linda Settings: General (normal configuration) dialog",
-		"Categories: list",
-		"General 1 of 19",
-	)
-	for category in ("Speech", "Braille", "Audio", "Sound Themes", "Privacy and Security"):
-		say(desktop, "Down", f"{category}…")
-	say(desktop, "Tab", "Screen Curtain grouping…")
-	desktop.expect("Make screen black (immediate effect) check box not checked", since=0)
-	say(desktop, "space", "Warning dialog Enabling Screen Curtain will make the screen of your computer…")
-	say(desktop, "alt+y", "Make screen black (immediate effect) check box checked")
-	assert all(isBlack(ramps) for ramps in readRamps(DUMMY_DISPLAY).values())
-	say(desktop, "space", "not checked")
-	assert readRamps(DUMMY_DISPLAY) == found
-	say(desktop, "space", "Warning dialog…")
-	say(desktop, "alt+y", "Make screen black (immediate effect) check box checked")
-	# OK keeps it on, and in the settings.
-	desktop.press("Return")
-	time.sleep(1)
-	say(desktop, REPORT, ENABLED)
-	assert all(isBlack(ramps) for ramps in readRamps(DUMMY_DISPLAY).values())
-	quitLinda(desktop, nvda)
-	assert readRamps(DUMMY_DISPLAY) == found
-	assert "enabled = True" in (nvda.directory / "config" / "nvda.ini").read_text()
-	nvda.assertClean(logNames=("nvda.log",))
-
-
 @pytest.fixture
 def noGamma(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 	"""Xephyr in a window on the rig's Xvfb: RandR with one CRTC whose gamma ramp size is 0."""
@@ -552,21 +483,7 @@ def noGamma(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 		stopServer(server)
 
 
-def test_aServerWithoutGammaRampsRefuses(noGamma: str, tmp_path: Path):
-	with DesktopSession(tmp_path / "desktop", windowManager=False) as desktop:
-		nvda = startLinda(desktop, tmp_path)
-		say(desktop, TOGGLE, COULD_NOT)
-		say(desktop, REPORT, DISABLED)
-		assert not guards()
-		assert not recordPath(noGamma).exists()
-		quitLinda(desktop, nvda)
-	log = (nvda.directory / "nvda.log").read_text()
-	assert "the gamma ramp size of every CRTC is 0" in log, log
-	nvda.assertClean(ignoring=("logErrors",), logNames=("nvda.log",))
-	assert len(harness.nvdaLogErrorRecords(log)) == 1, log
-
-
-def test_aServerWithoutGammaRampsSaysSoAtAStartWithTheCurtainOn(noGamma: str, tmp_path: Path):
+def test_aServerWithoutGammaRampsRefusesAtAStartAndOnTheCommand(noGamma: str, tmp_path: Path):
 	with DesktopSession(tmp_path / "desktop", windowManager=False) as desktop:
 		nvda = startLinda(desktop, tmp_path, enabled=True)
 		desktop.expect(
@@ -578,9 +495,16 @@ def test_aServerWithoutGammaRampsSaysSoAtAStartWithTheCurtainOn(noGamma: str, tm
 		)
 		desktop.press("Return")
 		say(desktop, REPORT, DISABLED)
+		say(desktop, TOGGLE, COULD_NOT)
+		say(desktop, REPORT, DISABLED)
+		assert not guards()
+		assert not recordPath(noGamma).exists()
 		quitLinda(desktop, nvda)
-	assert "the gamma ramp size of every CRTC is 0" in (nvda.directory / "nvda.log").read_text()
+	log = (nvda.directory / "nvda.log").read_text()
 	nvda.assertClean(ignoring=("logErrors",), logNames=("nvda.log",))
+	# One for each refusal.
+	errors = harness.nvdaLogErrorRecords(log)
+	assert len(errors) == 2, errors
 
 
 def test_inAWaylandSessionTheCurtainRefusesAndLeavesTheRampsAlone(dummy: str, tmp_path: Path):

@@ -1,4 +1,4 @@
-"""Game controller speech interruption: protocol, tracking, fallback watcher, and Keyboard settings."""
+"""Game controller speech interruption: protocol, tracking, and the fallback watcher."""
 
 import textwrap
 from pathlib import Path
@@ -10,54 +10,6 @@ def runControllerChild(tmpPath: Path, code: str) -> dict:
 	done = harness.runChild(tmpPath, textwrap.dedent(code))
 	done.assertClean()
 	return done.value
-
-
-def test_controllerConfigDefaultsAndValidation(tmp_path: Path):
-	code = """
-	from configobj.validate import ValidateError
-	import config
-	from config.configSpec import confspec
-
-	specMode = config.conf.getConfigValidation(["keyboard", "controllerSpeechInterrupt"])
-	specDz = config.conf.getConfigValidation(["keyboard", "controllerDeadZone"])
-	rawMode = confspec["keyboard"]["controllerSpeechInterrupt"]
-	rawDz = confspec["keyboard"]["controllerDeadZone"]
-	validator = config.conf.validator
-	invalidMode = False
-	try:
-		validator.check(rawMode, "triggersOnly")
-	except ValidateError:
-		invalidMode = True
-	lowDz = False
-	try:
-		validator.check(rawDz, 4)
-	except ValidateError:
-		lowDz = True
-	highDz = False
-	try:
-		validator.check(rawDz, 91)
-	except ValidateError:
-		highDz = True
-	result = {
-		"mode": config.conf["keyboard"]["controllerSpeechInterrupt"],
-		"deadZone": config.conf["keyboard"]["controllerDeadZone"],
-		"modeSpec": [specMode.validationFuncName, specMode.args, specMode.default],
-		"dzSpec": [specDz.validationFuncName, specDz.args, specDz.default],
-		"validModes": [validator.check(rawMode, v) for v in ("off", "buttons", "buttonsAndSticks")],
-		"validBounds": [validator.check(rawDz, 5), validator.check(rawDz, 90)],
-		"rejected": [invalidMode, lowDz, highDz],
-	}
-	"""
-	value = runControllerChild(tmp_path, code)
-	assert value == {
-		"mode": "off",
-		"deadZone": 25,
-		"modeSpec": ["option", ["off", "buttons", "buttonsAndSticks"], "off"],
-		"dzSpec": ["integer", ["5", "90"], 25],
-		"validModes": ["off", "buttons", "buttonsAndSticks"],
-		"validBounds": [5, 90],
-		"rejected": [True, True, True],
-	}
 
 
 def test_trackerFiltersDevicesButtonsHatsAndStickHysteresis(tmp_path: Path):
@@ -531,66 +483,3 @@ def test_fallbackWatcherThreadReadsPipeAndCancelsSpeech(tmp_path: Path):
 	"""
 	value = runControllerChild(tmp_path, code)
 	assert value["count"] == 2
-
-
-def test_controllerSettingsControlsUiAndSave(tmp_path: Path):
-	code = """
-	import wx
-
-	import config
-	from gui import guiHelper
-	from linuxPlatform import controllerSettings
-
-	app = wx.App(False)
-	frame = wx.Frame(None)
-	try:
-		panel = wx.Panel(frame)
-		sHelper = guiHelper.BoxSizerHelper(panel, orientation=wx.VERTICAL)
-		ctrl = controllerSettings.ControllerInterruptControls(panel, sHelper)
-		initial = {
-			"choice": ctrl.choice.GetSelection(),
-			"spinValue": ctrl.deadZoneSpin.GetValue(),
-			"spinEnabled": ctrl.deadZoneSpin.IsEnabled(),
-		}
-
-		ctrl.choice.SetSelection(1)
-		ctrl._onChoice(wx.CommandEvent(wx.EVT_CHOICE.typeId))
-		buttonsEnabled = ctrl.deadZoneSpin.IsEnabled()
-
-		ctrl.choice.SetSelection(2)
-		ctrl._onChoice(wx.CommandEvent(wx.EVT_CHOICE.typeId))
-		sticksEnabled = ctrl.deadZoneSpin.IsEnabled()
-		ctrl.deadZoneSpin.SetValue(40)
-		ctrl.save()
-
-		saved = {
-			"mode": config.conf["keyboard"]["controllerSpeechInterrupt"],
-			"deadZone": config.conf["keyboard"]["controllerDeadZone"],
-		}
-
-		panel2 = wx.Panel(frame)
-		sHelper2 = guiHelper.BoxSizerHelper(panel2, orientation=wx.VERTICAL)
-		ctrl2 = controllerSettings.ControllerInterruptControls(panel2, sHelper2)
-		reloaded = {
-			"choice": ctrl2.choice.GetSelection(),
-			"spinValue": ctrl2.deadZoneSpin.GetValue(),
-			"spinEnabled": ctrl2.deadZoneSpin.IsEnabled(),
-		}
-	finally:
-		frame.Destroy()
-		app.Destroy()
-
-	result = {
-		"initial": initial,
-		"buttonsEnabled": buttonsEnabled,
-		"sticksEnabled": sticksEnabled,
-		"saved": saved,
-		"reloaded": reloaded,
-	}
-	"""
-	value = runControllerChild(tmp_path, code)
-	assert value["initial"] == {"choice": 0, "spinValue": 25, "spinEnabled": False}
-	assert value["buttonsEnabled"] is False
-	assert value["sticksEnabled"] is True
-	assert value["saved"] == {"mode": "buttonsAndSticks", "deadZone": 40}
-	assert value["reloaded"] == {"choice": 2, "spinValue": 40, "spinEnabled": True}

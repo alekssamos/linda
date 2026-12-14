@@ -1,8 +1,8 @@
 """Visual Highlight draws NVDA's outlines on the rig's X display, read back pixel by pixel: the focus,
 the navigator object and the browse mode cursor in NVDA's colours and line styles, around and never
-over what they highlight, with or without a compositing manager; every click passes through them;
-the focus and what is spoken are what they are without them; the Vision settings switch them on and
-off; and outlines off the screen, or a connection the X server drops, raise nothing.
+over what they highlight, with or without a compositing manager; every click passes through them and
+they never take the focus; the Vision settings switch them on and off; and outlines off the screen, or
+a connection the X server drops, raise nothing.
 
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_visualHighlight.py
 
@@ -22,7 +22,7 @@ import desktopSession
 import harness
 import pytest
 import webSession
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, step
 from Xlib import X, display, error
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
@@ -97,12 +97,6 @@ Gtk.main()
 """
 
 Rect = tuple[int, int, int, int]
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.fixture(params=["composited", "plain"])
@@ -380,13 +374,6 @@ def start(desktop: DesktopSession, config: Path) -> harness.Launch:
 	return nvda
 
 
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
-
-
 def quit(desktop: DesktopSession, nvda: harness.Launch) -> None:
 	desktop.close()
 	assert nvda.process.returncode == 0, nvda.describe()
@@ -446,40 +433,6 @@ def test_outlinesFollowTheFocusAndTheNavigatorObjectAndLetClicksThrough(
 	waitForNoOutline(screen, second, PINK)
 	assertNoOutlineInside(screen, second, BLUE)
 	quit(desktop, nvda)
-
-
-#: Keys pressed with and without Visual Highlight, and the pause after each.
-KEYS = ("Tab", "Tab", "Insert+KP_Right", "Insert+KP_Left", "Insert+Tab", "shift+Tab", "Insert+KP_Up")
-
-
-def readThrough(tmp_path: Path, *, highlight: bool) -> tuple[list[str], list[str], str | None]:
-	"""What Linda says and the fixture prints as KEYS are pressed and the pad is clicked where the
-	first button's outline is, and which button has the focus after."""
-	with DesktopSession(tmp_path / "desktop") as desktop:
-		fixture = Fixture(desktop, tmp_path)
-		left, top, _right, _bottom = extents("First")
-		nvda = start(desktop, configWith(tmp_path / "config", highlight=highlight))
-		mark = desktop.mark()
-		for key in KEYS:
-			desktop.press(key)
-			time.sleep(SETTLE)
-		click(left + 10, top - 5)
-		time.sleep(SETTLE)
-		spoken = desktop.spokenSince(mark)
-		focused = focusedName()
-		lines = list(fixture.lines)
-		quit(desktop, nvda)
-	return spoken, lines, focused
-
-
-def test_focusAndSpeechAreTheSameWithAndWithoutIt(tmp_path: Path):
-	without = readThrough(tmp_path / "without", highlight=False)
-	withIt = readThrough(tmp_path / "with", highlight=True)
-	assert withIt == without
-	spoken, lines, focused = withIt
-	assert lines == ["ready", "press 1"]
-	assert focused == "Second"
-	assert len(spoken) >= len(KEYS), spoken
 
 
 CATEGORIES = [

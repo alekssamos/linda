@@ -10,7 +10,6 @@ pre_speech, as speech.speak does, and a cancel notifies speechCanceled, as speec
 from pathlib import Path
 
 import harness
-import pytest
 
 #: Enters NVDA's import cycle where core.main does, as test_inputAtRest does.
 PRELUDE = """
@@ -21,9 +20,11 @@ languageHandler.setLanguage("en")
 import speech  # noqa: E402
 """
 #: Each step: "cancel", a key's interrupt or anything else that cancels speech; "say", a command's
-#: speech, a message, a live region's or a notification, at whatever priority; "echo", the echo of a
-#: typed character; "word", a character's echo that ends a word, which says the word and the character;
-#: "deletion", what a deletion removed. The result is, for each echo, whether it cut speech first.
+#: speech, a message, a live region's or a notification, at whatever priority; "now", a message at a
+#: higher priority; "echo", the echo of a typed character; "word", a character's echo that ends a word,
+#: which says the word and the character; "deletion", what a deletion removed; "silent", an echo that
+#: says nothing. The result is, for each case, for each echo, whether it cut speech first. Each case
+#: starts as NVDA does, nothing given to speak since the last cancel but what came before any.
 ORDER_CHILD = (
 	PRELUDE
 	+ r"""
@@ -35,6 +36,7 @@ import types
 import speech.sayAll
 
 cuts = []
+sayAll = [False]
 
 
 def cancel():
@@ -43,7 +45,7 @@ def cancel():
 
 
 speech.cancelSpeech = cancel
-speech.sayAll.SayAllHandler = types.SimpleNamespace(isRunning=lambda: SAY_ALL)
+speech.sayAll.SayAllHandler = types.SimpleNamespace(isRunning=lambda: sayAll[0])
 
 
 def say(*texts, priority=Spri.NORMAL):
@@ -51,67 +53,65 @@ def say(*texts, priority=Spri.NORMAL):
 		pre_speech.notify(speechSequence=[text], symbolLevel=None, priority=priority)
 
 
-result = []
-for step in STEPS:
-	if step == "cancel":
-		speechCanceled.notify()
-	elif step == "say":
-		say("Fixture window")
-	elif step == "now":
-		say("Alert", priority=Spri.NOW)
-	else:
-		before = len(cuts)
-		speak = {
-			"echo": lambda: say("q"),
-			"word": lambda: say("quick", "space"),
-			"deletion": lambda: say("q"),
-			"silent": lambda: None,
-		}[step]
-		typedChars._echo(step == "deletion" or INTERRUPT, speak)
-		result.append(len(cuts) > before)
+result = {}
+for name, steps, interrupt, sayAll[0] in CASES:
+	typedChars._echoSinceCancel, typedChars._otherSinceCancel = False, True
+	result[name] = []
+	for step in steps:
+		if step == "cancel":
+			speechCanceled.notify()
+		elif step == "say":
+			say("Fixture window")
+		elif step == "now":
+			say("Alert", priority=Spri.NOW)
+		else:
+			before = len(cuts)
+			speak = {
+				"echo": lambda: say("q"),
+				"word": lambda: say("quick", "space"),
+				"deletion": lambda: say("q"),
+				"silent": lambda: None,
+			}[step]
+			typedChars._echo(step == "deletion" or interrupt, speak)
+			result[name].append(len(cuts) > before)
 """
 )
 
-
-def order(tmp_path: Path, steps: list[str], *, interrupt: bool = True, sayAll: bool = False) -> list[bool]:
-	code = f"STEPS = {steps!r}\nINTERRUPT = {interrupt!r}\nSAY_ALL = {sayAll!r}\n" + ORDER_CHILD
-	done = harness.runChild(tmp_path, code, timeout=60)
-	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
-	return done.value
-
-
-@pytest.mark.parametrize(
-	("steps", "cuts"),
-	[
-		# The fault the review found: the command's speech came before the late echoes.
-		(["cancel", "say", "echo", "echo"], [False, False]),
-		# Between them, and after them, the command is not cut either; after it, the next echo neither.
-		(["cancel", "echo", "say", "echo"], [False, False]),
-		(["cancel", "echo", "echo", "say", "echo"], [False, True, False]),
-		# A message at a higher priority, or a live region's, in a burst of typing.
-		(["cancel", "echo", "now", "echo", "echo"], [False, False, False]),
-		# Only echoes since the last cancel: each cuts the one before, the word's included.
-		(["cancel", "echo", "echo", "word", "echo"], [False, True, True, True]),
-		# A key's interrupt after the command: what comes after it is only echoes again.
-		(["say", "cancel", "echo", "echo"], [False, True]),
-		# What a deletion removed cuts the echo before it, and is cut by the next.
-		(["cancel", "echo", "deletion", "echo"], [False, True, True]),
-		(["cancel", "say", "deletion"], [False]),
-		# An echo that said nothing, as a letter with only words echoed, is no reason to cut later.
-		(["cancel", "silent", "echo"], [False, False]),
-	],
-)
-def test_anEchoCutsOnlyEchoesBeforeIt(tmp_path: Path, steps: list[str], cuts: list[bool]):
-	assert order(tmp_path, steps) == cuts
-
-
-def test_noEchoCutsWithoutTheInterruptForCharacters(tmp_path: Path):
-	assert order(tmp_path, ["cancel", "echo", "echo", "deletion"], interrupt=False) == [False, False, True]
-
-
-def test_noEchoStopsSayAll(tmp_path: Path):
+#: (name, steps, the interrupt for characters, say all running, whether each echo cuts speech first).
+CASES = (
+	# The fault the review found: the command's speech came before the late echoes.
+	("commandBefore", ["cancel", "say", "echo", "echo"], True, False, [False, False]),
+	# Between them, and after them, the command is not cut either; after it, the next echo neither.
+	("commandBetween", ["cancel", "echo", "say", "echo"], True, False, [False, False]),
+	("commandAfter", ["cancel", "echo", "echo", "say", "echo"], True, False, [False, True, False]),
+	# A message at a higher priority, or a live region's, in a burst of typing.
+	("messageNow", ["cancel", "echo", "now", "echo", "echo"], True, False, [False, False, False]),
+	# Only echoes since the last cancel: each cuts the one before, the word's included.
+	("echoesOnly", ["cancel", "echo", "echo", "word", "echo"], True, False, [False, True, True, True]),
+	# A key's interrupt after the command: what comes after it is only echoes again.
+	("interruptAfterCommand", ["say", "cancel", "echo", "echo"], True, False, [False, True]),
+	# What a deletion removed cuts the echo before it, and is cut by the next.
+	("deletionAmongEchoes", ["cancel", "echo", "deletion", "echo"], True, False, [False, True, True]),
+	("deletionAfterCommand", ["cancel", "say", "deletion"], True, False, [False]),
+	# An echo that said nothing, as a letter with only words echoed, is no reason to cut later.
+	("silentEcho", ["cancel", "silent", "echo"], True, False, [False, False]),
+	# Without the interrupt for characters only a deletion cuts.
+	("noInterrupt", ["cancel", "echo", "echo", "deletion"], False, False, [False, False, True]),
 	# Say all begun, with nothing yet given to speak, after echoes only.
-	assert order(tmp_path, ["cancel", "echo", "echo"], sayAll=True) == [False, False]
+	("sayAll", ["cancel", "echo", "echo"], True, True, [False, False]),
+)
+
+
+def test_anEchoCutsOnlyEchoesBeforeIt(tmp_path: Path):
+	cases = [case[:4] for case in CASES]
+	done = harness.runChild(tmp_path, f"CASES = {cases!r}\n" + ORDER_CHILD, timeout=60)
+	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
+	wrong = {
+		name: {"cut": done.value[name], "expected": expected}
+		for name, _steps, _interrupt, _sayAll, expected in CASES
+		if done.value[name] != expected
+	}
+	assert not wrong, f"cases whose echoes cut speech other than expected: {wrong}"
 
 
 RAISING_CHILD = (

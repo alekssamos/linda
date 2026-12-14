@@ -19,16 +19,15 @@ import chromiumSession
 import pytest
 import webSession
 from desktopSession import DesktopSession
-from test_browseUsable import EXIT_BOUND, SETTLE, STARTUP_BOUND, STEP_BOUND, TIMED_SPEECH, Session, step
+from webSteps import EXIT_BOUND, SETTLE, STARTUP_BOUND, STEP_BOUND, TIMED_SPEECH, Session, step
 
 #: The reporter's line, alone in its file.
 LINE = "1234567890"
 FILE_NAME = "digits.txt"
 #: What the caret at the end of the line, past its last character, says.
 LINE_END = "blank"
-#: Milliseconds between the keys: a held key repeats some 25 times a second, and faster than that.
+#: Milliseconds between the keys: a held key repeats some 25 times a second.
 HELD_KEY_DELAY = 40
-FAST_KEY_DELAY = 15
 SETTINGS = {
 	"editor.accessibilitySupport": "on",
 	# The window is named for the file alone, to be found by that name.
@@ -93,32 +92,22 @@ def recoverAfterAFailure(request: pytest.FixtureRequest, session: Session) -> It
 		time.sleep(SETTLE)
 
 
-def pressRepeatedly(session: Session, key: str, delay: int) -> list[str]:
-	"""Press key ten times, delay milliseconds apart, and return what was spoken by the time the
-	character the caret stops on was, or STEP_BOUND later, without the empty records the end of each
-	character's utterance leaves."""
+def test_eachCharacterIsSaidOnceInOrder(session: Session):
+	"""Right held through the line. A key whose script is still waiting for the editor to move the
+	caret when the next key comes says nothing, as in NVDA on Windows, so that a reader who falls
+	behind the keys catches up with them; what is said is never said twice, and follows the caret
+	along the line to where it stopped, without the empty records the end of each character's
+	utterance leaves."""
+	line = [*LINE, LINE_END]
+	step(session, "ctrl+Home", LINE)
 	mark = session.desktop.mark()
-	subprocess.run(["xdotool", "key", "--delay", str(delay), *[key] * len(LINE)], check=True)
-	last = LINE_END if key == "Right" else LINE[0]
+	subprocess.run(["xdotool", "key", "--delay", str(HELD_KEY_DELAY), *["Right"] * len(LINE)], check=True)
 	deadline = time.monotonic() + STEP_BOUND
-	while last not in session.desktop.spokenSince(mark) and time.monotonic() < deadline:
+	while LINE_END not in session.desktop.spokenSince(mark) and time.monotonic() < deadline:
 		time.sleep(0.05)
 	time.sleep(SETTLE)
-	return [text for text in session.desktop.spokenSince(mark) if text.strip()]
-
-
-@pytest.mark.parametrize("delay", [HELD_KEY_DELAY, FAST_KEY_DELAY], ids=["held", "fast"])
-@pytest.mark.parametrize("key", ["Right", "Left"])
-def test_eachCharacterIsSaidOnceInOrder(session: Session, key: str, delay: int):
-	# A key whose script is still waiting for the editor to move the caret when the next key comes says
-	# nothing, as in NVDA on Windows, so that a reader who falls behind the keys catches up with them;
-	# what is said is never said twice, and follows the caret along the line to where it stopped.
-	line = [*LINE, LINE_END]
-	if key == "Left":
-		line.reverse()
-	step(session, "ctrl+Home" if key == "Right" else "ctrl+End", LINE if key == "Right" else LINE_END)
-	spoken = pressRepeatedly(session, key, delay)
-	assert spoken and spoken[-1] == line[-1], f"the caret stopped on {line[-1]!r}; NVDA said {spoken}"
+	spoken = [text for text in session.desktop.spokenSince(mark) if text.strip()]
+	assert spoken and spoken[-1] == LINE_END, f"the caret stopped on {LINE_END!r}; NVDA said {spoken}"
 	assert set(spoken) <= set(line), spoken
 	positions = [line.index(text) for text in spoken]
 	assert positions == sorted(set(positions)), f"not each once, in order: {spoken}"

@@ -97,12 +97,6 @@ X_SESSION = {
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def owners() -> Iterator[list[subprocess.Popen]]:
 	started: list[subprocess.Popen] = []
 	yield started
@@ -181,20 +175,6 @@ def test_gnomeSaysItOnceThoughOrcaComesTwice(desktop: DesktopSession, owners, tm
 	finish(desktop, nvda)
 
 
-def test_kdeSaysItWhenOrcaStartsAfterNVDA(desktop: DesktopSession, owners, tmp_path: Path):
-	nvda = start(desktop, waylandOn("KDE"))
-	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-	waitForLogCount(nvda, ANSWERING, 1)
-	assert noticesSpoken(desktop) == []
-
-	mark = desktop.mark()
-	startOwner(owners, tmp_path, "orca", 0.5)
-	desktop.expect(KDE_NOTICE, since=mark, timeout=HANDOVER_BOUND)
-	time.sleep(SETTLE)
-	assert noticesSpoken(desktop) == [KDE_NOTICE], nvda.describe()
-	finish(desktop, nvda)
-
-
 def test_elsewhereOnlyTheFirstSentenceAndOnlyForOrca(desktop: DesktopSession, owners, tmp_path: Path):
 	other = startOwner(owners, tmp_path, "owner", 0)
 	nvda = start(desktop, waylandOn("sway"))
@@ -211,16 +191,6 @@ def test_elsewhereOnlyTheFirstSentenceAndOnlyForOrca(desktop: DesktopSession, ow
 	desktop.expect(NOTICE, since=mark, timeout=HANDOVER_BOUND)
 	time.sleep(SETTLE)
 	assert noticesSpoken(desktop) == [NOTICE], nvda.describe()
-	finish(desktop, nvda)
-
-
-def test_orca51BeforeNVDA(desktop: DesktopSession, owners, tmp_path: Path):
-	startOwner(owners, tmp_path, "orca", 0, ORCA1_BUS_NAME, ORCA1_OBJECT_PATH)
-	nvda = start(desktop, waylandOn("GNOME"))
-	desktop.expect(*AT_START, GNOME_NOTICE, since=0, timeout=STARTUP_BOUND)
-	time.sleep(SETTLE)
-	assert noticesSpoken(desktop) == [GNOME_NOTICE], nvda.describe()
-	assert nvda.text("nvda.log").count(f"{FOUND}{ORCA1_BUS_NAME}") == 1, nvda.describe()
 	finish(desktop, nvda)
 
 

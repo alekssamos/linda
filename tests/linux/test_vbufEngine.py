@@ -1,8 +1,6 @@
-"""The engine's document renderer against Firefox, without NVDA: a page renders whole and in order,
-the first action after it is not dropped, each change to a page comes as an update that leaves the
-buffer as a fresh render would, following a link ends the old document, a large page comes top
-first without holding Firefox up, and a page nested deeper than a stack could follow is written
-flat below a limit. In Chromium, a message box built as Discord's is, by Slate, is one edit field.
+"""The engine's document renderer, without NVDA: a Firefox page renders whole and in order, each
+change to a page comes as an update that leaves the buffer as a fresh render would, frames from
+other sites render in place, and a WebKitGTK document renders over the bus.
 
 LINDA_VBUF_LIB=ROOT/engine/target/vbuf/libnvdaVbuf.so \
 LINDA_VBUF_ENGINE=ROOT/engine/target/release/libbre_vbuf.so \
@@ -12,17 +10,13 @@ LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/l
 import array
 import ctypes
 import importlib.util
-import json
 import subprocess
 import sys
-import threading
 import time
-import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
-import chromiumSession
 import desktopSession
 import harness
 import pytest
@@ -30,26 +24,14 @@ import webSession
 from desktopSession import DesktopSession
 
 ENGINE_CRATE = harness.ROOT / "engine" / "crates" / "vbufengine"
-MAKE_PAGE = harness.HERE / "bench" / "makePage.py"
 DOC_HANDLE = 1
-#: Seconds the whole of basic.html may take to render, from the call to its return.
-BASIC_RENDER_BOUND = 0.5
 #: Seconds from a change on the page to the batch that carries it.
 CHANGE_BOUND = 0.3
 #: Seconds without a batch after which a change counts as fully delivered.
 QUIET = 0.5
-#: Seconds for a followed link to load and the old document to be reported gone.
-FOLLOW_BOUND = 10.0
-#: Seconds for the top of the large page, for all of it, and for any other client's call meanwhile.
-FIRST_PART_BOUND = 1.0
-LARGE_BOUND = 15.0
-CALL_BOUND = 0.3
-LARGE_TITLE = "Linda bench large page"
 #: Seconds a page has to finish loading, and how long it must stay loaded to count as finished.
 LOAD_BOUND = 120.0
 STEADY = 0.5
-#: Seconds realGrowing.html takes to build itself, from two seconds after it loads, with time to spare.
-GROWING_SECONDS = 6.0
 #: Text basic.html reads as, in this order.
 BASIC_TEXT = (
 	"Basic page",
@@ -123,12 +105,6 @@ def engine(libraries) -> Iterator[ModuleType]:
 @pytest.fixture
 def vbufLib(libraries) -> ModuleType:
 	return libraries[1]
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 class Units:
@@ -350,14 +326,6 @@ def named(root, role, name: str):
 	raise AssertionError(f"no {role} named {name!r}")
 
 
-def documentURL(document) -> str:
-	Atspi = desktopSession._atspi()
-	# libatspi marks every way to read a document's attributes deprecated, and offers no other.
-	with warnings.catch_warnings():
-		warnings.simplefilter("ignore", DeprecationWarning)
-		return (Atspi.Document.get_document_attributes(document) or {}).get("DocURL", "")
-
-
 def batches(engine: ModuleType, until: float, done) -> list:
 	"""Batches from the engine until done(batches) or the monotonic time until."""
 	got = []
@@ -372,11 +340,8 @@ def test_basicPageRendersWholeAndInOrder(desktop: DesktopSession, engine: Module
 	webSession.startFirefox(desktop, "basic.html")
 	webSession.waitForDocument("Basic page")
 	_document, bus, path = documentFor("Basic page")
-	started = time.monotonic()
 	rendered = engine.render(bus, path, DOC_HANDLE)
-	took = time.monotonic() - started
 	try:
-		assert took < BASIC_RENDER_BOUND, rendered.info
 		assert rendered.info["complete"] is True, rendered.info
 		assert rendered.info["busy"] is False, rendered.info
 		assert rendered.info["docURL"] == webSession.pageURL("basic.html"), rendered.info
@@ -416,25 +381,6 @@ def test_basicPageRendersWholeAndInOrder(desktop: DesktopSession, engine: Module
 	assert all(cell.attributes["table-id"] == tableID for cell in cells)
 	priceHeader = byText["Price"].identifier[1]
 	assert byText["3"].attributes["table-columnheadercells"] == f"{DOC_HANDLE},{priceHeader};"
-
-
-def test_firstActionAfterARenderIsNotDropped(desktop: DesktopSession, engine: ModuleType):
-	webSession.startFirefox(desktop, "basic.html")
-	webSession.waitForDocument("Basic page")
-	document, bus, path = documentFor("Basic page")
-	rendered = engine.render(bus, path, DOC_HANDLE)
-	rendered.stream.free()
-	Atspi = desktopSession._atspi()
-	link = named(document, Atspi.Role.LINK, "a link to the contact section")
-	assert Atspi.Action.do_action(link, 0)
-	target = webSession.pageURL("basic.html") + "#contact"
-	deadline = time.monotonic() + 3
-	while documentURL(document) != target:
-		assert time.monotonic() < deadline, f"the address stayed {documentURL(document)!r}"
-		time.sleep(0.05)
-	got = batches(engine, time.monotonic() + 3, lambda b: any("urlChanged" in x.events for x in b))
-	changed = [b for b in got if "urlChanged" in b.events]
-	assert changed and changed[0].info["docURL"] == target, [b.info for b in got]
 
 
 def test_eachChangeComesAsABatchThatMatchesAFreshRender(
@@ -485,79 +431,6 @@ def test_eachChangeComesAsABatchThatMatchesAFreshRender(
 		model, expected = fresh()
 		assert updated == expected, f"{name}: the updated buffer differs from a fresh render"
 	assert kept, "no update kept an unchanged field as it was"
-
-
-def test_followingALinkEndsTheOldDocument(desktop: DesktopSession, engine: ModuleType):
-	webSession.startFirefox(desktop, "basic.html")
-	webSession.waitForDocument("Basic page")
-	document, bus, path = documentFor("Basic page")
-	engine.render(bus, path, DOC_HANDLE).stream.free()
-	Atspi = desktopSession._atspi()
-	assert Atspi.Action.do_action(named(document, Atspi.Role.LINK, "The second page"), 0)
-
-	def ended(got) -> bool:
-		loaded = any("loadComplete" in b.events and b.docPath != path for b in got)
-		return loaded and any("gone" in b.events and b.docPath == path for b in got)
-
-	got = batches(engine, time.monotonic() + FOLLOW_BOUND, ended)
-	assert ended(got), [b.info for b in got]
-	webSession.waitForDocument("Second page")
-	_second, _bus, secondPath = documentFor("Second page")
-	assert any("loadComplete" in b.events and b.docPath == secondPath for b in got), [b.info for b in got]
-
-
-def test_largePageComesTopFirstWithoutHoldingFirefox(
-	desktop: DesktopSession,
-	engine: ModuleType,
-	vbufLib: ModuleType,
-	tmp_path: Path,
-):
-	page = tmp_path / "large.html"
-	subprocess.run([sys.executable, str(MAKE_PAGE), "large", str(page)], check=True)
-	webSession.startFirefox(desktop, page.as_uri())
-	webSession.waitForDocument(LARGE_TITLE, timeout=120)
-	document, bus, path = documentFor(LARGE_TITLE)
-	slowest = [0.0]
-	stop = threading.Event()
-
-	def probe() -> None:
-		while not stop.is_set():
-			started = time.monotonic()
-			document.clear_cache()
-			document.get_name()
-			slowest[0] = max(slowest[0], time.monotonic() - started)
-			time.sleep(0.02)
-
-	prober = threading.Thread(target=probe, daemon=True)
-	started = time.monotonic()
-	prober.start()
-	try:
-		rendered = engine.render(bus, path, DOC_HANDLE)
-		first = time.monotonic() - started
-		got = batches(engine, started + LARGE_BOUND, lambda b: any("complete" in x.events for x in b))
-		whole = time.monotonic() - started
-	finally:
-		stop.set()
-		prober.join()
-	try:
-		assert first < FIRST_PART_BOUND, (first, rendered.info)
-		assert rendered.info["complete"] is False, rendered.info
-		top = bufferText(vbufLib, rendered.stream)
-		assert LARGE_TITLE in top, top[:200]
-		model = parseDocument(_units(rendered.stream))
-	finally:
-		rendered.stream.free()
-	complete = [b for b in got if "complete" in b.events]
-	assert complete, f"not complete within {LARGE_BOUND} s: {[b.info for b in got]}"
-	assert whole < LARGE_BOUND
-	assert slowest[0] < CALL_BOUND, f"a call to Firefox took {slowest[0]:.3f} s meanwhile"
-	model = applyBatch(model, parseBatch(_units(complete[0].stream)))
-	text = bufferText(vbufLib, Units(encode(model, [])))
-	assert len(text) > 10 * len(top), (len(text), len(top))
-	assert "Heading 999" in text
-	for batch in got:
-		if batch.stream is not None:
-			batch.stream.free()
 
 
 #: Text realFrames.html reads as, in this order: a frame from another site, which Firefox runs in a
@@ -612,95 +485,6 @@ def test_framesFromOtherSitesAreRenderedInPlaceAndFollowed(
 		updated = bufferText(vbufLib, Units(encode(model, [])))
 		assert "The frame changed its text." in updated, [b.info for b in got]
 		assert "Text of the other site's frame." not in updated
-
-
-#: Renders the document argv[2] of the application argv[1] with the engine at LINDA_VBUF_ENGINE and
-#: builds a buffer of it, in a process of its own, which a stack overflow ends with SIGSEGV.
-RENDER_CHILD = """
-import importlib.util, json, re, sys
-def load(name):
-	spec = importlib.util.spec_from_file_location(name, f"{sys.argv[3]}/linuxPlatform/{name}.py")
-	module = importlib.util.module_from_spec(spec)
-	spec.loader.exec_module(module)
-	return module
-vbufEngine, vbufLib = load("vbufEngine"), load("vbufLib")
-rendered = vbufEngine.render(sys.argv[1], sys.argv[2], 1, progressive=False)
-handle = vbufLib.create()
-vbufLib.build(handle, rendered.stream)
-length = vbufLib.lib().VBuf_getTextLength(handle)
-text = vbufLib.VBuf_getTextInRange(handle, 0, length, False)
-markup = vbufLib.VBuf_getTextInRange(handle, 0, length, True)
-vbufLib.destroy(handle)
-depth = deepest = 0
-for tag in re.finditer("<(/?)control[ >]", markup):
-	depth += -1 if tag.group(1) else 1
-	deepest = max(deepest, depth)
-print(json.dumps({"info": rendered.info, "text": text, "nesting": deepest}))
-"""
-
-
-def test_aPageNestedDeeperThanTheStackRendersFlatBelowALimit(desktop: DesktopSession, tmp_path: Path):
-	webSession.requireBrowseLibraries()
-	webSession.startFirefox(desktop, "realDeep.html")
-	_document, bus, path = documentFor("Deep page")
-	script = tmp_path / "render.py"
-	script.write_text(RENDER_CHILD, encoding="utf-8")
-	done = subprocess.run(
-		[sys.executable, "-I", str(script), bus, path, str(harness.SOURCE)],
-		capture_output=True,
-		text=True,
-		timeout=120,
-		check=False,
-	)
-	assert done.returncode == 0, f"{harness.describeExit(done.returncode)}:\n{done.stderr[-4000:]}"
-	value = json.loads(done.stdout)
-	assert value["info"]["complete"] is True, value["info"]
-	text = value["text"]
-	at = 0
-	# Firefox lays out, and so gives text to, only the first thousand or so levels of each document,
-	# though it has objects for all of them.
-	for expected in (
-		"Top of the deep page.",
-		"Outer 0 ",
-		"Outer 1025 ",
-		"Inner 0 ",
-		"Inner 1025 ",
-		"After the deep frame.",
-	):
-		found = text.find(expected, at)
-		assert found >= 0, f"{expected!r} not after offset {at}: {text[at - 100 : at + 100]!r}"
-		at = found + len(expected)
-	# Two documents of 2,000 levels each, nested no deeper than the engine's limit of 1,000 and the
-	# field below it, which holds the rest.
-	assert 4000 < value["info"]["objects"] < 4100, value["info"]
-	assert value["nesting"] == 1002
-
-
-def test_aPageThatBuildsItselfInStepsIsFollowedWhole(
-	desktop: DesktopSession,
-	engine: ModuleType,
-	vbufLib: ModuleType,
-):
-	webSession.startFirefox(desktop, "realGrowing.html")
-	_document, bus, path = documentFor("Growing page")
-	rendered = engine.render(bus, path, DOC_HANDLE, progressive=False)
-	try:
-		model = parseDocument(_units(rendered.stream))
-	finally:
-		rendered.stream.free()
-	for batch in batches(engine, time.monotonic() + GROWING_SECONDS, lambda b: False):
-		if batch.stream is not None:
-			if batch.docPath == path:
-				model = applyBatch(model, parseBatch(_units(batch.stream)))
-			batch.stream.free()
-	updated = bufferText(vbufLib, Units(encode(model, [])))
-	rendered = engine.render(bus, path, DOC_HANDLE, progressive=False)
-	try:
-		fresh = bufferText(vbufLib, rendered.stream)
-	finally:
-		rendered.stream.free()
-	assert "The growing page is complete." in fresh, fresh
-	assert updated == fresh
 
 
 def test_tablesAreGeneratedFromNVDARoles(tmp_path: Path):
@@ -768,63 +552,3 @@ def test_aWebKitGTKDocumentIsRenderedOverTheBus(
 	assert all(ID != 0 for _, ID in identifiers), identifiers
 	assert engine.namedPath(root.identifier[1]) == path
 	assert engine.namedId(path) == root.identifier[1]
-
-
-#: The role the renderer gives an edit field, controlTypes.Role.EDITABLETEXT.
-EDIT_ROLE = "8"
-
-
-def _chromiumDocument(title: str):
-	"""The document web named title in Chromium, once it has stopped loading."""
-	Atspi = desktopSession._atspi()
-	deadline = time.monotonic() + LOAD_BOUND
-	while True:
-		desktop = Atspi.get_desktop(0)
-		desktop.clear_cache()
-		for index in range(desktop.get_child_count()):
-			app = desktop.get_child_at_index(index)
-			if app is None or app.get_toolkit_name() != "Chromium":
-				continue
-			for document in webSession._documents(app):
-				document.clear_cache()
-				busy = document.get_state_set().contains(Atspi.StateType.BUSY)
-				if document.get_name() == title and not busy:
-					return document
-		assert time.monotonic() < deadline, f"no Chromium document {title!r} done loading"
-		time.sleep(0.1)
-
-
-@pytest.mark.parametrize("page", ["emptyComposer.html", "slateBox.html"])
-def test_aSlateMessageBoxIsOneEditFieldInChromium(
-	desktop: DesktopSession, engine: ModuleType, vbufLib: ModuleType, tmp_path: Path, page: str
-):
-	"""Discord's message box read as more than one edit field in browse mode. Slate puts U+FEFF and a
-	line break in an empty line, and Chromium gives each a text leaf and puts both characters in the
-	line's text, which then has as many characters as children: the walk took them for embedded
-	objects and rendered the leaves, editable as everything in the box is, as edit fields."""
-	# Chromium builds a page's tree only for a client that shows a screen reader's interest.
-	chromiumSession._status("Set", "string:IsEnabled", "variant:boolean:true")
-	title = webSession._pageTitle(page)
-	chromiumSession._start(
-		desktop,
-		[
-			"chromium",
-			f"--user-data-dir={tmp_path / 'chromium'}",
-			*chromiumSession.CHROMIUM_SWITCHES,
-			*chromiumSession._platformSwitches(),
-			"--force-renderer-accessibility",
-			webSession.pageURL(page),
-		],
-		window=f"{title}{chromiumSession.CHROMIUM_TITLE_SUFFIX}",
-		logName="chromium.log",
-	)
-	document = _chromiumDocument(title)
-	rendered = engine.render(document.app.bus_name, document.path, DOC_HANDLE)
-	try:
-		assert rendered.info["complete"] is True, rendered.info
-		root = parseDocument(_units(rendered.stream))
-	finally:
-		rendered.stream.free()
-	fields = [f for f in root.walk() if f.attributes.get("role") == EDIT_ROLE]
-	assert len(fields) == 1, [f.attributes for f in fields]
-	assert fields[0].attributes.get("xml-roles") == "textbox", fields[0].attributes

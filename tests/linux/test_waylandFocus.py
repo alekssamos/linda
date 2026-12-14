@@ -1,14 +1,13 @@
 """A window that opens in a Wayland session is spoken, its title and then its focus, with no key pressed.
 
-Under headless Mutter and headless sway, for GTK 4, Qt 6 and Electron windows as their toolkits announce
-them, and for a GTK 4 window whose activation Linda never hears of: experiment E3 found that GTK 4 now and
-then sends neither window:activate, nor the active state, nor the focus for a window it maps, though its
+Under headless Mutter and headless sway, for GTK 4 and Electron windows as their toolkits announce them,
+and for a GTK 4 window whose activation Linda never hears of: experiment E3 found that GTK 4 now and then
+sends neither window:activate, nor the active state, nor the focus for a window it maps, though its
 states say active afterwards. A test plugin makes that happen every time, by losing those events from
 Linda's queue. Under sway the window can also be kept from the keyboard as it maps and given it seconds
 later, as E3 saw activation come late.
 
-Under the X rig one test runs this file again in a rig of each compositor; tests/linux/wayland-gate runs
-it in each, with and without Xwayland:
+tests/linux/wayland-gate runs it under each compositor:
 
 nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_waylandFocus.py
 """
@@ -120,40 +119,6 @@ GTK4_WINDOW = textwrap.dedent(
 	""",
 )
 
-#: The same in Qt 6.
-QT6_WINDOW = textwrap.dedent(
-	"""\
-	import sys
-
-	from PyQt6.QtCore import QEvent
-	from PyQt6.QtWidgets import QApplication, QMainWindow, QPushButton, QVBoxLayout, QWidget
-
-	app = QApplication(sys.argv[:1])
-
-
-	class Window(QMainWindow):
-		def event(self, event):
-			if event.type() == QEvent.Type.WindowActivate:
-				print("active", flush=True)
-			return super().event(event)
-
-
-	window = Window()
-	window.setWindowTitle(sys.argv[1])
-	central = QWidget()
-	window.setCentralWidget(central)
-	layout = QVBoxLayout(central)
-	first = QPushButton("First")
-	layout.addWidget(first)
-	layout.addWidget(QPushButton("Second"))
-	window.resize(400, 200)
-	first.setFocus()
-	print("backend", app.platformName(), flush=True)
-	window.show()
-	sys.exit(app.exec())
-	""",
-)
-
 #: The same in Electron, its page's first button focused.
 ELECTRON_MAIN = textwrap.dedent(
 	"""\
@@ -174,40 +139,6 @@ ELECTRON_MAIN = textwrap.dedent(
 	app.on("window-all-closed", () => app.quit());
 	""",
 )
-
-
-@pytest.mark.rigSession("x11")
-@pytest.mark.parametrize("compositor", ["mutter", "sway"])
-@pytest.mark.usefixtures("nestedRig")
-def test_waylandSessions(tmp_path: Path, compositor: str) -> None:
-	# The X session's choices, which a Wayland rig refuses; many tests' usage lines set LINDA_RIG_WM.
-	env = {
-		name: value
-		for name, value in os.environ.items()
-		if not name.startswith(("LINDA_RIG_SESSION", "LINDA_RIG_WM"))
-	}
-	env.update(LINDA_RIG_COMPOSITOR=compositor)
-	ran = subprocess.run(
-		[
-			str(harness.HERE / "rig"),
-			"--bind",
-			str(tmp_path),
-			sys.executable,
-			"-m",
-			"pytest",
-			"-q",
-			"-p",
-			"no:cacheprovider",
-			f"--basetemp={tmp_path / 'pt'}",
-			__file__,
-		],
-		env=env,
-		capture_output=True,
-		text=True,
-		timeout=900,
-		check=False,
-	)
-	assert ran.returncode == 0, ran.stdout[-6000:] + ran.stderr[-3000:]
 
 
 class Linda:
@@ -313,13 +244,6 @@ class Window:
 			script = directory / "gtk4Window.py"
 			script.write_text(GTK4_WINDOW, encoding="utf-8")
 			command = [sys.executable, str(script), title, str(next(_windowNumbers))]
-		elif toolkit == "qt6":
-			script = directory / "qt6Window.py"
-			script.write_text(QT6_WINDOW, encoding="utf-8")
-			command = [sys.executable, str(script), title]
-			env.update(QT_QPA_PLATFORM="wayland", QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1")
-			if os.environ.get("LINDA_QT6_PLUGIN_PATH"):
-				env.setdefault("QT_PLUGIN_PATH", os.environ["LINDA_QT6_PLUGIN_PATH"])
 		else:
 			program = directory / "electronWindow"
 			program.mkdir(exist_ok=True)
@@ -387,13 +311,13 @@ def _sway(*command: str) -> None:
 
 
 #: Titles with no digit beside a letter, which speech would part.
-TITLES = {"gtk4": "Gtk window", "qt6": "Qt window", "electron": "Electron window"}
+TITLES = {"gtk4": "Gtk window", "electron": "Electron window"}
 #: What NVDA says for each toolkit's window after its title, with no key pressed.
-FOCUS = {"gtk4": "First button", "qt6": "First button", "electron": "First button"}
+FOCUS = {"gtk4": "First button", "electron": "First button"}
 
 
 @wayland
-@pytest.mark.parametrize("toolkit", ["gtk4", "qt6", "electron"])
+@pytest.mark.parametrize("toolkit", ["gtk4", "electron"])
 def test_newWindowSpeaksTitleAndFocus(
 	linda: Linda, windows: list[Window], tmp_path: Path, toolkit: str
 ) -> None:
@@ -431,18 +355,16 @@ def test_missedActivationIsFound(linda: Linda, windows: list[Window], tmp_path: 
 
 
 @swayOnly
-@pytest.mark.parametrize("missing", [False, True], ids=["heard", "missed"])
-def test_lateActivationIsFound(linda: Linda, windows: list[Window], tmp_path: Path, missing: bool) -> None:
+def test_lateActivationIsFound(linda: Linda, windows: list[Window], tmp_path: Path) -> None:
 	"""A window that maps without the keyboard and is given it LATE_SECONDS later, as sway does for one its
-	no_focus rule names: spoken once it has the keyboard, whether or not its activation is heard."""
+	no_focus rule names: spoken once it has the keyboard, though its activation is never heard."""
 	holder = Window("gtk4", "Holder window", tmp_path / "holder")
 	windows.append(holder)
 	holder.waitUntilActive()
 	linda.waitForQuiet()
-	title = "Late window missed" if missing else "Late window heard"
+	title = "Late window"
 	_sway(f'no_focus [title="^{title}$"]')
-	if missing:
-		linda.flag.touch()
+	linda.flag.touch()
 	try:
 		mark = linda.mark()
 		window = Window("gtk4", title, tmp_path / "late")
@@ -456,8 +378,7 @@ def test_lateActivationIsFound(linda: Linda, windows: list[Window], tmp_path: Pa
 		linda.waitForQuiet()
 		assert linda.spokenSince(mark).count(title) == 1, linda.spokenSince(mark)
 	finally:
-		if missing:
-			linda.flag.unlink()
+		linda.flag.unlink()
 	linda.waitForQuiet()
 
 

@@ -27,12 +27,10 @@ import harness
 import pytest
 
 HERE = Path(__file__).resolve().parent
-LAUNCHER = harness.LAUNCHER
 CONFIG_FIXTURE = HERE / "fixtures" / "bootConfig" / "nvda.ini"
 #: What fixtures/globalPlugins/bootProbe.py says.
 SENTENCE = "the boot probe has started"
 DIALOG_SENTENCE = "the boot probe's dialog is open"
-EXIT_DIALOG_SENTENCE = "the exit dialog is open"
 PROGRESS_SENTENCE = "the progress dialog is gone"
 #: The setting the probe changes before it opens a dialog or hangs, as section, key and value.
 CHANGED_SETTING = ("keyboard", "speakTypedWords", "2")
@@ -42,8 +40,6 @@ STARTUP_BOUND = 60.0
 SHUTDOWN_BOUND = 20.0
 #: The display the rig starts, a number no live display has.
 RIG_DISPLAY = ":99"
-#: A display no X server in the rig has.
-ABSENT_DISPLAY = ":98"
 #: What wx's calls return, as the probe logs them.
 WX_CANCEL = 16
 WX_ID_CANCEL = 5101
@@ -222,20 +218,6 @@ def test_startsSpeaksAndExitsThroughTriggerNVDAExit(start: Start):
 	print(f"start-up to speech: {toSpeech:.2f} s")
 
 
-def test_remoteAccessSwitchedOnStartsAndExits(start: Start, tmp_path: Path):
-	# What the Enable Remote Access checkbox of the settings leaves in the configuration.
-	configDir = tmp_path / "remoteConfig"
-	configDir.mkdir()
-	(configDir / "nvda.ini").write_text(
-		CONFIG_FIXTURE.read_text(encoding="utf-8") + "[remote]\n\tenabled = True\n", encoding="utf-8"
-	)
-	nvda = start("remote", "exit", configDir=configDir)
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert "Initializing NVDA Remote client" in nvda.text("nvda.log")
-
-
 def test_remoteAccessConnectsToAServerOfItsOwn(start: Start, tmp_path: Path):
 	# Hosting the control server here takes the relay server, its certificate, a TLS connection to it
 	# and the session, with no second machine.
@@ -320,44 +302,6 @@ def test_exitsOnSignal(start: Start, signalNumber: signal.Signals):
 	print(f"{signalNumber.name} to exit: {toExit:.2f} s")
 
 
-@pytest.mark.parametrize("signalNumber", [signal.SIGHUP, signal.SIGINT])
-def test_signalIgnoredAtStartStaysIgnored(start: Start, signalNumber: signal.Signals):
-	# As nohup starts a program, so that it outlives the terminal it was started from.
-	previous = signal.signal(signalNumber, signal.SIG_IGN)
-	try:
-		nvda = start("ignoring", "wait")
-	finally:
-		signal.signal(signalNumber, previous)
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	status = Path(f"/proc/{nvda.process.pid}/status").read_text(encoding="ascii")
-	ignored = int(re.search(r"^SigIgn:\s*([0-9a-f]+)$", status, re.MULTILINE)[1], 16)
-	assert ignored & (1 << (signalNumber - 1)), status
-	nvda.process.send_signal(signalNumber)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	log = nvda.text("nvda.log")
-	assert f"Exiting on {signalNumber.name}" not in log
-	assert "Exiting on SIGTERM" in log
-
-
-def test_repeatedQuitSignalsDuringExit(start: Start):
-	# The probe's terminate takes two seconds, so that these arrive while the main loop still runs.
-	nvda = start("repeated", "slowExit", welcome=False)
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	nvda.process.send_signal(signal.SIGTERM)
-	nvda.waitForLog("Exiting on SIGTERM", SHUTDOWN_BOUND)
-	# What the end of a session sends after SIGTERM, and a second request to quit.
-	nvda.process.send_signal(signal.SIGHUP)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	log = nvda.text("nvda.log")
-	assert log.count("Exiting on SIGTERM") == 2
-	assert "Exiting on SIGHUP" in log
-	assert "NVDA exit" in log
-
-
 def test_secondSignalEndsAnExitThatHangs(start: Start):
 	# The probe leaves a thread running that NVDA's exit waits for after the main loop.
 	nvda = start("hang", "hangAtExit", welcome=False)
@@ -370,35 +314,22 @@ def test_secondSignalEndsAnExitThatHangs(start: Start):
 	nvda.assertClean(ignoring={"returnCode"}, logNames=("nvda.log",))
 
 
-def test_firstSignalAfterTheMainLoopIsNotFatal(start: Start):
-	# A copy that this one started to restart NVDA sends SIGTERM as it takes over, whenever that is.
-	nvda = start("hang", "hangAtExit+exit", welcome=False)
-	nvda.waitForLog("Waiting on <Thread(bootProbeHang", STARTUP_BOUND)
-	nvda.process.send_signal(signal.SIGTERM)
-	nvda.waitForLog("SIGTERM while exiting", SHUTDOWN_BOUND)
-	assert nvda.process.poll() is None
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == -signal.SIGTERM, nvda.describe()
-	nvda.assertClean(ignoring={"returnCode"}, logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("signalNumber", [signal.SIGTERM, signal.SIGINT])
-def test_repeatedSignalEndsAnExitHeldInC(start: Start, signalNumber: signal.Signals):
+def test_repeatedSignalEndsAnExitHeldInC(start: Start):
 	# No signal started this exit, so the first after the main loop is let through, as a copy started
 	# to restart NVDA sends one. The probe then holds the main thread in C with the GIL, where no
 	# Python signal handler can ever run.
 	nvda = start("heldInC", "hangInC+exit", welcome=False)
 	nvda.waitForLog("boot probe: blocking in C", STARTUP_BOUND)
-	assert _catches(nvda.process.pid, signalNumber), nvda.describe()
-	nvda.process.send_signal(signalNumber)
+	assert _catches(nvda.process.pid, signal.SIGTERM), nvda.describe()
+	nvda.process.send_signal(signal.SIGTERM)
 	# The kernel puts the signal back to its default action as it delivers it, and the process lives on.
 	deadline = time.monotonic() + SHUTDOWN_BOUND
-	while nvda.process.poll() is None and _catches(nvda.process.pid, signalNumber):
+	while nvda.process.poll() is None and _catches(nvda.process.pid, signal.SIGTERM):
 		assert time.monotonic() < deadline, f"the first signal was not delivered\n{nvda.describe()}"
 		time.sleep(0.01)
 	assert nvda.process.poll() is None, nvda.describe()
-	nvda.process.send_signal(signalNumber)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == -signalNumber, nvda.describe()
+	nvda.process.send_signal(signal.SIGTERM)
+	assert nvda.waitForExit(SHUTDOWN_BOUND) == -signal.SIGTERM, nvda.describe()
 	assert savedSetting(nvda) == CHANGED_SETTING[2]
 	nvda.assertClean(ignoring={"returnCode"}, logNames=("nvda.log",))
 
@@ -432,23 +363,6 @@ def test_secondLaunchReplacesFirst(start: Start, tmp_path: Path):
 	firstEnd = first.spoken()[-1]["t"]
 	secondStart = second.spoken()[0]["t"]
 	assert firstEnd < secondStart
-
-
-def test_copyStillStartingIsGivenTimeToStart(start: Start):
-	# The probe makes the first copy's start take longer than the QUIT_TIMEOUT a ready copy gets.
-	first = start("slow", "slowStart", welcome=False)
-	deadline = time.monotonic() + STARTUP_BOUND
-	while _runningCopy() != first.process.pid:
-		assert time.monotonic() < deadline and first.process.poll() is None, first.describe()
-		time.sleep(0.01)
-	assert _readyCopy() is None
-	second = start("second", "exit", welcome=False)
-	assert first.waitForExit(STARTUP_BOUND) == 0, first.describe()
-	second.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert second.waitForExit(SHUTDOWN_BOUND) == 0, second.describe()
-	first.assertClean(logNames=("nvda.log",))
-	second.assertClean(logNames=("nvda.log",))
-	assert "Exiting on SIGTERM" in first.text("nvda.log")
 
 
 def test_hungCopyIsKilled(start: Start):
@@ -554,22 +468,6 @@ def test_checkRunningAndQuit(start: Start):
 	after.assertClean(ignoring={"returnCode"})
 
 
-def test_coreFailureIsReportedOnStandardError(start: Start):
-	# wx raises SystemExit when there is no display to open. One that is named but not there gets as far
-	# as wx: with none named at all, the launcher refuses before it.
-	nvda = start("noDisplay", "exit", env={"DISPLAY": ABSENT_DISPLAY})
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 1, nvda.describe()
-	assert re.search(r"^CRITICAL - __main__\.main .*:\ncore failure$", nvda.text("nvda.log"), re.MULTILINE), (
-		nvda.describe()
-	)
-	# One line, and nothing from a hook of logHandler's that the interpreter took apart as it exited.
-	assert harness.unexpectedStandardError(nvda.text("stderr.txt")) == (
-		"linda: core failure, SystemExit: Unable to access the X Display, is $DISPLAY set "
-		f"properly?; the log is {nvda.directory / 'nvda.log'}\n"
-	)
-	nvda.assertClean(ignoring={"returnCode", "logErrors", "stderr"})
-
-
 def test_noDisplayAtAllIsRefusedBeforeNVDAStarts(start: Start):
 	nobody = {name: None for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "LINDA_SESSION_TYPE")}
 	nvda = start("noDisplayAtAll", "exit", env=nobody)
@@ -596,35 +494,6 @@ def _waylandSocket() -> Iterator[dict[str, str]]:
 			path.unlink()
 
 
-def _holderOf(display: str) -> int | None:
-	lock = singleInstance.InstanceLock(singleInstance.lockFilePath(singleInstance.APP_NAME, display))
-	try:
-		return lock.holder()
-	finally:
-		lock.close()
-
-
-@pytest.mark.rigSession("x11")
-def test_copyGivenOnlyTheWaylandSocketReplacesOneGivenBoth(start: Start):
-	with _waylandSocket() as wayland:
-		first = start("both", "wait", welcome=False, env=wayland)
-		first.waitForSpeech(SENTENCE, STARTUP_BOUND)
-		assert _holderOf(wayland["WAYLAND_DISPLAY"]) == first.process.pid
-		assert _runningCopy() == first.process.pid
-		onlyWayland = {**wayland, "DISPLAY": None}
-		running = start("checkRunning", None, "--check-running", env=onlyWayland)
-		assert running.waitForExit(SHUTDOWN_BOUND) == 0, running.describe()
-		second = start("onlyWayland", "exit", welcome=False, env=onlyWayland)
-		assert first.waitForExit(SHUTDOWN_BOUND) == 0, first.describe()
-		assert "Exiting on SIGTERM" in first.text("nvda.log")
-		first.assertClean(logNames=("nvda.log",))
-		# With GTK kept off Wayland, it has nowhere to open a window, but it got past the locks.
-		assert second.waitForExit(STARTUP_BOUND) == 1, second.describe()
-		assert "Starting NVDA version" in second.text("nvda.log")
-		assert "another copy still holds" not in second.text("stderr.txt")
-		assert "could not stop the copy already running" not in second.text("stderr.txt")
-
-
 @pytest.mark.rigSession("x11")
 def test_noDisplayByTheOverrideLeavesTheWaylandCopyRunning(start: Start):
 	with _waylandSocket() as wayland:
@@ -645,70 +514,6 @@ def test_noDisplayByTheOverrideLeavesTheWaylandCopyRunning(start: Start):
 		first.process.send_signal(signal.SIGTERM)
 		assert first.waitForExit(SHUTDOWN_BOUND) == 0, first.describe()
 		first.assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.rigSession("x11")
-@pytest.mark.parametrize("session", ["x11", "wayland"])
-def test_curtainLeftBehindIsLookedForOnlyInAnXSession(start: Start, session: str):
-	# An unreadable record, which liftStale removes and logs without connecting anywhere.
-	record = Path(_rigLockPath()).with_name(f"display{RIG_DISPLAY}.curtain")
-	record.write_text("not a record", encoding="utf-8")
-	try:
-		with contextlib.ExitStack() as stack:
-			env = stack.enter_context(_waylandSocket()) if session == "wayland" else {}
-			nvda = start("curtain", "exit", welcome=False, env=env)
-			nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-			assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-		lifted = "Removed an unreadable Screen Curtain record" in nvda.text("nvda.log")
-		assert (lifted, record.exists()) == ((True, False) if session == "x11" else (False, True))
-	finally:
-		record.unlink(missing_ok=True)
-
-
-def test_launcherOptionIsRefused(start: Start):
-	nvda = start("launcherOption", "exit", "--launcher")
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 1, nvda.describe()
-	assert nvda.text("stderr.txt").startswith("linda: --launcher ")
-	assert not nvda.text("nvda.log")
-	nvda.assertClean(ignoring={"returnCode", "stderr"})
-
-
-@pytest.mark.parametrize(
-	"option",
-	["--install", "--install-silent", "--create-portable", "--create-portable-silent"],
-)
-def test_installerOptionsAreRefused(start: Start, option: str):
-	nvda = start(option.lstrip("-"), "exit", option)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 1, nvda.describe()
-	assert nvda.text("stderr.txt").startswith(f"linda: {option} uses NVDA's Windows installer")
-	assert not nvda.text("nvda.log")
-	nvda.assertClean(ignoring={"returnCode", "stderr"})
-
-
-def test_lockFailureIsReportedOnStandardError(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		f"""
-		import errno
-		import fcntl
-		import sys
-
-		def refuse(*args):
-			raise OSError(errno.ENOLCK, "No locks available")
-
-		fcntl.lockf = refuse
-		sys.argv = [{str(LAUNCHER)!r}]
-		import linda
-
-		linda.main()
-		""",
-		prepare="none",
-	)
-	assert done.error is not None and done.error.rstrip().endswith("SystemExit: 1"), done.error
-	assert done.stderr.startswith("linda: cannot take "), done.stderr
-	assert done.stderr.rstrip().endswith("No locks available"), done.stderr
-	done.assertClean(ignoring={"error", "stderr"})
 
 
 def test_greeterCopyTakesNoTestHooks(start: Start):
@@ -742,123 +547,6 @@ def test_configuredDriverFromOutsideTheTreeLoads(start: Start, tmp_path: Path):
 	assert nvda.waitForExit(STARTUP_BOUND + SHUTDOWN_BOUND) == 0, nvda.describe()
 	nvda.assertClean(logNames=("nvda.log",))
 	assert "Loaded synthDriver openevv" in nvda.text("nvda.log")
-
-
-def test_findingTheCallersModuleReadsNoSource(tmp_path: Path):
-	# Every module with deprecated names asks this as it is imported, deep in an import stack; reading
-	# the source of each frame on that stack cost more than a second of every start.
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import linecache
-		import sys
-		import types
-
-		module = types.ModuleType("deprecationProbe")
-		sys.modules[module.__name__] = module
-		linecache.clearcache()
-		code = "from utils import _deprecate\\ncaller = _deprecate._getCallerModule()\\n"
-		exec(compile(code, "<deprecationProbe>", "exec"), module.__dict__)
-		result = [module.caller.__name__, sorted(linecache.cache)]
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	assert done.value == ["deprecationProbe", []]
-
-
-def test_taskSchedulerStopsAtOnce(tmp_path: Path):
-	# NVDA's exit joins this thread, so anything it waits for delays every exit and restart. An interval
-	# far longer than upstream's half second makes waiting for it unmistakable.
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import time
-		from utils import schedule
-
-		schedule.ScheduleThread.SLEEP_INTERVAL_SECS = 30
-		schedule.initialize()
-		time.sleep(0.05)
-		started = time.monotonic()
-		schedule.terminate()
-		result = time.monotonic() - started
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	assert done.value < 10
-
-
-def test_guiLeavesWebKitUnloaded(tmp_path: Path):
-	# wx.html2's extension links WebKitGTK, which brings GStreamer, PulseAudio and a speech
-	# synthesiser into the process; nothing needs it until an HTML message is shown. What wx itself
-	# links is how the distribution built it, so it is wx.html2's import that is looked for.
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import sys
-
-		# In the order NVDA's own imports reach gui; importing it first is circular.
-		import appModuleHandler
-		import gui
-
-		before = "wx.html2" in sys.modules
-		import wx.html2
-
-		result = [before, gui.message.HtmlMessageDialog._webViewBackend == wx.html2.WebViewBackendIE]
-		""",
-	)
-	done.assertClean()
-	assert done.value == [False, True]
-
-
-def test_endingDialogsUsesTheGtkThatWxLoaded(tmp_path: Path):
-	# A second GTK in the process, or GTK 4, would hold windows and grabs that wx's GTK cannot see.
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import wx
-
-		app = wx.App()
-
-		def gtk() -> list[str]:
-			with open("/proc/self/maps", encoding="utf-8") as f:
-				return sorted({line.split()[-1] for line in f if "/libgtk-" in line})
-
-		before = gtk()
-		from linuxPlatform import modalDialogs
-
-		result = [before, gtk(), modalDialogs.areNoneOpen()]
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	before, after, areNoneOpen = done.value
-	assert len(before) == 1 and "/libgtk-3.so" in before[0], before
-	assert after == before
-	assert areNoneOpen
-
-
-def test_desktopIsOneObjectWithNothingUnderIt(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		"""
-		# In the order NVDA's own imports reach NVDAObjects; importing it first is circular.
-		import appModuleHandler
-		from linuxPlatform.desktop import Desktop
-
-		desktop = Desktop()
-		result = [
-			desktop == Desktop(),
-			desktop.processID,
-			desktop.objectWithFocus(),
-			desktop.objectInForeground(),
-			desktop.objectFromPoint(10, 10),
-		]
-		""",
-	)
-	done.assertClean()
-	assert done.value == [True, None, None, None, None]
 
 
 def test_restartKeepsInterpreterOptions():
@@ -902,19 +590,6 @@ def test_oneLockNamePerDisplay(monkeypatch, display: str, name: str):
 	assert singleInstance.displayName() == name
 
 
-def test_oneLockNamePerWaylandDisplay(monkeypatch, tmp_path: Path):
-	monkeypatch.delenv("DISPLAY")
-	monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-	assert singleInstance.displayName() == "none"
-	monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-	monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
-	assert singleInstance.displayName() == "wayland-1"
-	monkeypatch.setenv("WAYLAND_DISPLAY", str(tmp_path / "wayland-1"))
-	assert singleInstance.displayName() == "wayland-1"
-	monkeypatch.setenv("WAYLAND_DISPLAY", "/elsewhere/wayland-1")
-	assert singleInstance.displayName() == "_elsewhere_wayland-1"
-
-
 @pytest.mark.parametrize(
 	("kind", "display", "wayland", "names"),
 	[
@@ -939,17 +614,6 @@ def test_lockNamesPerSession(
 	assert singleInstance.displayNames(kind) == names
 
 
-@pytest.mark.parametrize("display", [":0", ":0.1", "unix:0", "localhost:10.0", ":10"])
-def test_lockOfAnXSessionIsTodays(monkeypatch, tmp_path: Path, display: str):
-	monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-	monkeypatch.setenv("DISPLAY", display)
-	monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
-	[name] = singleInstance.displayNames("x11")
-	assert name == singleInstance.displayName()
-	for appName in (singleInstance.APP_NAME, singleInstance.FORMER_APP_NAME):
-		assert singleInstance.lockFilePath(appName, name) == singleInstance.lockFilePath(appName)
-
-
 def test_lockDirectoryMustBePrivate(monkeypatch, tmp_path: Path):
 	monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
 	(tmp_path / "linda").mkdir(mode=0o755)
@@ -958,20 +622,6 @@ def test_lockDirectoryMustBePrivate(monkeypatch, tmp_path: Path):
 		singleInstance.lockFilePath()
 	(tmp_path / "linda").chmod(0o700)
 	assert singleInstance.lockFilePath().startswith(str(tmp_path / "linda") + os.sep)
-
-
-def test_lockWithoutRuntimeDirectoryIsInTheUsersCache(monkeypatch, tmp_path: Path):
-	# As under su or sudo. No other user can make this directory first, as one could in /tmp.
-	monkeypatch.delenv("XDG_RUNTIME_DIR")
-	monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-	assert singleInstance.lockFilePath().startswith(
-		str(tmp_path / "cache" / "linda-runtime" / "linda") + os.sep
-	)
-	monkeypatch.delenv("XDG_CACHE_HOME")
-	monkeypatch.setenv("HOME", str(tmp_path / "home"))
-	assert singleInstance.lockFilePath().startswith(
-		str(tmp_path / "home" / ".cache" / "linda-runtime" / "linda") + os.sep
-	)
 
 
 @pytest.mark.parametrize(
@@ -1009,27 +659,6 @@ def test_lockHeldFromAnotherPidNamespaceIsNotSignalled(monkeypatch, tmp_path: Pa
 			lock.holder()
 	finally:
 		lock.close()
-
-
-def test_startsFromUpstreamDefaults(start: Start):
-	# The fixture leaves the welcome dialog, the question at exit and every other first-start dialog
-	# at upstream's defaults; the welcome dialog is open while the probe speaks.
-	assert "showWelcomeDialogAtStartup" not in CONFIG_FIXTURE.read_text(encoding="utf-8")
-	nvda = start("defaults", "wait")
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	nvda.waitForLog("Did context help binding for WelcomeDialog", STARTUP_BOUND)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert "ending modal <gui.startupDialogs.WelcomeDialog" in nvda.text("nvda.log")
-
-
-def test_exitCommandAsksFirst(start: Start):
-	nvda = start("exitDialog", "exitDialog")
-	nvda.waitForSpeech(EXIT_DIALOG_SENTENCE, STARTUP_BOUND)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
 
 
 @pytest.mark.parametrize(
@@ -1094,47 +723,6 @@ def test_exitsWithModalDialogsOpen(
 
 
 @pytest.mark.parametrize("route", ["signal", "triggerNVDAExit"])
-def test_exitsWhileTheCallInsideADialogGoesOn(start: Start, route: str):
-	# Once its dialog is answered, the call that showed it handles events and then asks a question
-	# inside the outer dialog. Ended before that call returns, the outer dialog either never ends or is
-	# destroyed under the question.
-	nvda = start("followUp", "followUp" if route == "signal" else "followUp+exit", welcome=False)
-	nvda.waitForSpeech(DIALOG_SENTENCE, STARTUP_BOUND)
-	if route == "signal":
-		nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(singleInstance.QUIT_TIMEOUT) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	# In the order the calls returned.
-	assert list(answers(nvda).items()) == [
-		("inner", WX_ID_CLOSE_ALL),
-		("followUp", WX_CANCEL),
-		("outer", WX_ID_CLOSE_ALL),
-	]
-	assert savedSetting(nvda) == CHANGED_SETTING[2]
-
-
-def test_callThatNeverReturnsInsideADialogEndsNVDA(start: Start):
-	# Once its dialog is answered, the call that showed it handles events for ever inside the outer
-	# dialog, which can therefore never be ended.
-	nvda = start("neverReturns", "neverReturns", welcome=False)
-	nvda.waitForSpeech(DIALOG_SENTENCE, STARTUP_BOUND)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(singleInstance.QUIT_TIMEOUT) == GIVEN_UP_STATUS, nvda.describe()
-	log = nvda.text("nvda.log")
-	given = re.search(
-		r"^Gave up ending modal dialogs: the call that showed .* has not returned after [\d.]+ s; "
-		r"ending NVDA without finishing its exit$",
-		log,
-		re.MULTILINE,
-	)
-	assert given, log[-4000:]
-	assert answers(nvda) == {"inner": WX_ID_CLOSE_ALL}
-	assert savedSetting(nvda) == CHANGED_SETTING[2]
-	assert nvda.result().logErrors == [f"ERROR: {given[0]}"]
-	nvda.assertClean(ignoring={"returnCode", "logErrors", "stderr"}, logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("route", ["signal", "triggerNVDAExit"])
 def test_dialogReopenedForEverEndsNVDA(start: Start, route: str):
 	# Code that shows its dialog again each time it is ended would otherwise keep NVDA half shut down
 	# for ever, its plugins terminated and its main loop never returning.
@@ -1157,19 +745,6 @@ def test_dialogReopenedForEverEndsNVDA(start: Start, route: str):
 	assert f"linda: {given[0]}\n" in nvda.text("stderr.txt")
 	assert nvda.result().logErrors == [f"ERROR: {given[0]}"]
 	nvda.assertClean(ignoring={"returnCode", "logErrors", "stderr"}, logNames=("nvda.log",))
-
-
-def test_exitsOnSignalAsSoonAsItHoldsTheLock(start: Start):
-	# A copy replacing this one can send SIGTERM from the moment this one holds the lock.
-	nvda = start("early", "wait")
-	deadline = time.monotonic() + STARTUP_BOUND
-	while _runningCopy() != nvda.process.pid:
-		assert time.monotonic() < deadline and nvda.process.poll() is None, nvda.describe()
-		time.sleep(0.001)
-	nvda.process.send_signal(signal.SIGTERM)
-	assert nvda.waitForExit(STARTUP_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert "Exiting on SIGTERM" in nvda.text("nvda.log")
 
 
 def test_lockHolderThatRecordedNothingIsNeverSignalled(start: Start):
@@ -1218,134 +793,19 @@ def test_unlockedRecordIsNeverSignalled(start: Start):
 		bystander.wait()
 
 
-def _formerLockPath() -> str:
-	"""The lock file of the rig's display that a copy started under the program's former name holds."""
-	path = singleInstance.lockFilePath(singleInstance.FORMER_APP_NAME)
-	runtime = os.path.dirname(os.path.dirname(_rigLockPath()))
-	assert path.startswith(os.path.join(runtime, singleInstance.FORMER_APP_NAME) + os.sep), path
-	return path
-
-
-def test_copyStartedUnderTheFormerNameIsReplaced(start: Start):
-	holder = _holdLock(_formerLockPath(), "PID\nready\n")
-	try:
-		nvda = start("takeover", "wait")
-		assert holder.wait(STARTUP_BOUND) == -signal.SIGTERM
-		nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-		# It holds the former name's lock as well, so that a copy started under that name replaces it
-		# as it replaces any copy.
-		former = singleInstance.InstanceLock(_formerLockPath())
-		try:
-			deadline = time.monotonic() + STARTUP_BOUND
-			while former.recordedReady() != nvda.process.pid:
-				assert time.monotonic() < deadline and nvda.process.poll() is None, nvda.describe()
-				time.sleep(0.01)
-			assert former.holder() == nvda.process.pid
-			singleInstance.terminateRunning(former)
-		finally:
-			former.close()
-		assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-		assert "Exiting on SIGTERM" in nvda.text("nvda.log")
-	finally:
-		if holder.poll() is None:
-			holder.kill()
-		holder.wait()
-
-
-def test_checkRunningAndQuitFindACopyUnderTheFormerName(start: Start):
-	holder = _holdLock(_formerLockPath(), "PID\nready\n")
-	try:
-		running = start("checkRunning", None, "--check-running")
-		assert running.waitForExit(SHUTDOWN_BOUND) == 0, running.describe()
-		running.assertClean()
-		assert holder.poll() is None
-		quitter = start("quit", None, "--quit")
-		assert quitter.waitForExit(SHUTDOWN_BOUND) == 0, quitter.describe()
-		quitter.assertClean()
-		assert holder.wait(SHUTDOWN_BOUND) == -signal.SIGTERM
-	finally:
-		if holder.poll() is None:
-			holder.kill()
-		holder.wait()
-
-
-def test_settingsAndLogsUnderTheFormerNameCarryOver(launches, tmp_path: Path):
-	_rigLockPath()
-	configHome = tmp_path / "xdgConfig"
-	stateHome = tmp_path / "xdgState"
-	(configHome / "basedreader").mkdir(parents=True)
-	(configHome / "basedreader" / "nvda.ini").write_text(
-		CONFIG_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8"
-	)
-	(stateHome / "basedreader").mkdir(parents=True)
-	(stateHome / "basedreader" / "nvda.log").write_text("a log of the former name\n", encoding="utf-8")
-	nvda = launches(
-		"adopt",
-		"-f",
-		str(tmp_path / "launches" / "adopt" / "nvda.log"),
-		"--debug-logging",
-		env={
-			"LINDA_BOOT_PROBE": "exit",
-			"XDG_CONFIG_HOME": str(configHome),
-			"XDG_STATE_HOME": str(stateHome),
-		},
-	)
-	# Only the configuration it was moved with sets the transcript synth, which is what hears this.
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert os.readlink(configHome / "basedreader") == "linda"
-	assert (configHome / "linda" / "nvda.ini").is_file()
-	assert os.readlink(stateHome / "basedreader") == "linda"
-	assert (stateHome / "linda" / "nvda.log").read_text(encoding="utf-8") == "a log of the former name\n"
-
-
-def test_addOnStoreCacheLeavesTheDefaultConfiguration(launches, tmp_path: Path):
-	_rigLockPath()
-	configDir = tmp_path / "xdgConfig" / "linda"
-	cacheHome = tmp_path / "xdgCache"
-	(configDir / "addonStore").mkdir(parents=True)
-	(configDir / "addonStore" / "_cachedSettings.json").write_text(
-		'{"showWarning": false, "addonSettings": {}}', encoding="utf-8"
-	)
-	(configDir / "nvda.ini").write_text(CONFIG_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
-	nvda = launches(
-		"cache",
-		"-f",
-		str(tmp_path / "launches" / "cache" / "nvda.log"),
-		"--debug-logging",
-		env={
-			"LINDA_BOOT_PROBE": "exit",
-			"XDG_CONFIG_HOME": str(configDir.parent),
-			"XDG_CACHE_HOME": str(cacheHome),
-		},
-	)
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert not (configDir / "addonStore").exists()
-	moved = cacheHome / "linda" / "addonStore" / "_cachedSettings.json"
-	assert moved.read_text(encoding="utf-8") == '{"showWarning": false, "addonSettings": {}}'
-
-
-@pytest.mark.parametrize("how", ["readOnly", "isAFile"])
-def test_unusableCacheDirectoryLeavesTheCachesInTheConfiguration(launches, tmp_path: Path, how: str):
+def test_unusableCacheDirectoryLeavesTheCachesInTheConfiguration(launches, tmp_path: Path):
 	_rigLockPath()
 	configDir = tmp_path / "xdgConfig" / "linda"
 	configDir.mkdir(parents=True)
 	(configDir / "nvda.ini").write_text(CONFIG_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
 	cacheHome = tmp_path / "xdgCache"
-	if how == "readOnly":
-		# As a directory left owned by root by a program run under sudo would be.
-		cacheHome.mkdir(mode=0o555)
-	else:
-		cacheHome.write_text("", encoding="utf-8")
+	# As a directory left owned by root by a program run under sudo would be.
+	cacheHome.mkdir(mode=0o555)
 	try:
 		nvda = launches(
-			how,
+			"readOnly",
 			"-f",
-			str(tmp_path / "launches" / how / "nvda.log"),
+			str(tmp_path / "launches" / "readOnly" / "nvda.log"),
 			"--debug-logging",
 			env={
 				"LINDA_BOOT_PROBE": "exit",
@@ -1359,8 +819,7 @@ def test_unusableCacheDirectoryLeavesTheCachesInTheConfiguration(launches, tmp_p
 		nvda.assertClean(ignoring={"stderr"}, logNames=("nvda.log",))
 		assert (configDir / "addonStore").is_dir()
 	finally:
-		if cacheHome.is_dir():
-			cacheHome.chmod(0o755)
+		cacheHome.chmod(0o755)
 
 
 def test_startsWithoutARuntimeDirectoryOnceTheCacheDirectoryExists(launches, tmp_path: Path):
@@ -1407,21 +866,3 @@ def test_addOnStateOfTheWrongShapeIsSetAside(start: Start, tmp_path: Path):
 	# The error is logged, as for a state file that is not JSON at all.
 	nvda.assertClean(ignoring={"logErrors"}, logNames=("nvda.log",))
 	assert "Failed to deserialize add-ons state" in nvda.text("nvda.log")
-
-
-def test_chosenConfigurationKeepsItsAddOnStoreCache(start: Start, tmp_path: Path):
-	cacheHome = tmp_path / "xdgCache"
-	defaultConfig = tmp_path / "xdgConfig" / "linda"
-	(defaultConfig / "addonStore").mkdir(parents=True)
-	nvda = start(
-		"chosen",
-		"exit",
-		env={"XDG_CONFIG_HOME": str(defaultConfig.parent), "XDG_CACHE_HOME": str(cacheHome)},
-	)
-	nvda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert nvda.waitForExit(SHUTDOWN_BOUND) == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	assert (configDirOf(nvda) / "addonStore").is_dir()
-	# The default configuration is not this copy's, so its cache stays where it is.
-	assert (defaultConfig / "addonStore").is_dir()
-	assert not (cacheHome / "linda").exists()

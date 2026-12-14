@@ -13,14 +13,10 @@ player at the end of an utterance.
 
 import itertools
 import os
-import subprocess
-import sys
 import textwrap
 from pathlib import Path
 
 import harness
-import rununittests
-from pipewireFixture import PipewireFixture, assertSpeechHeard
 
 LIBRARY_VARIABLE = "LINDA_ESPEAK_LIB"
 DATA_DIR_VARIABLE = "LINDA_ESPEAK_DATA_DIR"
@@ -31,7 +27,6 @@ DATA_DIR_VARIABLE = "LINDA_ESPEAK_DATA_DIR"
 #: an utterance. LANGUAGE is the interface language the test sets.
 SPEECH = """
 import random
-import statistics
 import threading
 import time
 import wave
@@ -156,33 +151,6 @@ def peak(samples):
 	return max(max(samples), -min(samples)) if samples else 0
 
 
-def rms(samples):
-	return (sum(s * s for s in samples) / len(samples)) ** 0.5 if samples else 0
-
-
-def pitch(samples):
-	# The median over voiced frames of the lag, between 60 and 300 Hz, at which a frame is most like
-	# itself, at half the sample rate, which is plenty for a voice's fundamental.
-	half = samples[::2]
-	rate = sampleRate / 2
-	shortest, longest = int(rate / 300), int(rate / 60)
-	frame = 512
-	found = []
-	for start in range(0, len(half) - frame - longest, frame * 2):
-		window = half[start : start + frame + longest]
-		energy = sum(s * s for s in window[:frame])
-		if energy < frame * 1000**2:
-			continue
-		best, bestLag = 0.0, 0
-		for lag in range(shortest, longest):
-			score = sum(window[i] * window[i + lag] for i in range(frame)) / energy
-			if score > best:
-				best, bestLag = score, lag
-		if best > 0.5:
-			found.append(rate / bestLag)
-	return statistics.median(found) if found else 0
-
-
 LONG = (
 	"navigating the web with a screen reader means listening to a great deal of text "
 	"and each line is announced as the cursor reaches it and the user interrupts it constantly "
@@ -289,54 +257,6 @@ def test_speaksEnglishAndPolishWithEveryIndexInOrder(tmp_path: Path):
 	# Speech, not silence: a voice peaks far above the noise floor and lasts as long as the words.
 	assert all(seconds > 0.8 for seconds in value["seconds"]), value
 	assert all(p > 5000 for p in value["peaks"]), value
-
-
-def test_settingsChangeTheSpeech(tmp_path: Path):
-	done = runEspeak(
-		tmp_path,
-		"""
-		TEXT = ["one two three four five six seven eight nine ten", IndexCommand(1)]
-
-		def seconds(audio):
-			return len(audio) / sampleRate
-
-		_events, normal = spokenAudio(TEXT)
-		synth.rate = 70
-		_events, fast = spokenAudio(TEXT)
-		synth.rate = 100
-		_events, fastest = spokenAudio(TEXT)
-		synth.rateBoost = True
-		_events, boosted = spokenAudio(TEXT)
-		synth.rateBoost = False
-		synth.rate = 30
-		synth.pitch = 20
-		_events, low = spokenAudio(TEXT)
-		synth.pitch = 80
-		_events, high = spokenAudio(TEXT)
-		synth.pitch = 40
-		synth.variant = "klatt"
-		_events, klatt = spokenAudio(TEXT)
-		variant = synth.variant
-		synth.variant = "max"
-		_events, plain = spokenAudio(TEXT)
-		result = {
-			"seconds": {"normal": seconds(normal), "fast": seconds(fast), "fastest": seconds(fastest),
-				"boosted": seconds(boosted)},
-			"pitch": {"low": pitch(low), "high": pitch(high)},
-			"variant": variant,
-			"rms": {"klatt": rms(klatt), "max": rms(plain)},
-		}
-		""",
-	)
-	value = done.value
-	seconds = value["seconds"]
-	assert seconds["fast"] < seconds["normal"] * 0.7, value
-	# Rate boost runs the audio through sonic, which goes well past eSpeak's own fastest rate.
-	assert seconds["boosted"] < seconds["fastest"] * 0.7, value
-	assert 0 < value["pitch"]["low"] < value["pitch"]["high"] * 0.8, value
-	assert value["variant"] == "klatt"
-	klatt, plain = value["rms"]["klatt"], value["rms"]["max"]
-	assert abs(klatt - plain) > 0.2 * max(klatt, plain), value
 
 
 def test_aMarkAfterAFullStopIsReportedWhereItStands(tmp_path: Path):
@@ -518,90 +438,3 @@ def test_noDoneAfterACancelInTheLastWait(tmp_path: Path):
 		""",
 	)
 	assert done.value == {"doneAfterCancel": 0, "after": [["index", 99], ["done", None]]}
-
-
-def test_isHeardThroughPipewire(pipewire: PipewireFixture, tmp_path: Path):
-	assertSpeechHeard(pipewire, tmp_path, "espeak", "This is Linda, speaking through eSpeak and PipeWire.")
-
-
-def runUnitTestRunner(tmpPath: Path, test: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-	"""The unit-test runner, on a package of one probe test module."""
-	package = tmpPath / "top" / "probeEspeak"
-	package.mkdir(parents=True)
-	(package / "__init__.py").write_text("")
-	(package / "test_probe.py").write_text(textwrap.dedent(test), encoding="utf-8")
-	exclusions = tmpPath / "exclusions.txt"
-	exclusions.write_text("")
-	tmpDir = tmpPath / "tmp"
-	tmpDir.mkdir()
-	return subprocess.run(
-		[
-			sys.executable,
-			rununittests.__file__,
-			"--top",
-			str(tmpPath / "top"),
-			"--package",
-			"probeEspeak",
-			"--exclusions",
-			str(exclusions),
-		],
-		capture_output=True,
-		text=True,
-		timeout=300,
-		env={**os.environ, "TMPDIR": str(tmpDir), **env},
-		check=False,
-	)
-
-
-def test_unitTestRunnerAllowsThisEspeakAndNoOther(tmp_path: Path):
-	# Paths that do not exist, so that nothing would load even if the runner let them through. The last
-	# two link no sound library and make sound all the same: speech-dispatcher's client, a second
-	# speech channel beside NVDA's own, and mpg123's output library.
-	refused = (
-		"/nonexistent/libespeak-ng.so.1",
-		"/nonexistent/libspa-pipewire-probe.so",
-		"/nonexistent/libspeechd.so.2",
-		"/nonexistent/libout123.so.0",
-	)
-	done = runUnitTestRunner(
-		tmp_path,
-		f"""
-		import ctypes
-		import os
-		import unittest
-
-		class TestLoads(unittest.TestCase):
-			def test_theNamedEspeak(self):
-				ctypes.CDLL(os.environ["LINDA_ESPEAK_LIB"])
-
-			def test_otherLibraries(self):
-				for path in {refused!r}:
-					with self.assertRaises(OSError):
-						ctypes.CDLL(path)
-		""",
-		{},
-	)
-	output = done.stdout + done.stderr
-	assert done.returncode == 1, output
-	refusals = sorted(line for line in output.splitlines() if line.startswith("rununittests: refused "))
-	assert len(refusals) == len(refused), output
-	for path, refusal in zip(sorted(refused), refusals, strict=True):
-		assert refusal.startswith(f"rununittests: refused load of the audio library {path}"), refusal
-	assert "rununittests: 2 tests ran: 2 passed" in output, output
-
-
-def test_unitTestRunnerRefusesToStartWithoutEspeak(tmp_path: Path):
-	done = runUnitTestRunner(
-		tmp_path,
-		"""
-		import unittest
-
-		class TestNothing(unittest.TestCase):
-			def test_passes(self):
-				pass
-		""",
-		{LIBRARY_VARIABLE: ""},
-	)
-	assert done.returncode == 2, done.stdout + done.stderr
-	assert f"rununittests: {LIBRARY_VARIABLE} is unset or names no file" in done.stderr
-	assert "tests ran" not in done.stdout

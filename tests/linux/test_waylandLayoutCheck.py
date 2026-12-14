@@ -2,7 +2,8 @@
 memory, with the character the application inserted, and five that differ in the last eight have NVDA
 say once that its idea of the layout differs from the desktop's, logging counts and nothing typed.
 Nothing is compared in a protected field, in a terminal, for an insert of more than one character, or
-while an input method makes the characters; an X session has no check at all.
+while an input method makes the characters; test_waylandRoute holds that the owner's X session has no
+check at all.
 
 The check alone is held to its rules in a child; Linda itself, told the session is Wayland while the
 rig gives it the X display, is given a layout that differs from the display's on purpose: the
@@ -22,11 +23,10 @@ from pathlib import Path
 import desktopSession
 import harness
 import pytest
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, findField
 from keydStandIn import StandIn
-from test_deletedCharacter import findField
-from test_keys import STARTUP_TIMEOUT, configText
-from test_waylandRoute import OWNER_SESSION
+from keySession import STARTUP_TIMEOUT, configText
+from waylandSession import WINDOW_TITLE, typeInto
 
 #: The line as the source has it, and as Linda says it.
 LINE = "NVDA's idea of the keyboard layout differs from the desktop's"
@@ -40,7 +40,6 @@ RECORD = re.compile(
 MARKER = "7340918265"
 #: What Linda's French layout says MARKER's keys type.
 MARKER_IN_FRENCH = "è'\"àç&_(-é"
-WINDOW_TITLE = "TextFixture"
 #: Seconds for the application to insert what was typed and NVDA to compare it.
 SETTLE = 1.5
 
@@ -244,16 +243,17 @@ def snapshot(inputMethod):
 """
 
 
-def test_theInputMethodGuardReadsTheRoutesPublicLayout(tmp_path: Path):
+def test_theInputMethodGuardReadsTheSourcesPublicLayout(tmp_path: Path):
 	"""By default the check asks the key source's public layout whether an input method makes the
 	characters: a WaylandRoute's follows its environment, and with none, or a layout that says no, the
-	check compares; and a source whose public layout says yes is believed over whatever it keeps
-	inside."""
+	check compares; a source whose public layout says yes is believed over whatever it keeps inside; and
+	a source that has no layout property, the X route's or none at all, says no input method makes the
+	characters, without an error, whatever it keeps inside."""
 	value = runCheck(
 		tmp_path,
 		SNAPSHOT_CHILD
 		+ r"""
-from linuxPlatform.keys import waylandRoute
+from linuxPlatform.keys import route, waylandRoute
 
 environment = types.SimpleNamespace(layout=snapshot(True))
 inputHook._source = waylandRoute.WaylandRoute("auto", "/nonexistent", environment=environment)
@@ -284,6 +284,14 @@ inputHook._source = Public()
 key("x")
 insert("y")
 cases["public"] = [counts(), len(check._pending)]
+xRoute = route.RoutedKeySource("auto", "/nonexistent")
+xRoute._environment = types.SimpleNamespace(layout=snapshot(True))
+for name, source in (("X route", xRoute), ("no source", None), ("bare", object())):
+	inputHook._source = source
+	cases[name + " has layout"] = hasattr(source, "layout")
+	key("x")
+	insert("y")
+	cases[name] = counts()
 inputHook._source = None
 result["cases"] = cases
 result["said"] = said
@@ -294,42 +302,14 @@ result["said"] = said
 		"no input method": [1, 0],
 		"no layout yet": [2, 0],
 		"public": [[2, 0], 0],
+		"X route has layout": False,
+		"X route": [2, 1],
+		"no source has layout": False,
+		"no source": [2, 2],
+		"bare has layout": False,
+		"bare": [2, 3],
 	}
 	assert value["said"] == []
-
-
-def test_aSourceWithoutALayoutIsNeverGuarded(tmp_path: Path):
-	"""A key source that has no layout property, the X route's or none at all, says no input method
-	makes the characters, without an error, whatever it keeps inside: each differing character is
-	counted."""
-	value = runCheck(
-		tmp_path,
-		SNAPSHOT_CHILD
-		+ r"""
-from linuxPlatform.keys import route
-
-xRoute = route.RoutedKeySource("auto", "/nonexistent")
-xRoute._environment = types.SimpleNamespace(layout=snapshot(True))
-check = typedChars.LayoutCheck()
-cases = {}
-for name, source in (("X route", xRoute), ("no source", None), ("bare", object())):
-	inputHook._source = source
-	cases[name + " has layout"] = hasattr(source, "layout")
-	key("x")
-	insert("y")
-	cases[name] = counts()
-inputHook._source = None
-result["cases"] = cases
-""",
-	)
-	assert value["cases"] == {
-		"X route has layout": False,
-		"X route": [0, 1],
-		"no source has layout": False,
-		"no source": [0, 2],
-		"bare has layout": False,
-		"bare": [0, 3],
-	}
 
 
 def test_lateInsertsArePairedWithTheirOwnKeys(tmp_path: Path):
@@ -469,33 +449,6 @@ result["dead before insert"] = counts()
 	}
 
 
-def test_anX11SessionHasNoCheck(tmp_path: Path):
-	"""In an X session nothing is noted and nothing compared: typedChars has no check, and the key
-	extension point has no handler of its."""
-	done = harness.runChild(
-		tmp_path,
-		r"""
-import NVDAHelper  # noqa: F401
-import inputCore
-from linuxPlatform import displayServer
-from linuxPlatform.atspi import typedChars
-
-result = {
-	"kind": displayServer.kind(),
-	"check": typedChars._layoutCheck is None,
-	"matches": typedChars.layoutMatches(),
-	"handlers": sorted(
-		getattr(handler, "__qualname__", repr(handler)) for handler in inputCore.decide_handleRawKey.handlers
-	),
-}
-""",
-		env=OWNER_SESSION,
-		timeout=60,
-	)
-	done.assertClean()
-	assert done.value == {"kind": "x11", "check": True, "matches": 0, "handlers": ["_noteTypingKey"]}
-
-
 # Linda itself, told it is in a Wayland session, typing into GTK 3's fields through the stand-in.
 
 #: Logs the check's counts each time a comparison changes them, so that the test knows them.
@@ -525,12 +478,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def keyboard() -> Iterator[StandIn]:
 	"""The stand-in for linda-keyd, putting the keys Linda passes on out on the X display."""
 	directory = Path(tempfile.mkdtemp(prefix="keyd", dir="/tmp"))
@@ -548,14 +495,6 @@ def probeCounts(nvda: harness.Launch) -> tuple[int, int]:
 
 def entryText() -> str:
 	return desktopSession._atspi().Text.get_text(findField(WINDOW_TITLE, "entry"), 0, -1)
-
-
-def typeInto(keyboard: StandIn, name: str, text: str) -> None:
-	field = findField(WINDOW_TITLE, name)
-	assert desktopSession._atspi().Component.grab_focus(field)
-	time.sleep(0.5)
-	keyboard.type(text)
-	time.sleep(SETTLE)
 
 
 def typeIntoPassword(desktop: DesktopSession, keyboard: StandIn, nvda: harness.Launch) -> None:
@@ -601,24 +540,6 @@ def finish(nvda: harness.Launch) -> str:
 	assert MARKER_IN_FRENCH not in log
 	assert "Keys are read from the X display" not in log
 	return log
-
-
-@pytest.mark.rigSession("x11")
-def test_aMatchingLayoutGivesMatchesAndNoLine(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	"""Linda's layout is the display's: typing into the password field compares nothing, and typing
-	into the entry matches every character, with nothing said."""
-	nvda = startLinda(desktop, keyboard, tmp_path, "us")
-	try:
-		typeIntoPassword(desktop, keyboard, nvda)
-		typeInto(keyboard, "entry", MARKER)
-		assert entryText() == MARKER
-		matches, mismatches = probeCounts(nvda)
-	finally:
-		log = finish(nvda)
-	assert mismatches == 0
-	assert matches >= len(MARKER) - 2, (matches, log[-4000:])
-	assert desktop.spokenSince(0).count(SAID) == 0
-	assert not RECORD.search(log)
 
 
 @pytest.mark.rigSession("x11")

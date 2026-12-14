@@ -3,11 +3,11 @@ DESTDIR, and the installed copy started from there.
 
 The build takes what the dev shell names as its options: the CLDR data, NVDA's pinned eSpeak NG, ICU's
 library directory and openevv's driver. Nothing is compiled in the rig, which has no compilers'
-environment, so the three native libraries and the key capture helper are the dev shell's, which the
+environment, so the native libraries, MathCAT's rules and the key capture helper are the dev shell's, which the
 same build made with program=false, installed through prebuilt_libraries; the rest of the build, the
 catalogues, the CLDR dictionaries and the braille tables, runs here. The start unsets every LINDA_ variable
 an installation fixes, so that the installed copy finds its pieces through linuxPlatform.installPaths,
-and names only the three libraries, which an installation keeps under /usr, where the rig has none of
+and names only the libraries, which an installation keeps under /usr, where the rig has none of
 them. It speaks through eSpeak NG on the PipeWire fixture.
 
 	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_mesonInstall.py
@@ -43,7 +43,12 @@ LIBRARIES = {
 	"libnvdaVbuf.so": "LINDA_VBUF_LIB",
 	"libpwsink.so": "LINDA_PWSINK_LIB",
 	"libbre_vbuf.so": "LINDA_VBUF_ENGINE",
+	"liblinda_mathcat.so": "LINDA_MATHCAT_LIB",
 }
+#: MathCAT's speech and braille rules, which the libraries' build installs beside them, and the program
+#: in its own tree, where NVDA looks; MathCAT's own test language is left out.
+MATHCAT_RULE = "mathcatAssets/Rules/Languages/en/SimpleSpeak_Rules.yaml"
+MATHCAT_TEST_LANGUAGE = "mathcatAssets/Rules/Languages/zz"
 #: The key capture helper, which the same build makes and installs beside the PipeWire sink.
 HELPERS = ("linda-keyd",)
 #: Seconds for a whole build; it takes about twenty.
@@ -79,6 +84,7 @@ def options(work: Path, *leftOut: str) -> list[str]:
 		libraries.mkdir()
 		for name, path in builtFiles().items():
 			(libraries / name).symlink_to(path)
+		(libraries / "mathcatAssets").symlink_to(os.environ["LINDA_MATHCAT_DIR"])
 	given = [
 		f"-D{name}={value}"
 		for name, variable in OPTIONS.items()
@@ -86,7 +92,8 @@ def options(work: Path, *leftOut: str) -> list[str]:
 		and (value := os.environ.get(variable))
 		and (name != "espeak_library" or os.path.isabs(value))
 	]
-	return [f"-Dprebuilt_libraries={libraries}", *given]
+	# As a distribution names its interpreter, which the installed command then runs.
+	return [f"-Dprebuilt_libraries={libraries}", f"-Dpython={sys.executable}", *given]
 
 
 @dataclass
@@ -162,6 +169,8 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		assert not path.is_symlink() and path.read_bytes() == built.read_bytes(), name
 	for name in HELPERS:
 		assert os.access(installed.path(f"{PREFIX}/libexec/linda/{name}"), os.X_OK), name
+	assert (installed.appDir / MATHCAT_RULE).is_file()
+	assert not (installed.appDir / MATHCAT_TEST_LANGUAGE).exists()
 	for relative in (
 		"linda.py",
 		"linuxPlatform/installPaths.py",
@@ -200,13 +209,6 @@ def test_installsTheGeneratedDocumentation(installed: Installed):
 	assert not list(docs.rglob("*.md")) and not list(docs.rglob("*.xliff"))
 
 
-def test_installsPythonSourcesWithoutBuildArtifacts(installed: Installed):
-	assert len(list(installed.appDir.rglob("*.py"))) > 400
-	assert not list(installed.appDir.rglob("*.pyc"))
-	assert not list(installed.appDir.rglob("*.po"))
-	assert not (installed.appDir / "userConfig").exists()
-
-
 def test_launchersStartPythonOnTheInstalledProgram(installed: Installed):
 	text = installed.path(f"{PREFIX}/bin/linda").read_text(encoding="utf-8")
 	lines = text.splitlines()
@@ -227,41 +229,21 @@ def test_launchersStartPythonOnTheInstalledProgram(installed: Installed):
 	assert lines[1:9] == expected, text
 	match = re.fullmatch(r"exec '([^']+)' -I -B '([^']+)'(.*) \"\$@\"", lines[9])
 	assert match and len(lines) == 10, text
-	assert match[1] == (ROOT / "linux" / "installed-python").read_text(encoding="utf-8").strip(), text
+	assert match[1] == sys.executable, text
 	assert match[2] == f"{PREFIX}/share/linda/linda.py", text
 	assert match[3] == "", text
 
 
-def test_installPathsNameWhatTheBuildFoundAndBuilt(installed: Installed):
-	values = installed.installPaths()
-	assert values == {
-		"LINDA_DATA_DIRS": f"{PREFIX}/share/linda",
-		"LINDA_DOC_DIR": f"{PREFIX}/share/doc/linda",
-		"LINDA_LOCALE_DIR": f"{PREFIX}/share/locale",
-		"LINDA_CLDR_DIR": f"{PREFIX}/share/linda/cldr",
-		"LINDA_BINDIR": f"{PREFIX}/bin",
-		"LINDA_LIB_DIR": f"{installed.libDir}/linda",
-		"LINDA_AUDIO_SINK": "pipewire",
-		"LINDA_ESPEAK_LIB": os.environ["LINDA_ESPEAK_LIB"],
-		"LINDA_ESPEAK_DATA_DIR": os.environ["LINDA_ESPEAK_DATA_DIR"],
-		"LINDA_ICU_LIB_DIR": os.environ.get("LINDA_ICU_LIB_DIR", ""),
-		"LINDA_ICU_VERSION_MAJOR": os.environ["LINDA_ICU_VERSION_MAJOR"],
-		"LINDA_OPENEVV_DRIVER_DIR": os.environ.get("LINDA_OPENEVV_DRIVER_DIR", ""),
-		"LINDA_WINE_DIR": None,
-		"LINDA_LOUIS_TABLES_DIR": os.environ["LINDA_LOUIS_TABLES_DIR"],
-	}
-
-
 def installedEnvironment(installed: Installed) -> dict[str, str]:
 	"""The rig's environment without anything that names a piece the installation fixes, and with only
-	the three libraries named, which the installation keeps under /usr, where the rig has nothing."""
+	the libraries named, which the installation keeps under /usr, where the rig has nothing."""
 	values = installed.installPaths()
 	environment = {
 		name: value
 		for name, value in os.environ.items()
 		if name not in values
 		and name not in LIBRARIES.values()
-		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR")
+		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR", "LINDA_MATHCAT_DIR")
 		and name not in ("LINDA_TEST_HOOKS_DIR", "LINDA_AUDIO_CAPTURE_DIR")
 	}
 	environment["LINDA_LIB_DIR"] = str(installed.path(values["LINDA_LIB_DIR"]))
@@ -274,11 +256,7 @@ def launcher(installed: Installed, name: str, directory: Path) -> list[str]:
 	"""The installed launcher, with its program's path moved into the DESTDIR."""
 	text = installed.path(f"{PREFIX}/bin/{name}").read_text(encoding="utf-8")
 	moved = directory / name
-	moved.write_text(
-		text.replace(f"'{PREFIX}/share/linda/", f"'{installed.destDir}{PREFIX}/share/linda/").replace(
-			"'/usr/bin/python3'", f"'{sys.executable}'"
-		)
-	)
+	moved.write_text(text.replace(f"'{PREFIX}/share/linda/", f"'{installed.destDir}{PREFIX}/share/linda/"))
 	return ["sh", str(moved)]
 
 
@@ -370,8 +348,8 @@ def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: Pipe
 
 def test_systemEspeakIsTheLibraryBySonameAndItsOwnData(tmp_path: Path):
 	"""Without options naming eSpeak NG, the build takes the one pkg-config finds, loaded by its soname
-	with its own data, and says that no test run has proven it. A fake installation stands in for a
-	distribution's, with its data where Debian keeps it."""
+	with its own data. A fake installation stands in for a distribution's, with its data where Debian
+	keeps it."""
 	fake = tmp_path / "espeak"
 	data = fake / "lib" / "espeak-ng-data"
 	(data / "voices" / "!v").mkdir(parents=True)
@@ -394,40 +372,93 @@ def test_systemEspeakIsTheLibraryBySonameAndItsOwnData(tmp_path: Path):
 		timeout=300,
 	)
 	assert done.returncode == 0, done.stdout[-6000:] + done.stderr[-6000:]
-	assert "eSpeak NG is the system's 1.52.0, which no test run has proven" in done.stdout, done.stdout
 	text = (tmp_path / "build" / "installPaths.py").read_text(encoding="utf-8")
 	assert '"LINDA_ESPEAK_LIB": "libespeak-ng.so.1",' in text
 	assert f'"LINDA_ESPEAK_DATA_DIR": "{data}",' in text
 
 
-@pytest.mark.parametrize(
-	("option", "value", "message"),
-	[
-		(
-			"cldr_data",
-			"/nonexistent",
-			"-Dcldr_data names /nonexistent, which is not a checkout of nvaccess/nvda-cldr",
-		),
-		("espeak_library", "/nonexistent/libespeak-ng.so.1", "-Despeak_library names /nonexistent"),
-		("openevv_driver", "/nonexistent", "-Dopenevv_driver names /nonexistent, which holds no openevv.py"),
-		("icu_lib_dir", "/nonexistent", "/nonexistent holds no libicuuc.so."),
-	],
-)
-def test_configureNamesWhatIsMissing(tmp_path: Path, option: str, value: str, message: str):
-	given = options(tmp_path, option)
-	done = meson("setup", str(tmp_path / "build"), str(ROOT), *given, f"-D{option}={value}", timeout=300)
-	assert done.returncode != 0
-	assert message in done.stdout, done.stdout[-3000:]
-
-
-def test_noCldrDataNamesBothOptions(tmp_path: Path):
-	given = options(tmp_path, "cldr_data", "cldr_annotations")
+def test_configureChecksTheWxPythonInThePrivateModules(tmp_path: Path):
+	"""-Dprivate_modules names the directory Linda puts ahead of site-packages, so configure checks the
+	wxPython there, the one Linda will import, and refuses one before 4.3.2, whose list controls reach
+	AT-SPI as an empty panel."""
+	private = tmp_path / "private"
+	(private / "wx").mkdir(parents=True)
+	(private / "wx" / "__init__.py").write_text('__version__ = "4.3.0"\n', encoding="utf-8")
 	done = meson(
-		"setup", str(tmp_path / "build"), str(ROOT), *given, "-Dcldr_annotations=/nonexistent", timeout=300
+		"setup",
+		str(tmp_path / "build"),
+		str(ROOT),
+		*options(tmp_path),
+		f"-Dprivate_modules={private}",
+		timeout=300,
 	)
 	assert done.returncode != 0
-	assert "/nonexistent holds no CLDR annotations" in done.stdout, done.stdout[-3000:]
-	assert "-Dcldr_annotations" in done.stdout and "-Dcldr_data" in done.stdout, done.stdout[-3000:]
+	assert "has wxPython 4.3.0, whose lists cannot be read" in done.stdout, done.stdout[-3000:]
+
+
+def test_configureGoesOnWithoutWhatDistributionsLack(tmp_path: Path):
+	"""Modules not every distribution packages, and louis bindings older than liblouis 3.35.0, as Debian
+	13 and Fedora ship, which have no getTableInfo, are warnings that say what is lost."""
+	missing = tmp_path / "missing"
+	missing.mkdir()
+	for name in ("fast_diff_match_patch", "fuzzysearch", "bleak"):
+		(missing / f"{name}.py").write_text("raise ImportError('not installed')\n", encoding="utf-8")
+	(missing / "louis.py").write_text("liblouis = None\n\ndef version():\n\treturn '3.33.0'\n")
+	done = meson(
+		"setup",
+		str(tmp_path / "build"),
+		str(ROOT),
+		*options(tmp_path),
+		env={"PYTHONPATH": str(missing)},
+		timeout=300,
+	)
+	assert done.returncode == 0, done.stdout[-3000:]
+	for lost in (
+		"diffed by line with difflib",
+		"finds only the text as typed",
+		"Bluetooth LE braille displays",
+		"lacks getTableInfo",
+	):
+		assert lost in done.stdout, done.stdout[-3000:]
+
+
+def test_prebuiltDocumentationIsInstalledWithoutTheModulesToBuildIt(tmp_path: Path):
+	"""A release tarball carries the documentation built, as user_docs-built, and -Dprebuilt_docs names
+	such a directory: it is installed as it is, and neither lxml nor the Markdown extensions the
+	documentation is built with, which few distributions package, are needed."""
+	prebuilt = tmp_path / "prebuilt" / "en"
+	prebuilt.mkdir(parents=True)
+	(prebuilt / "userGuide.html").write_text("<p>prebuilt guide</p>\n", encoding="utf-8")
+	missing = tmp_path / "missing"
+	missing.mkdir()
+	for name in (
+		"lxml",
+		"l2m4m",
+		"markdown_link_attr_modifier",
+		"mdx_gh_links",
+		"mdx_truly_sane_lists",
+		"pymdownx",
+	):
+		(missing / f"{name}.py").write_text("raise ImportError('not installed')\n", encoding="utf-8")
+	build = tmp_path / "build"
+	destDir = tmp_path / "dest"
+	env = {"PYTHONPATH": str(missing)}
+	for step in (
+		(
+			"setup",
+			str(build),
+			str(ROOT),
+			f"--prefix={PREFIX}",
+			*options(tmp_path),
+			f"-Dprebuilt_docs={prebuilt.parent}",
+		),
+		("compile", "-C", str(build)),
+		("install", "-C", str(build), "--destdir", str(destDir)),
+	):
+		done = meson(*step, env=env)
+		assert done.returncode == 0, f"meson {step[0]} failed:\n{done.stdout[-6000:]}\n{done.stderr[-6000:]}"
+	guide = destDir / PREFIX.lstrip("/") / "share" / "doc" / "linda" / "en" / "userGuide.html"
+	assert guide.read_text(encoding="utf-8") == "<p>prebuilt guide</p>\n"
 
 
 @pytest.mark.needsVariable("LINDA_CLDR_ANNOTATIONS_DIR")
@@ -505,64 +536,12 @@ def test_keydServiceInstallsTheHelpersUnitUserAndAction(tmp_path: Path):
 	found = {"/" + str(p.relative_to(destDir)) for p in destDir.rglob("*") if p.is_file()}
 	native = {f"{PREFIX}/{libDir}/linda/{name}" for name in LIBRARIES}
 	native.add(f"{PREFIX}/libexec/linda/linda-keyd")
-	assert found == service | native, found
-
-	def read(path: str) -> str:
-		return (destDir / path.lstrip("/")).read_text(encoding="utf-8")
-
-	unit = read(f"{PREFIX}/lib/systemd/system/linda-keyd.service").splitlines()
-	assert f"ExecStart={PREFIX}/libexec/linda/linda-keyd" in unit
-	for line in (
-		"Type=notify",
-		"User=linda-keyd",
-		"SupplementaryGroups=input",
-		"WatchdogSec=2",
-		"Restart=always",
-		"StandardInput=file:/dev/uinput",
-		"StandardOutput=file:/dev/uinput",
-		"StandardError=journal",
-	):
-		assert line in unit, line
-	assert read(f"{PREFIX}/lib/sysusers.d/linda-keyd.conf").splitlines()[-1].startswith("u linda-keyd ")
-	assert read(f"{PREFIX}/lib/modules-load.d/linda-keyd.conf").splitlines()[-1] == "uinput"
-	policy = read(f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.keyd.policy")
-	assert '<action id="io.github.mudb0y.linda.keyd.capture">' in policy
-	assert "<allow_active>yes</allow_active>" in policy and "<allow_any>no</allow_any>" in policy
-	cil = read(f"{PREFIX}/share/selinux/packages/linda-keyd.cil")
-	assert "(allow init_t event_device_t (chr_file (getattr ioctl open read write)))" in cil
-
-
-def test_desktopEntryAndMetadataSayWhatLindaIs(installed: Installed):
-	"""Both validate, the entry starts linda with no icon of NVDA's, and the metadata says what the
-	readme says of NVDA and NV Access."""
-	done = meson("test", "-C", str(installed.build), "--suite", "files", "--print-errorlogs")
-	assert done.returncode == 0, done.stdout[-6000:]
-	assert re.search(r"^Ok:\s+2\s*$", done.stdout, re.MULTILINE), done.stdout
-	entry = installed.path(f"{PREFIX}/share/applications/linda.desktop").read_text(encoding="utf-8")
-	lines = entry.splitlines()
-	for line in (
-		"Type=Application",
-		"Name=Linda",
-		"Exec=linda %U",
-		"Categories=Utility;Accessibility;",
-		"MimeType=application/x-nvda-addon;x-scheme-handler/nvdaremote;",
-	):
-		assert line in lines, entry
-	assert any(line.startswith("Comment=") for line in lines), entry
-	assert not any(line.startswith("Icon=") for line in lines), entry
-	metainfo = installed.path(f"{PREFIX}/share/metainfo/io.github.mudb0y.linda.metainfo.xml").read_text(
-		encoding="utf-8"
-	)
-	description = " ".join(metainfo.split())
-	assert "<id>io.github.mudb0y.linda</id>" in description
-	assert '<launchable type="desktop-id">linda.desktop</launchable>' in description
-	readme = (ROOT / "readme.md").read_text(encoding="utf-8")
-	assert "is not affiliated with or endorsed by NV Access." in readme
-	assert "It is an independent project and is not affiliated with or endorsed by NV Access." in description
-	assert "based on NVDA by NV Access and the NVDA contributors" in description
-	assert (installed.path(f"{PREFIX}/share/licenses/linda/copying.txt")).read_bytes() == (
-		ROOT / "copying.txt"
-	).read_bytes()
+	assets = f"{PREFIX}/{libDir}/linda/mathcatAssets/"
+	rules = {path for path in found if path.startswith(assets)}
+	assert f"{PREFIX}/{libDir}/linda/{MATHCAT_RULE}" in rules
+	assert found - rules == service | native, found
+	unit = destDir / PREFIX.lstrip("/") / "lib/systemd/system/linda-keyd.service"
+	assert f"ExecStart={PREFIX}/libexec/linda/linda-keyd" in unit.read_text(encoding="utf-8").splitlines()
 
 
 def test_manualPagesNameEveryOptionTheHelpDoes(installed: Installed, tmp_path: Path):

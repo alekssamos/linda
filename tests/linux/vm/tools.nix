@@ -1,6 +1,6 @@
 # The programs the test guest runs for the test script: the session runner, the fake keyboard, the
 # key recorder, the test windows, the key capture helper's client, what pokes at the helper from
-# outside, the compositor's driver and the shell probe, each from guest/ (the probe from wl/) under a
+# outside, the pidfd race admission is held to and the compositor's driver, each from guest/ under a
 # name of its own, wrapped for GTK 3.
 {
   lib,
@@ -27,9 +27,9 @@ let
     ground-window = "testWindow.py";
     ground-window4 = "testWindow4.py";
     ground-focus = "groundFocus.py";
-    ground-shell-probe = "shellProbe.py";
     ground-keyd-client = "keydClient.py";
     ground-poke = "poke.py";
+    ground-pidfd-race = "pidfdRace.py";
   };
   # GTK 4 for its window alone: the runner's environment, which everything a case starts inherits,
   # Linda among them, stays what it was before the GTK 4 window existed.
@@ -65,7 +65,6 @@ stdenv.mkDerivation {
     runHook preInstall
     mkdir -p $out/bin $out/libexec
     cp *.py $out/libexec/
-    cp ${./wl/shellProbe.py} $out/libexec/shellProbe.py
     ${builtins.concatStringsSep "\n" (
       map (name: ''
         makeWrapper ${python.interpreter} $out/bin/${name} --add-flags $out/libexec/${programs.${name}} ${

@@ -1,7 +1,7 @@
 """A second Remote Access client for tests, speaking NVDA Remote's protocol to a relay server: JSON
 messages, one to a line, over TLS. It stands in for the other computer, since the rig has one display
-and one NVDA per display; NVDA hosts the relay server itself, and nothing here reaches beyond the
-rig's own loopback.
+and one NVDA per display; NVDA hosts the relay server itself, as remoteConfig configures it, and nothing
+here reaches beyond the rig's own loopback.
 """
 
 import json
@@ -10,12 +10,31 @@ import ssl
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+from keySession import configText
 
 #: connection_type as the protocol names the two ends: the controlling computer and the controlled.
 LEADER = "master"
 FOLLOWER = "slave"
 PROTOCOL_VERSION = 2
+#: Where the NVDA under test hosts its relay server, and the channel both ends join.
+PORT = 16839
+CHANNEL = "rigchannel"
+
+
+def remoteConfig(directory: Path, mode: int) -> Path:
+	"""A configuration directory for NVDA hosting the relay server and joining it, as follower with
+	mode 0 and as leader with mode 1."""
+	directory.mkdir(parents=True)
+	(directory / "nvda.ini").write_text(
+		configText("desktop", 6) + "[remote]\n\tenabled = True\n\t[[controlServer]]\n\t\tautoconnect = True\n"
+		f"\t\tselfHosted = True\n\t\tconnectionMode = {mode}\n\t\tport = {PORT}\n\t\tkey = {CHANNEL}\n"
+		"\t[[ui]]\n\t\tconfirmDisconnectAsFollower = False\n",
+		encoding="utf-8",
+	)
+	return directory
 
 
 class RemotePeer:

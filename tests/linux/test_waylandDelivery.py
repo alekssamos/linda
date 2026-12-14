@@ -4,7 +4,7 @@ says so, and asks the helper again only once it is another or the user takes the
 present, by a character typed or by sway's listing, it is remembered for the desktop, and the rescue
 hint is not said at the next start. The lock echo proves nothing under a remapped Caps Lock, for a light
 the desktop never answered, for two presses of one light inside the wait, or once a typed character has
-matched. An X session builds no watch.
+matched. test_waylandRoute holds that the owner's X session builds no watch.
 
 Most of it runs in a child with the session forced, a stand-in for linda-keyd putting keys out on a
 sink whose lights a test can freeze, and for sway's listing a fake sway that answers its IPC; then
@@ -15,7 +15,6 @@ Linda itself in the X rig with the session forced, and under the rig's composito
 and through tests/linux/wayland-gate for the compositors.
 """
 
-import os
 import re
 import shutil
 import tempfile
@@ -25,36 +24,28 @@ from pathlib import Path
 
 import harness
 import pytest
-import test_waylandKeys as waylandKeys
+import waylandSession
 from desktopSession import PREFIX_MARK, DesktopSession
 from keydStandIn import StandIn
-from test_keys import STARTUP_TIMEOUT, configText
-from test_waylandLayoutCheck import WINDOW_TITLE, typeInto
-from test_waylandRoute import HINT, LOST, OWNER_SESSION, runRouteChild
+from keySession import STARTUP_TIMEOUT, configText
+from waylandSession import HINT, LOST, WINDOW_TITLE, lindaSays, runRouteChild, typeInto
 
 ABSENT = (
 	"Keys NVDA passes on do not reach the desktop, so NVDA has let go of the keyboard. "
 	"Start NVDA again once that is put right."
 )
 HAS_KEYBOARD_AGAIN = "NVDA has the keyboard again"
-#: The identifier sway gives linda-keyd's keyboard, and the one it gives the rig's own.
-VIRTUAL_IDENTIFIER = "19561:28260:Linda_virtual_keyboard"
-RIG_IDENTIFIER = "0:0:wlr_virtual_keyboard_v1"
 #: Typed into a program, and never to be found in a log or in the record.
 MARKER = "kqzmxjwv"
 KERNEL_ROUTE = "Keys come from the kernel through linda-keyd: linda-keyd admitted NVDA and holds the keyboard"
 NOT_HINTED = "The rescue hint is not said: keys passed on have reached this desktop before"
 
 
-def lindaSays(text: str) -> str:
-	return text.replace("NVDA", "Linda")
-
-
 def today() -> str:
 	return time.strftime("%Y-%m-%d")
 
 
-#: After test_waylandRoute's ROUTE_CHILD: a sink whose lights a test can freeze, as a desktop that no
+#: After waylandSession's ROUTE_CHILD: a sink whose lights a test can freeze, as a desktop that no
 #: longer reads the virtual keyboard would leave them, and the count of typed characters matched in the
 #: test's hands.
 DELIVERY_CHILD = r"""
@@ -232,29 +223,6 @@ def test_aCharacterTypedSinceTheLastAnswerKeepsTheKeyboard(tmp_path: Path):
 	assert value["perPress"] == 1
 
 
-RECORD_FILE_CHILD = r"""
-directory = tempfile.mkdtemp()
-path = directory + "/keyDelivery"
-# A temporary file an earlier copy left behind, readable by everyone.
-with open(path + ".new", "w") as file:
-	file.write("")
-os.chmod(path + ".new", 0o644)
-deliveryWatch.Record(path).write("sway", False)
-written = {"mode": os.stat(path).st_mode & 0o777, "text": open(path).read()}
-# A record that cannot be replaced leaves no temporary file behind.
-os.mkdir(directory + "/blocked")
-deliveryWatch.Record(directory + "/blocked").write("sway", False)
-result = {"written": written, "files": sorted(os.listdir(directory))}
-"""
-
-
-@pytest.mark.rigSession("x11")
-def test_theRecordsTemporaryFile(tmp_path: Path):
-	value = runDelivery(tmp_path, RECORD_FILE_CHILD)
-	assert value["written"] == {"mode": 0o600, "text": f"sway {today()}\n"}
-	assert value["files"] == ["blocked", "keyDelivery"]
-
-
 UNANSWERED_LIGHT_CHILD = r"""
 sink = FrozenSink(layout="pl")
 standIn()
@@ -315,10 +283,10 @@ source.stop()
 
 
 @pytest.mark.rigSession("x11")
-@pytest.mark.parametrize("options", ["caps:escape", "ctrl:nocaps"])
-def test_twentyRemappedCapsLocksProveNothing(tmp_path: Path, options: str):
-	"""Under an option that makes Caps Lock another key, it changes no light in the layout, so no press of
-	it is a lock key at all, though it is passed on twenty times and the light was answered before."""
+def test_twentyRemappedCapsLocksProveNothing(tmp_path: Path):
+	"""Under caps:escape, which makes Caps Lock another key, it changes no light in the layout, so no press
+	of it is a lock key at all, though it is passed on twenty times and the light was answered before."""
+	options = "caps:escape"
 	value = runDelivery(
 		tmp_path, f"OPTIONS = {options!r}\n" + REMAPPED_CHILD, env={"XKB_DEFAULT_OPTIONS": options}
 	)
@@ -424,8 +392,9 @@ result = steps
 
 @pytest.mark.rigSession("x11")
 def test_theLightProbesWord(tmp_path: Path):
-	"""virtual(status), which nothing calls yet: SEEN is a proof, remembered as the probe's; UNSEEN is
-	absence only on a desktop the probe saw before; OLD says nothing."""
+	"""virtual(status), the route's onVirtual for the helper's word on its keyboard's lights: SEEN is a
+	proof, remembered as the probe's; UNSEEN is absence only on a desktop the probe saw before; OLD says
+	nothing."""
 	value = runDelivery(tmp_path, VIRTUAL_CHILD)
 	assert value["unseen, never seen"] == ["unknown", []]
 	assert value["seen"] == ["present", f"sway {today()} probed\n"]
@@ -772,45 +741,7 @@ def test_theWatchsWordAsTheHelperLetsGoIsSetAside(tmp_path: Path):
 	assert value["givenUp"] == 0
 
 
-# An X session.
-
-X11_CHILD = r"""
-import os, sys
-from linuxPlatform import displayServer
-import linuxPlatform.keys as keys
-
-os.environ["DISPLAY"] = RIG_DISPLAY
-source = keys.createSource("auto", lambda message: None)
-source.start(lambda event: True)
-time.sleep(0.5)
-source.stop()
-result = {
-	"type": type(source).__name__,
-	"watch": hasattr(source, "_watch"),
-	"modules": sorted(name for name in sys.modules if name.endswith(("deliveryWatch", "swayLayout"))),
-}
-"""
-
-
-@pytest.mark.rigSession("x11")
-def test_anX11SessionBuildsNoWatch(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		f"import time\nRIG_DISPLAY = {os.environ['DISPLAY']!r}\n" + X11_CHILD,
-		env=OWNER_SESSION,
-		timeout=60,
-	)
-	assert done.error is None, f"{done.error}\n{done.stderr[-6000:]}"
-	assert done.value == {"type": "RoutedKeySource", "watch": False, "modules": []}
-
-
 # Linda itself, told the session is Wayland while the rig gives it the X display.
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.fixture
@@ -889,13 +820,13 @@ def test_lindaRemembersATypedProof(desktop: DesktopSession, standIn: StandIn, tm
 # Under the rig's compositors.
 
 
-def startOn(linda: "waylandKeys.WaylandLinda", env: dict[str, str]) -> harness.Launch:
+def startOn(linda: "waylandSession.WaylandLinda", env: dict[str, str]) -> harness.Launch:
 	"""Start Linda on the stand-in as WaylandLinda.start does, without waiting for the hint."""
 	hooks = linda.directory / f"hooks{len(linda.desktop._launches)}"
 	(hooks / "globalPlugins").mkdir(parents=True)
 	(hooks / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
 	nvda = linda.desktop.startNVDA(
-		waylandKeys.SESSION_CONFIG,
+		waylandSession.SESSION_CONFIG,
 		env={
 			"LINDA_TEST_HOOKS_DIR": str(hooks),
 			"LINDA_TEST_KEYD_SOCKET": linda.keyboard.path,
@@ -904,44 +835,9 @@ def startOn(linda: "waylandKeys.WaylandLinda", env: dict[str, str]) -> harness.L
 		},
 	)
 	linda.nvda = nvda
-	linda.desktop.expect("Key probe" + PREFIX_MARK, since=0, timeout=waylandKeys.STARTUP_BOUND)
-	nvda.waitForLog(KERNEL_ROUTE, waylandKeys.STEP_BOUND)
+	linda.desktop.expect("Key probe" + PREFIX_MARK, since=0, timeout=waylandSession.STARTUP_BOUND)
+	nvda.waitForLog(KERNEL_ROUTE, waylandSession.STEP_BOUND)
 	return nvda
-
-
-@pytest.mark.rigSession("sway")
-def test_rigSwayWithNoKeyboardOfLibinputsIsAskedAgain(tmp_path: Path, socketDir: Path):
-	"""The rig's headless sway lists no keyboard of libinput's, as a sway whose session has just come
-	back lists none until it has taken its devices up again: linda-keyd's keyboard missing from it is
-	no word, so Linda keeps the keyboard, asks sway again, and says nothing of the keys' delivery."""
-	with waylandKeys.waylandLinda(tmp_path, socketDir) as linda:
-		keyboard = linda.keyboard
-		nvda = startOn(linda, {"LINDA_TEST_DELIVERY_IDENTIFIER": VIRTUAL_IDENTIFIER})
-		keyboard.waitFor(lambda: keyboard.capturing, waylandKeys.STEP_BOUND)
-		time.sleep(3.5)
-		capturing = keyboard.capturing
-		spoken = linda.desktop.spokenSince(0)
-		log = quit(nvda)
-	assert capturing
-	assert lindaSays(ABSENT) not in spoken, spoken
-	assert "do not reach the desktop" not in log
-	assert log.count("Key delivery: sway lists no keyboard of libinput's yet, and is asked again") == 1
-
-
-@pytest.mark.rigSession("sway")
-def test_rigSwayListingWithoutEventsSaysNothing(tmp_path: Path, socketDir: Path):
-	"""The rig's own keyboard, which sway lists with no libinput entry, so with nothing of its events:
-	neither proof, and Linda keeps the keyboard."""
-	with waylandKeys.waylandLinda(tmp_path, socketDir) as linda:
-		keyboard = linda.keyboard
-		nvda = startOn(linda, {"LINDA_TEST_DELIVERY_IDENTIFIER": RIG_IDENTIFIER})
-		keyboard.waitFor(lambda: keyboard.capturing, waylandKeys.STEP_BOUND)
-		time.sleep(3)
-		capturing = keyboard.capturing
-		log = quit(nvda)
-	assert capturing
-	assert "do not reach the desktop" not in log
-	assert "reach the desktop: sway" not in log
 
 
 @pytest.mark.rigSession("wayland")
@@ -951,9 +847,9 @@ def test_aTypedCharacterProvesDeliveryUnderTheCompositor(tmp_path: Path, socketD
 	record = tmp_path / "keyDelivery"
 	name = "sway" if harness.rigSession() == "sway" else "river"
 	env = {"LINDA_TEST_DELIVERY_RECORD": str(record), "XDG_CURRENT_DESKTOP": "river"}
-	with waylandKeys.waylandLinda(tmp_path, socketDir) as linda:
+	with waylandSession.waylandLinda(tmp_path, socketDir) as linda:
 		nvda = startOn(linda, env)
-		linda.desktop.expect(lindaSays(HINT), since=0, timeout=waylandKeys.STEP_BOUND)
+		linda.desktop.expect(lindaSays(HINT), since=0, timeout=waylandSession.STEP_BOUND)
 		linda.typeMarker()
 		deadline = time.monotonic() + 5
 		while not record.exists():

@@ -58,24 +58,29 @@ def _run(tmp_path: Path, body: str):
 	return done.value
 
 
-def test_switcherAnnouncesFirstSelectionBeforePopupFocus(tmp_path: Path):
-	"""When GNOME 51 marks the first Alt+Tab item SELECTED before the switcher popup gains focus,
-	gainFocus on the popup announces that initial selection (both named app switcher items and
-	unnamed window switcher icons whose label was renamed right before focus), while lock-screen
-	calendar selections stay silent (issue 64)."""
+def test_switcherAnnouncesItsChoiceWhateverComesFirst(tmp_path: Path):
+	"""GNOME 51 may mark the first Alt+Tab item SELECTED before the switcher popup gains focus: gainFocus
+	on the popup announces that selection, of a named app switcher item or of an unnamed window switcher
+	icon whose label was renamed just before (issue 64), even after event_foreground has cancelled
+	speech, the popup already focused in AT-SPI (issue 104). A popup that gains focus with an item already
+	selected and nothing said of it is scanned for the item, whether Alt is known to be held or not, as
+	without linda-keyd. Calendar selections and panels holding a calendar stay silent."""
 	value = _run(
 		tmp_path,
 		r"""
+import eventHandler
+import NVDAObjects.AtSpi as atspiObjects
+
 spoken = []
-canceled = []
-speech.cancelSpeech = lambda: canceled.append(True)
 ui.message = lambda text, **kw: spoken.append(text)
 gnome_shell._isSwitcherModifierHeld = lambda: False
+eventHandler.isPendingEvents = lambda *args, **kwargs: False
+nextHandler = lambda: None
 
 app = FakeApp()
 otherFocus = makeObj(FakeObj, controlTypes.Role.EDITABLETEXT, "Search")
 api.getFocusObject = lambda: otherFocus
-nextHandler = lambda: None
+speech.cancelSpeech = lambda: None
 
 # 1. App switcher: item selected BEFORE switcher popup gains focus.
 popup = makeObj(FakePanel, controlTypes.Role.PANEL, "", states=())
@@ -112,38 +117,25 @@ dayBtn = makeObj(FakeObj, controlTypes.Role.BUTTON, "28", states={controlTypes.S
 app.event_stateChange(dayBtn, nextHandler)
 afterCalendar = list(spoken)
 
-result = {
-	"beforeFocus": beforeFocus,
-	"afterFirstFocus": afterFirstFocus,
-	"afterSecondTab": afterSecondTab,
-	"beforeWinFocus": beforeWinFocus,
-	"afterWinFocus": afterWinFocus,
-	"afterCalendar": afterCalendar,
-}
-""",
-	)
-	assert value == {
-		"beforeFocus": [],
-		"afterFirstFocus": ["Files"],
-		"afterSecondTab": ["Files", "Google Chrome"],
-		"beforeWinFocus": ["Files", "Google Chrome"],
-		"afterWinFocus": ["Files", "Google Chrome", "Terminal — bash"],
-		"afterCalendar": ["Files", "Google Chrome", "Terminal — bash"],
-	}
+# 4. The popup ALREADY focused in AT-SPI: stateChange arrives before gainFocus, which runs
+# event_foreground, cancelling speech, before event_gainFocus.
+spoken.clear()
+speech.cancelSpeech = lambda: spoken.clear()
+app = FakeApp()
+desktopFocus = makeObj(FakeObj, controlTypes.Role.PANE, "Desktop")
+api.getFocusObject = lambda: desktopFocus
+focusedPopup = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED})
+focusedPopup.appModule = app
+item = makeObj(
+	FakeObj, controlTypes.Role.BUTTON, "Terminal", states={controlTypes.State.SELECTED}, parent=focusedPopup
+)
+app.event_stateChange(item, nextHandler)
+api.getFocusObject = lambda: focusedPopup
+speech.cancelSpeech()
+app.event_gainFocus(focusedPopup, nextHandler)
+afterCancel = list(spoken)
 
-
-def test_switcherFallbackScanAndMessageListNotifications(tmp_path: Path):
-	"""Alt+Tab popup that already has a selected item at focus time (without a prior stateChange)
-	speaks it when Alt is held; Super+V notifications speak both as ShellNotification (Role.ALERT)
-	and as focused unnamed message panels, while container panels holding a calendar or entry stay
-	silent (issues 64 and 65)."""
-	value = _run(
-		tmp_path,
-		r"""
-spoken = []
-speech.cancelSpeech = lambda: None
-ui.message = lambda text, **kw: spoken.append(text)
-
+# 5. Popups that gain focus with an item already selected and nothing said of it, found by a scan.
 childrenMap = {}
 rolesMap = {}
 namesMap = {}
@@ -152,7 +144,7 @@ objectsMap = {}
 
 
 def makeNode(path, role, name="", states=(), children=()):
-	n = Node(":1.9", path, None)
+	n = Node(":1.10", path, None)
 	rolesMap[n] = role
 	namesMap[n] = name
 	statesMap[n] = frozenset(states)
@@ -185,76 +177,74 @@ class FakeClient:
 
 fakeClient = FakeClient()
 gnome_shell.atspiHandler.client = lambda: fakeClient
-gnome_shell.childNodes = lambda n, limit=40: childrenMap.get(n, [])
+gnome_shell.childNodes = lambda n, limit=120: childrenMap.get(n, [])
 gnome_shell.atspiHandler.getObject = lambda n: objectsMap.get(n)
-import NVDAObjects.AtSpi as atspiObjects
 atspiObjects._client = lambda: fakeClient
 atspiObjects.childNodes = lambda n, states=None, limit=40: childrenMap.get(n, [])
 
-app = FakeApp()
-nextHandler = lambda: None
 
-# 1. Switcher popup gaining focus with Alt held and item already selected (no prior stateChange).
+def scanned(panelNode, alt):
+	spoken.clear()
+	gnome_shell._isSwitcherModifierHeld = lambda: alt
+	panel = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED}, node=panelNode)
+	FakeApp().event_gainFocus(panel, nextHandler)
+	return list(spoken)
+
+
+# 5a. An app switcher's selected item, with Alt held.
 selNode = makeNode("/sw/item", "push button", "Firefox", ("selected", "showing"))
-swNode = makeNode("/sw", "panel", "", ("focused", "showing"), [selNode])
 objectsMap[selNode] = makeObj(
 	FakeObj, controlTypes.Role.BUTTON, "Firefox", states={controlTypes.State.SELECTED}, node=selNode
 )
-swPanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED}, node=swNode)
-gnome_shell._isSwitcherModifierHeld = lambda: True
-app.event_gainFocus(swPanel, nextHandler)
-afterSwitcher = list(spoken)
+altHeld = scanned(makeNode("/sw", "panel", "", ("focused", "showing"), [selNode]), True)
 
-# 2. Super+V focused unnamed message panel (not Alt-held, no calendar/entry inside).
-gnome_shell._isSwitcherModifierHeld = lambda: False
-titleNode = makeNode("/msg/t", "label", "Text Editor")
-bodyNode = makeNode("/msg/b", "label", "Test Body")
-msgNode = makeNode("/msg", "panel", "", ("focusable", "focused", "showing"), [titleNode, bodyNode])
-msgPanel = makeObj(
-	FakePanel,
-	controlTypes.Role.PANEL,
-	"",
-	states={controlTypes.State.FOCUSABLE, controlTypes.State.FOCUSED},
-	node=msgNode,
-)
-app.event_gainFocus(msgPanel, nextHandler)
-afterMessagePanel = list(spoken)
+# 5b. A window switcher's selected icon and its title label, without Alt known to be held.
+iconNode = makeNode("/ws/icon", "push button", "", ("selected", "showing"))
+titleNode = makeNode("/ws/label", "label", "Terminal — bash", ("showing",))
+objectsMap[iconNode] = makeObj(FakeObj, controlTypes.Role.BUTTON, "", states={controlTypes.State.SELECTED}, node=iconNode)
+withoutKeyd = scanned(makeNode("/ws", "panel", "", ("focused", "showing"), [iconNode, titleNode]), False)
 
-# 3. Date-menu container panel holding a calendar stays silent.
+# 5c. The date menu's panel holding a calendar, with Alt held.
 calNode = makeNode("/date/cal", "calendar", "")
 hdrNode = makeNode("/date/hdr", "label", "Saturday November 28")
-dateNode = makeNode("/date", "panel", "", ("focused", "showing"), [hdrNode, calNode])
-datePanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED}, node=dateNode)
-app.event_gainFocus(datePanel, nextHandler)
-afterDateContainer = list(spoken)
+dateMenu = scanned(makeNode("/date", "panel", "", ("focused", "showing"), [hdrNode, calNode]), True)
 
-# 4. ShellNotification (Role.ALERT) gets name from notificationText and discards UNAVAILABLE.
-nTitle = makeNode("/notif/t", "label", "Text Editor")
-nBody = makeNode("/notif/b", "label", "Test Body")
-# Deliberately omit "sensitive" state (as GNOME Shell does) so ShellObject must discard UNAVAILABLE.
-alertNode = makeNode("/notif", "notification", "", ("focused", "showing"), [nTitle, nBody])
-notif = object.__new__(gnome_shell.ShellNotification)
-notif._propertyCache = {}
-notif.node = alertNode
-notifName = notif.name
-notifUnavailable = controlTypes.State.UNAVAILABLE in notif.states
+# 5d. A panel holding a calendar AND a selected day button, without Alt known to be held.
+dayNode = makeNode("/cal/day", "push button", "1", ("selected", "showing"))
+calWidget = makeNode("/cal/widget", "calendar", "", ("showing",), [dayNode])
+objectsMap[dayNode] = makeObj(FakeObj, controlTypes.Role.BUTTON, "1", states={controlTypes.State.SELECTED}, node=dayNode)
+calendarPanel = scanned(makeNode("/cal", "panel", "", ("focused", "showing"), [calWidget]), False)
 
 result = {
-	"afterSwitcher": afterSwitcher,
-	"afterMessagePanel": afterMessagePanel,
-	"afterDateContainer": afterDateContainer,
-	"notifName": notifName,
-	"notifUnavailable": notifUnavailable,
+	"backgroundEvents": sorted(gnome_shell.AppModule.backgroundEvents),
+	"beforeFocus": beforeFocus,
+	"afterFirstFocus": afterFirstFocus,
+	"afterSecondTab": afterSecondTab,
+	"beforeWinFocus": beforeWinFocus,
+	"afterWinFocus": afterWinFocus,
+	"afterCalendar": afterCalendar,
+	"afterCancel": afterCancel,
+	"altHeld": altHeld,
+	"withoutKeyd": withoutKeyd,
+	"dateMenu": dateMenu,
+	"calendarPanel": calendarPanel,
 }
 """,
 	)
 	assert value == {
-		"afterSwitcher": ["Firefox"],
-		"afterMessagePanel": ["Firefox", "Text Editor Test Body"],
-		"afterDateContainer": ["Firefox", "Text Editor Test Body"],
-		"notifName": "Text Editor Test Body",
-		"notifUnavailable": False,
-	}
+		"backgroundEvents": ["nameChange", "stateChange"],
+		"beforeFocus": [],
+		"afterFirstFocus": ["Files"],
+		"afterSecondTab": ["Files", "Google Chrome"],
+		"beforeWinFocus": ["Files", "Google Chrome"],
+		"afterWinFocus": ["Files", "Google Chrome", "Terminal — bash"],
+		"afterCalendar": ["Files", "Google Chrome", "Terminal — bash"],
+		"afterCancel": ["Terminal"],
+		"altHeld": ["Firefox"],
+		"withoutKeyd": ["Terminal — bash"],
+		"dateMenu": [],
+		"calendarPanel": [],
+	}, value
 
 
 def test_switcherWindowActivateBatchQueuesGainFocusBeforeSelection(tmp_path: Path):
@@ -381,132 +371,6 @@ result = queued
 		["stateChange", "/item"],
 		["nameChange", "/label"],
 	], value
-
-
-def test_switcherSurvivesForegroundCancelAndWorksWithoutKeyd(tmp_path: Path):
-	"""If stateChange/nameChange arrives while the popup already has FOCUSED in AT-SPI before
-	NVDA switches focus to GNOME Shell, gainFocus re-announces the choice after event_foreground
-	cancels speech; fallback scan also works without linda-keyd (_isSwitcherModifierHeld False),
-	while calendar panels stay silent (issue #104)."""
-	value = _run(
-		tmp_path,
-		r"""
-import eventHandler
-
-spoken = []
-speech.cancelSpeech = lambda: spoken.clear()
-ui.message = lambda text, **kw: spoken.append(text)
-gnome_shell._isSwitcherModifierHeld = lambda: False
-eventHandler.isPendingEvents = lambda *args, **kwargs: False
-
-app = FakeApp()
-desktopFocus = makeObj(FakeObj, controlTypes.Role.PANE, "Desktop")
-api.getFocusObject = lambda: desktopFocus
-nextHandler = lambda: None
-
-# 1. App switcher: popup ALREADY focused in AT-SPI, stateChange arrives before gainFocus,
-# then gainFocus runs event_foreground (cancelSpeech) before event_gainFocus.
-popup = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED})
-popup.appModule = app
-item = makeObj(FakeObj, controlTypes.Role.BUTTON, "Terminal", states={controlTypes.State.SELECTED}, parent=popup)
-app.event_stateChange(item, nextHandler)
-beforeFocus = list(spoken)
-# Simulate doPreGainFocus -> event_foreground cancelling speech, then event_gainFocus running.
-api.getFocusObject = lambda: popup
-speech.cancelSpeech()
-app.event_gainFocus(popup, nextHandler)
-afterFocus = list(spoken)
-
-# 2. Window switcher (unnamed icon + label) with the same pre-focus cancellation.
-spoken.clear()
-api.getFocusObject = lambda: desktopFocus
-winPopup = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED})
-winPopup.appModule = app
-winIcon = makeObj(FakeObj, controlTypes.Role.BUTTON, "", states={controlTypes.State.SELECTED}, parent=winPopup)
-winLabel = makeObj(FakeObj, controlTypes.Role.STATICTEXT, "Terminal — bash", states=(), parent=winPopup)
-app.event_stateChange(winIcon, nextHandler)
-app.event_nameChange(winLabel, nextHandler)
-beforeWinFocus = list(spoken)
-api.getFocusObject = lambda: winPopup
-speech.cancelSpeech()
-app.event_gainFocus(winPopup, nextHandler)
-afterWinFocus = list(spoken)
-
-# 3. Fallback scan without linda-keyd (_isSwitcherModifierHeld False):
-#    both named app switcher and unnamed window switcher with title label speak,
-#    while a panel containing a calendar (even with a selected button) stays silent.
-childrenMap = {}
-rolesMap = {}
-namesMap = {}
-statesMap = {}
-objectsMap = {}
-
-
-def makeNode(path, role, name="", states=(), children=()):
-	n = Node(":1.10", path, None)
-	rolesMap[n] = role
-	namesMap[n] = name
-	statesMap[n] = frozenset(states)
-	childrenMap[n] = list(children)
-	return n
-
-
-class FakeClient:
-	def role(self, n):
-		return rolesMap[n]
-
-	def name(self, n):
-		return namesMap[n]
-
-	def states(self, n):
-		return statesMap[n]
-
-
-fakeClient = FakeClient()
-gnome_shell.atspiHandler.client = lambda: fakeClient
-gnome_shell.childNodes = lambda n, limit=120: childrenMap.get(n, [])
-gnome_shell.atspiHandler.getObject = lambda n: objectsMap.get(n)
-
-# 3a. Window switcher fallback without prior stateChange/nameChange and without Alt state.
-spoken.clear()
-iconNode = makeNode("/ws/icon", "push button", "", ("selected", "showing"))
-titleNode = makeNode("/ws/label", "label", "Terminal — bash", ("showing",))
-wsNode = makeNode("/ws", "panel", "", ("focused", "showing"), [iconNode, titleNode])
-objectsMap[iconNode] = makeObj(FakeObj, controlTypes.Role.BUTTON, "", states={controlTypes.State.SELECTED}, node=iconNode)
-wsPanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED}, node=wsNode)
-app.event_gainFocus(wsPanel, nextHandler)
-windowSwitcherFallback = list(spoken)
-
-# 3b. Panel holding a calendar AND a selected day button stays silent even without Alt check.
-spoken.clear()
-dayNode = makeNode("/cal/day", "push button", "1", ("selected", "showing"))
-calNode = makeNode("/cal/widget", "calendar", "", ("showing",), [dayNode])
-calPanelNode = makeNode("/cal", "panel", "", ("focused", "showing"), [calNode])
-objectsMap[dayNode] = makeObj(FakeObj, controlTypes.Role.BUTTON, "1", states={controlTypes.State.SELECTED}, node=dayNode)
-calPanel = makeObj(FakePanel, controlTypes.Role.PANEL, "", states={controlTypes.State.FOCUSED}, node=calPanelNode)
-app.event_gainFocus(calPanel, nextHandler)
-calendarFallback = list(spoken)
-
-result = {
-	"backgroundEvents": sorted(gnome_shell.AppModule.backgroundEvents),
-	"beforeFocus": beforeFocus,
-	"afterFocus": afterFocus,
-	"beforeWinFocus": beforeWinFocus,
-	"afterWinFocus": afterWinFocus,
-	"windowSwitcherFallback": windowSwitcherFallback,
-	"calendarFallback": calendarFallback,
-}
-""",
-	)
-	assert value == {
-		"backgroundEvents": ["nameChange", "stateChange"],
-		"beforeFocus": ["Terminal"],
-		"afterFocus": ["Terminal"],
-		"beforeWinFocus": ["Terminal — bash"],
-		"afterWinFocus": ["Terminal — bash"],
-		"windowSwitcherFallback": ["Terminal — bash"],
-		"calendarFallback": [],
-	}, value
 
 
 def test_overviewSearchReportsTheSelectedResult(tmp_path: Path):
@@ -784,6 +648,9 @@ class FakeClient:
 	def relations(self, n):
 		return {}
 
+	def parent(self, n):
+		return None
+
 	def doAction(self, n, index):
 		doActions.append((n.path, index))
 		return True
@@ -869,6 +736,9 @@ notif._propertyCache = {}
 notif.node = notifNode
 ScriptableObject.__init__(notif)
 notifDesc = notif.description
+# Named by its text; GNOME Shell leaves out "sensitive", which is not taken for unavailable.
+notifName = notif.name
+notifUnavailable = controlTypes.State.UNAVAILABLE in notif.states
 notifAppsScript = notif.getScript(keyboardHandler.KeyboardInputGesture.fromName("applications"))
 
 # 4. Gesture routing and invoking an item through wx.Menu + menuWindow.
@@ -927,6 +797,8 @@ result = {
 	"twoActionsSpoken": twoActionsSpoken,
 	"twoActionsDesc": twoActionsDesc,
 	"notifDesc": notifDesc,
+	"notifName": notifName,
+	"notifUnavailable": notifUnavailable,
 	"noActionsSpoken": noActionsSpoken,
 	"gesturesSent": len(gesturesSent),
 	"popupEvents": popupEvents,
@@ -947,6 +819,8 @@ result = {
 		"twoActionsSpoken": "Text Editor Test Body, 2 actions",
 		"twoActionsDesc": "2 actions",
 		"notifDesc": "2 actions",
+		"notifName": "Text Editor Body",
+		"notifUnavailable": False,
 		"noActionsSpoken": "No actions",
 		"gesturesSent": 1,
 		"popupEvents": ["pre", "post"],

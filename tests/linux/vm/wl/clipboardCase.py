@@ -3,11 +3,11 @@ that has it, with wl-paste and wl-copy beside them, held on each desktop to the 
 E17 found there (results/E17.md): through a window of Linda's own on GNOME, which has no data
 control, and through ext_data_control_manager_v1 on sway and Plasma. Linda runs its own clipboard
 code; a global plugin of the case's own copies as NVDA's commands do and reads as NVDA+c does. Each
-step's outcome is logged as an E17 line before anything is asserted. The cases wlGnomeClipboard,
-wlSwayClipboard and wlPlasmaClipboard run it.
+step's outcome is logged as an E17 line before anything is asserted. The case wlPlasmaLinda runs it
+last, with no Linda running and the helper stopped; it starts a Linda of its own and stops it again.
 
 The file has two halves. On the host, run(ground). In the guest, as clipboard-other, which a case's
-module installs (cases/wlGnomeClipboard.nix), the other program:
+module installs (cases/wlPlasmaLinda.nix), the other program:
 
 	clipboardCase.py other DIRECTORY TITLE
 
@@ -230,10 +230,11 @@ def run(ground: "Ground") -> None:
 		if not otherHasKeyboard(other):
 			ground.activate(OTHER_TITLE)
 		ground.waitFor(lambda: otherHasKeyboard(other), "the other program to have the keyboard", 30)
+		started = ground.mark()
 		linda = startLinda(ground)
-		ground.expect("edit…", since=Mark(0, 0.0), timeout=120)
+		ground.expect("edit…", since=started, timeout=120)
 		ground.settle(1)
-		ground.machine.log(f"E17 {kind} Linda's start: {ground.spoken()}")
+		ground.machine.log(f"E17 {kind} Linda's start: {ground.spoken()[started.spoken :]}")
 		ground.waitFor(lambda: otherHasKeyboard(other), "the other program to keep the keyboard", 10)
 
 	outcomes: dict[str, object] = {"copy": []}

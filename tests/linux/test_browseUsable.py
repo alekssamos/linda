@@ -15,29 +15,27 @@ libraries are the ones the dev shell names, or the caller's own builds named by 
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterator
 
 import harness
 import pytest
 import webSession
 from desktopSession import DesktopSession
+from webSteps import (
+	EXIT_BOUND,
+	FREEZE_MARKS,
+	SAY_ALL_BOUND,
+	SETTLE,
+	STARTUP_BOUND,
+	STEP_BOUND,
+	TIMED_SPEECH,
+	Session,
+	step,
+	stopReading,
+	typeEchoed,
+	waitForRecord,
+)
 
-#: The transcript synth takes 10 ms a character, so that reading takes long enough to be cut short.
-TIMED_SPEECH = {"LINDA_TRANSCRIPT_MODE": "timed", "LINDA_TRANSCRIPT_MS_PER_CHAR": "10"}
-#: Seconds from starting NVDA to its being ready; a start under the rig takes about three.
-STARTUP_BOUND = 60.0
-#: Seconds from the page's window appearing to say all reading it.
-SAY_ALL_BOUND = 3.0
-#: Seconds from a key that cuts speech short to the synth being told to stop.
-CANCEL_BOUND = 0.1
-#: Seconds a step's speech has to come; a key answered on the rig takes well under one.
-STEP_BOUND = 5.0
-#: Seconds to wait after a step for anything more it starts.
-SETTLE = 0.5
-#: Seconds NVDA has to exit once its exit dialog is answered.
-EXIT_BOUND = 10.0
 #: The end of the address bar's name, which its focus announcement holds. Firefox names the search
 #: engine before it, "Search with Google or enter address", only once it has loaded its search engines.
 ADDRESS_BAR = "or enter address"
@@ -55,16 +53,6 @@ TITLE_PRESS_DELAY = 1.0
 TITLE_BOUND = 0.5
 #: Seconds after Return by which the whole large page is in the buffer.
 LARGE_COMPLETE_DELAY = 20.0
-#: What the watchdog logs when NVDA's main thread stops answering.
-FREEZE_MARKS = ("Core frozen in stack", "Starting freeze recovery")
-
-
-@dataclass
-class Session:
-	desktop: DesktopSession
-	nvda: harness.Launch
-	firefox: webSession.FirefoxProcess
-	directory: Path
 
 
 @pytest.fixture(scope="module")
@@ -86,77 +74,6 @@ def recoverAfterAFailure(request: pytest.FixtureRequest, session: Session) -> It
 	yield
 	if request.session.testsfailed > failed and session.nvda.process.poll() is None:
 		session.desktop.press("Escape", "Escape", gap=SETTLE)
-
-
-def transcript(nvda: harness.Launch) -> list[dict]:
-	"""Every record the transcript synth made: speak, cancel and pause."""
-	path = nvda.directory / "transcript.jsonl"
-	return harness.transcriptRecords().readRecords(path) if path.exists() else []
-
-
-def speakRecords(nvda: harness.Launch, since: int) -> list[dict]:
-	return nvda.spoken()[since:]
-
-
-def text(record: dict) -> str:
-	return harness.transcriptRecords().spokenText(record)
-
-
-def waitForRecord(
-	session: Session,
-	matches: Callable[[str], bool],
-	*,
-	since: int,
-	timeout: float,
-	what: str,
-	other: dict | None = None,
-) -> dict:
-	"""The first speak record after the mark since whose text matches, other than other."""
-	nvda = session.nvda
-	deadline = time.monotonic() + timeout
-	while True:
-		exited = nvda.process.poll() is not None
-		records = speakRecords(nvda, since)
-		for record in records:
-			if record != other and matches(text(record)):
-				return record
-		if exited or time.monotonic() >= deadline:
-			raise AssertionError(
-				f"NVDA did not speak {what} within {timeout} s; it spoke {[text(r) for r in records]}\n"
-				f"{nvda.describe()}",
-			)
-		time.sleep(0.02)
-
-
-def step(session: Session, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:
-	"""Press chord and wait for expected, in order; return the mark taken before the key."""
-	desktop = session.desktop
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	time.sleep(SETTLE)
-	return mark
-
-
-def typeEchoed(session: Session, letters: str) -> None:
-	"""Type each letter once the one before has been spoken."""
-	for letter in letters:
-		mark = session.desktop.mark()
-		session.desktop.typeText(letter)
-		session.desktop.expect(letter, since=mark)
-
-
-def stopReading(session: Session) -> None:
-	"""Press Control while NVDA is reading, and check that it stopped at once and said nothing more."""
-	before = len(transcript(session.nvda))
-	pressed = time.monotonic()
-	session.desktop.press("Control_L", gap=0)
-	time.sleep(SETTLE)
-	records = transcript(session.nvda)[before:]
-	cancels = [i for i, r in enumerate(records) if r["kind"] == "cancel" and r["t"] >= pressed]
-	assert cancels, f"Control did not stop the reading: {records}"
-	assert records[cancels[0]]["t"] - pressed <= CANCEL_BOUND, records
-	assert not [r for r in records[cancels[0] :] if r["kind"] == "speak"], records
 
 
 def test_pageIsReadWhenItLoads(session: Session):

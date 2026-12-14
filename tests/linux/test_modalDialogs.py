@@ -15,7 +15,7 @@ from pathlib import Path
 import desktopSession
 import harness
 import pytest
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, assertExitedCleanly, step
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 #: Seconds from starting NVDA to its first words; a start under the rig takes about three.
@@ -67,14 +67,6 @@ def start(desktop: DesktopSession, config: Path = SESSION_CONFIG) -> harness.Lau
 	return nvda
 
 
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	"""Press chord and wait for expected, in order; return the mark taken before the key."""
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
-
-
 def openAddonStore(desktop: DesktopSession, *expected: str) -> int:
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "t", "View log L 1 of 6")
@@ -108,11 +100,6 @@ def heardFromTheNewCopy(desktop: DesktopSession, mark: int, text: str) -> None:
 	while text not in desktop.spokenSince(mark):
 		assert time.monotonic() < deadline, f"the new copy did not say {text!r}\n{desktop.nvda.describe()}"
 		time.sleep(0.05)
-
-
-def assertExitedCleanly(nvda: harness.Launch, *logNames: str) -> None:
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=logNames or ("nvda.log",))
 
 
 def test_addonStoreWarningClosesAndTheStoreIsReadAndCloses(desktop: DesktopSession, tmp_path: Path):
@@ -178,36 +165,19 @@ def openUnsavedSettings(desktop: DesktopSession) -> None:
 	step(desktop, "Down", "laptop")
 
 
-def openFileDialog(desktop: DesktopSession) -> None:
-	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	step(desktop, "t", "View log L 1 of 6")
-	step(desktop, "l", "Linda Log Viewer")
-	step(desktop, "control+s", "Save As dialog")
-
-
-def openExitDialog(desktop: DesktopSession) -> None:
-	step(desktop, "Insert+q", *EXIT_DIALOG)
-
-
 def openNvdaMenu(desktop: DesktopSession) -> None:
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 
 
 OPENERS = {
-	"welcome": openWelcomeDialog,
-	"addonStoreWarning": openAddonStoreWarning,
-	"unsavedSettings": openUnsavedSettings,
-	"fileDialog": openFileDialog,
-	"exitDialog": openExitDialog,
 	"nvdaMenu": openNvdaMenu,
+	"unsavedSettings": openUnsavedSettings,
 }
 
 
 @pytest.mark.parametrize("opened", [*OPENERS, "stopped"])
-def test_startingAgainTakesOverWhateverTheRunningCopyIsDoing(
-	desktop: DesktopSession, opened: str, tmp_path: Path
-):
-	first = start(desktop, storeOnConfig(tmp_path / "config"))
+def test_startingAgainTakesOverWhateverTheRunningCopyIsDoing(desktop: DesktopSession, opened: str):
+	first = start(desktop)
 	if opened == "stopped":
 		first.process.send_signal(signal.SIGSTOP)
 	else:

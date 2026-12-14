@@ -4,14 +4,8 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   # A nixpkgs revision whose ruff is the release upstream's pyproject.toml
   # pins, which is the one its pre-commit runs over every file a merge
-  # brings in. Move it when upstream moves that pin; tests/linux/test_ruff.py
-  # fails until the two agree.
+  # brings in. Move it when upstream moves that pin.
   inputs.nixpkgs-ruff.url = "github:NixOS/nixpkgs/8b7dc2ca50dd99ca3af5af1436b06b5adb1e54c9";
-  # The two stable releases, for the test guests of the older desktops alone (tests/linux/vm): 25.11
-  # has GNOME 49 and Plasma 6.5, 26.05 GNOME 50 and Plasma 6.6. Linda and linda-keyd in those guests
-  # are still built from nixpkgs above.
-  inputs.nixpkgs-25_11.url = "github:NixOS/nixpkgs/nixos-25.11";
-  inputs.nixpkgs-26_05.url = "github:NixOS/nixpkgs/nixos-26.05";
   # openevv's source, for its engine library and its NVDA driver, by revision
   # so that a build anywhere compiles the same engine.
   inputs.openevv = {
@@ -19,7 +13,7 @@
     flake = false;
   };
 
-  outputs = { self, nixpkgs, nixpkgs-ruff, nixpkgs-25_11, nixpkgs-26_05, openevv }:
+  outputs = { self, nixpkgs, nixpkgs-ruff, openevv }:
     let
       lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" ];
@@ -33,10 +27,17 @@
           # NVDA pins Python 3.13. Staying on it keeps the imported code, and the
           # add-ons written against it, on the interpreter they were tested with
           # rather than on whatever python3 currently is.
-          pythonInterpreter = pkgs.python313.override {
-            self = pythonInterpreter;
-            packageOverrides = import ./nix/python-packages.nix;
-          };
+          pythonInterpreter = pythonWith pkgs.python313;
+          # A CPython with the packages nix/python-packages.nix adds or pins.
+          pythonWith =
+            base:
+            let
+              interpreter = base.override {
+                self = interpreter;
+                packageOverrides = import ./nix/python-packages.nix;
+              };
+            in
+            interpreter;
 
           # wxPython is 4.3 where this NVDA release pins 4.2: under 4.2 on GTK a
           # list control reaches AT-SPI as an empty panel, so its items cannot be
@@ -88,8 +89,15 @@
             wxpython_4_3
             xkbcommon
           ];
-          mathcat = pkgs.callPackage ./nix/mathcat.nix { python = pythonInterpreter; };
-          python = pythonInterpreter.withPackages (ps: pythonPackages ps ++ [ mathcat ]);
+          # The dev shells on the newer CPythons distributions ship, which Linda's tests are run on as well
+          # as on 3.13: their interpreter comes first on PATH. Each's Meson build is configured with it,
+          # in a build directory of its own.
+          devShellOn =
+            base: packages:
+            self.devShells.${system}.default.overrideAttrs (old: {
+              nativeBuildInputs = [ ((pythonWith base).withPackages packages) ] ++ old.nativeBuildInputs;
+            });
+          python = pythonInterpreter.withPackages pythonPackages;
 
           louisTables = "${pkgs.liblouis}/share/liblouis/tables";
           cargoVendorDir = pkgs.rustPlatform.importCargoLock { lockFile = ./engine/Cargo.lock; };
@@ -240,10 +248,6 @@
           checks = import ./tests/linux/vm {
             inherit pkgs lib linda;
             keydModule = self.nixosModules.linda-keyd;
-            releases = {
-              "25.11" = nixpkgs-25_11.legacyPackages.${system};
-              "26.05" = nixpkgs-26_05.legacyPackages.${system};
-            };
           };
 
           devShells.default = pkgs.mkShell (runtimeEnv // {
@@ -475,11 +479,21 @@
               # library built in the checkout keeps it.
               export LINDA_VBUF_LIB=''${LINDA_VBUF_LIB:-${libraries}/lib/linda/libnvdaVbuf.so}
               export LINDA_VBUF_ENGINE=''${LINDA_VBUF_ENGINE:-${libraries}/lib/linda/libbre_vbuf.so}
+              # MathCAT, with its rules beside it, which libmathcat_py loads in place of a Python module.
+              export LINDA_MATHCAT_LIB=''${LINDA_MATHCAT_LIB:-${libraries}/lib/linda/liblinda_mathcat.so}
+              export LINDA_MATHCAT_DIR=''${LINDA_MATHCAT_DIR:-${libraries}/lib/linda/mathcatAssets}
               ${lib.optionalString (wineBridge != null) ''
                 export LINDA_WINE_DIR=''${LINDA_WINE_DIR:-${wineBridge}}
               ''}
             '';
           });
+
+          devShells.python314 = devShellOn pkgs.python314 pythonPackages;
+          # Fedora Rawhide's CPython. Next to nothing of its package set is in the binary cache yet, so
+          # entering it the first time builds the packages from source. PyQt6 6.11 does not compile on
+          # 3.15, which removed the PyWeakref_GetObject it calls, so the tests of the Qt fixture and of
+          # the Wayland clients written with it cannot run in this one.
+          devShells.python315 = devShellOn pkgs.python315 (ps: lib.remove ps.pyqt6 (pythonPackages ps));
         };
 
       allSystems = forAllSystems perSystem;

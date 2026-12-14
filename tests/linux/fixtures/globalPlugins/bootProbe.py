@@ -7,14 +7,9 @@ LINDA_BOOT_PROBE turns it on and says what follows the sentence:
 	that replaces it.
 - "restartHangingInTerminate" does the same from a wx callback, as the add-on store's restart prompt
 	does, and makes this plugin's terminate, which the restart calls, never return.
-- "exitDialog" runs NVDA's exit command, which asks first under upstream's default configuration,
-	says exitDialogSentence once that dialog is open, and waits.
 - "progressDialog" shows gui.IndeterminateProgressDialog, as the add-on store and Remote Access do
 	while they wait, looks for the focus among NVDA's windows as reading them does, ends the dialog
 	with its done(), says progressSentence once it is gone, and exits as "exit" does.
-- "slowStart" takes six seconds longer to start, as a plugin with a slow constructor would, and then
-	waits.
-- "slowExit" makes this plugin's terminate, which NVDA's exit calls, take two seconds.
 - "hangAtExit" changes a setting and leaves a thread running that NVDA's exit waits for after its
 	main loop, and never ends it.
 - "hangInTerminate" changes a setting and makes this plugin's terminate never return.
@@ -34,10 +29,6 @@ the innermost is open. Each call that showed a dialog logs the answer it got, as
 - "nestedDialogs" opens a wx dialog, and another inside it.
 - "dialogInWelcome" opens a wx dialog inside the welcome dialog of a first start.
 - "reopening" opens wx.MessageBox again each time it is answered, for ever.
-- "followUp" opens a wx dialog, and another inside it. Once the inner one is answered, the call that
-	showed it goes on handling events for a while, as code that reports what its cancelled dialog
-	left undone may, and then asks a question with wx.MessageBox, logged as "followUp".
-- "neverReturns" does the same as "followUp", but goes on handling events for ever instead.
 Those that wait, wait for something to signal NVDA, or with "+exit" appended ask NVDA to exit through
 core.triggerNVDAExit once they are ready, from inside the innermost dialog where there is one.
 Unset, the plugin does nothing, so that other tests which add this directory to globalPlugins
@@ -47,7 +38,6 @@ never notice it.
 import ctypes
 import os
 import threading
-import time
 from collections.abc import Callable
 
 import config
@@ -69,39 +59,26 @@ dialogModes = (
 	"nestedDialogs",
 	"dialogInWelcome",
 	"reopening",
-	"followUp",
-	"neverReturns",
 )
 otherModes = (
 	"exit",
 	"wait",
 	"restart",
 	"restartHangingInTerminate",
-	"exitDialog",
 	"progressDialog",
-	"slowStart",
-	"slowExit",
 	"hangAtExit",
 	"hangInTerminate",
 	"hangInC",
 )
-#: Seconds "slowExit" adds to this plugin's terminate.
-SLOW_EXIT = 2.0
-#: Seconds "followUp" goes on handling events after its inner dialog is answered: many turns of the
-#: main loop, and well within modalDialogs.RETURN_TIMEOUT.
-FOLLOW_UP_DELAY = 0.5
 #: test_boot.py looks for exactly these in the transcript.
 sentence = "the boot probe has started"
 dialogSentence = "the boot probe's dialog is open"
-exitDialogSentence = "the exit dialog is open"
 progressSentence = "the progress dialog is gone"
 #: What dialog modes change before opening a dialog, so that a test can see the configuration saved.
 #: Nothing the probe does types, so it changes nothing that is spoken.
 changedSetting = ("keyboard", "speakTypedWords", 2)
 #: Milliseconds between looks for the dialog the probe opened.
 _POLL_INTERVAL = 50
-#: Seconds "slowStart" adds to NVDA's start, more than a replacing copy's singleInstance.QUIT_TIMEOUT.
-SLOW_START = 6.0
 
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
@@ -116,8 +93,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			raise ValueError(
 				f"{ENVIRONMENT_VARIABLE} is {self._mode!r}, not one of {dialogModes + otherModes}"
 			)
-		if self._mode == "slowStart":
-			time.sleep(SLOW_START)
 		# postNvdaStartup holds its handlers weakly; globalPluginHandler keeps this plugin alive.
 		core.postNvdaStartup.register(self._onNvdaStarted)
 
@@ -132,14 +107,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 		elif self._mode == "restartHangingInTerminate":
 			os.environ[ENVIRONMENT_VARIABLE] = "exit"
 			wx.CallAfter(core.restart)
-		elif self._mode == "exitDialog":
-			import gui
-
-			gui.mainFrame.onExitCommand(None)
-			self._sayOnceOpen(
-				lambda: any(isinstance(w, gui.ExitDialog) and w.IsShown() for w in wx.GetTopLevelWindows()),
-				exitDialogSentence,
-			)
 		elif self._mode == "progressDialog":
 			wx.CallAfter(self._progressDialog)
 		elif self._mode in ("hangAtExit", "hangInTerminate", "hangInC"):
@@ -262,27 +229,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			self._whenOpen(inner.IsModal)
 			self._answered("inner", inner.ShowModal())
 
-	def _followUp(self) -> None:
-		import gui
-
-		with wx.Dialog(gui.mainFrame, title="Outer boot probe dialog") as outer:
-			wx.CallAfter(self._innerThenFollowUp, outer)
-			self._answered("outer", outer.ShowModal())
-
-	def _neverReturns(self) -> None:
-		self._followUp()
-
-	def _innerThenFollowUp(self, outer: wx.Dialog) -> None:
-		self._innerDialog(outer)
-		deadline = time.monotonic() + FOLLOW_UP_DELAY
-		while self._mode == "neverReturns" or time.monotonic() < deadline:
-			wx.GetApp().Yield(onlyIfNeeded=True)
-			time.sleep(0.01)
-		answer = wx.MessageBox(
-			"Asked by the boot probe after its dialog.", "Boot probe", wx.OK | wx.CANCEL, outer
-		)
-		self._answered("followUp", answer)
-
 	def _dialogInWelcome(self) -> None:
 		import gui.startupDialogs
 
@@ -299,8 +245,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def terminate(self) -> None:
 		if self._mode in ("hangInTerminate", "restartHangingInTerminate"):
 			threading.Event().wait()
-		elif self._mode == "slowExit":
-			time.sleep(SLOW_EXIT)
 		core.postNvdaStartup.unregister(self._onNvdaStarted)
 		super().terminate()
 

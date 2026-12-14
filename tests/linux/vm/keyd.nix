@@ -15,8 +15,6 @@
   systemd.tmpfiles.rules = [ "d /tmp/ground/keyd 1777 root root -" ];
   environment.systemPackages = [
     pkgs.acl
-    pkgs.strace
     pkgs.kbd
-    pkgs.xset
   ];
 }

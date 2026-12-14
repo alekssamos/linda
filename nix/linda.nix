@@ -154,6 +154,7 @@ stdenv.mkDerivation {
       (lib.mesonOption "prebuilt_helpers" "${libraries}/libexec/linda")
     ]
     ++ lib.optionals (!librariesOnly) [
+      (lib.mesonOption "python" "${python}/bin/python3")
       (lib.mesonOption "cldr_data" "${nvdaCldr}")
       (lib.mesonOption "louis_tables" "${louisTables}")
       (lib.mesonOption "espeak_library" "${espeak}/lib/libespeak-ng.so.1")
@@ -221,13 +222,7 @@ stdenv.mkDerivation {
     install -Dm755 cargo-target/release/pwmon "$pwmon/bin/pwmon"
   '';
 
-  postPatch = lib.optionalString (!librariesOnly) ''
-    substituteInPlace linux/installed-python \
-      --replace-fail /usr/bin/python3 ${python}/bin/python3
-  '';
-
-  # After wrapGAppsHook3 has gathered its arguments, and after the launchers' interpreter line has
-  # been pointed at the store.
+  # After wrapGAppsHook3 has gathered its arguments.
   postFixup = lib.optionalString (!librariesOnly) (
     lib.concatMapStrings (name: ''
       wrapProgram $out/bin/${name} \

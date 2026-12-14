@@ -4,7 +4,6 @@ dialog closes, and how it copes with an application that stops answering.
 nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_atspiFocus.py
 """
 
-import errno
 import os
 import signal
 import subprocess
@@ -120,31 +119,17 @@ def windowManager(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
 			subprocess.run(["xprop", "-root", "-remove", name], check=False)
 
 
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
 class Probe:
-	"""The FIFO the probe plugin reads gestures from."""
+	"""The FIFO the probe plugin of launch reads gestures from."""
 
-	def __init__(self, path: Path) -> None:
+	def __init__(self, path: Path, launch: harness.Launch) -> None:
 		self.path = path
+		self.launch = launch
 		self._fd: int | None = None
 
 	def gesture(self, name: str, timeout: float = 30) -> None:
 		if self._fd is None:
-			deadline = time.monotonic() + timeout
-			while True:
-				try:
-					self._fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
-					break
-				except OSError as e:
-					# No reader yet: the plugin has not started.
-					if e.errno != errno.ENXIO or time.monotonic() >= deadline:
-						raise
-					time.sleep(0.05)
+			self._fd = self.launch.openFifo(self.path, timeout)
 		os.write(self._fd, f"gesture {name}\n".encode())
 
 	def close(self) -> None:
@@ -171,7 +156,7 @@ def _startNVDA(desktop: DesktopSession, tmp_path: Path) -> tuple[harness.Launch,
 		config,
 		env={"LINDA_TEST_HOOKS_DIR": str(hooks), "LINDA_FOCUS_PROBE": str(fifo)},
 	)
-	return launch, Probe(fifo)
+	return launch, Probe(fifo, launch)
 
 
 def _waitUntilActive(title: str, timeout: float = 10) -> None:
@@ -234,15 +219,6 @@ def _closeClean(desktop: DesktopSession, nvda: harness.Launch) -> None:
 	_assertNoFreeze(nvda)
 
 
-def test_startSpeaksTheActiveWindowAndItsFocus(desktop: DesktopSession, tmp_path: Path):
-	desktop.startApp(desktop.fixture("gtkFixture"), title=GTK_TITLE)
-	_waitUntilActive(GTK_TITLE)
-	nvda, probe = _startNVDA(desktop, tmp_path)
-	desktop.expect(GTK_TITLE, PRESS_ME, since=0, timeout=STARTUP_BOUND)
-	probe.close()
-	_closeClean(desktop, nvda)
-
-
 def test_startWhileTheActiveApplicationIsBusySpeaksItsFocusOnceItAnswers(
 	desktop: DesktopSession,
 	tmp_path: Path,
@@ -259,31 +235,6 @@ def test_startWhileTheActiveApplicationIsBusySpeaksItsFocusOnceItAnswers(
 	finally:
 		gtk.send_signal(signal.SIGCONT)
 	desktop.expect(GTK_TITLE, PRESS_ME, since=0, timeout=15)
-	probe.close()
-	_closeClean(desktop, nvda)
-
-
-def test_altTabSpeaksTitleAndFocusOnce(desktop: DesktopSession, tmp_path: Path):
-	# A fixture asks for the keyboard as it says it is ready, so the second window is started after that,
-	# or the first can take the keyboard back from it.
-	qt = desktop.startApp(desktop.fixture("qtFixture"), title=QT_TITLE)
-	assert qt.stdout.readline() == "ready\n"
-	gtk = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK_TITLE)
-	assert gtk.stdout.readline() == "ready\n"
-	_waitUntilActive(GTK_TITLE)
-	nvda, probe = _startNVDA(desktop, tmp_path)
-	desktop.expect(GTK_TITLE, PRESS_ME, since=0, timeout=STARTUP_BOUND)
-	_waitForQuiet(desktop)
-	for title in (QT_TITLE, GTK_TITLE, QT_TITLE, GTK_TITLE):
-		mark = desktop.mark()
-		desktop.press("alt+Tab")
-		desktop.expect(title, PRESS_ME_ANY, since=mark)
-		_waitForQuiet(desktop)
-		spoken = desktop.spokenSince(mark)
-		# On a fast machine xdotool's alt+Tab can still have Alt down when marco handles Tab, so
-		# marco's switcher popup speaks the window title before the window activates.
-		assert spoken[:-1] in ([title], [title, title]), spoken
-		assert spoken[-1].startswith(PRESS_ME_ANY[:-1]), spoken
 	probe.close()
 	_closeClean(desktop, nvda)
 

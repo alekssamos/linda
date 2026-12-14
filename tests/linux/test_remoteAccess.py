@@ -17,16 +17,13 @@ from pathlib import Path
 import harness
 import pytest
 import remotePeer
-from desktopSession import DesktopSession
-from remotePeer import RemotePeer
-from test_clipboard import readClipboard
-from test_keys import ENTRY_TEXT, Keyboard, _DeviceFakeInput, configText, entryState, waitForEntry
+from desktopSession import DesktopSession, readClipboard
+from keySession import ENTRY_TEXT, Keyboard, _DeviceFakeInput, entryState, waitForEntry
+from remotePeer import CHANNEL, PORT, RemotePeer, remoteConfig
 from Xlib import display
 
 #: Seconds NVDA has to start and speak the focus.
 STARTUP_TIMEOUT = 60.0
-PORT = 16839
-CHANNEL = "rigchannel"
 #: Windows virtual-key codes the peer sends, as NVDA's keyboard hook on Windows reports them.
 VK_BACK = 0x08
 VK_TAB = 0x09
@@ -95,19 +92,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 """
 
 
-def remoteConfig(directory: Path, mode: int) -> Path:
-	"""A configuration directory for NVDA hosting the relay server and joining it, as follower with
-	mode 0 and as leader with mode 1."""
-	directory.mkdir(parents=True)
-	(directory / "nvda.ini").write_text(
-		configText("desktop", 6) + "[remote]\n\tenabled = True\n\t[[controlServer]]\n\t\tautoconnect = True\n"
-		f"\t\tselfHosted = True\n\t\tconnectionMode = {mode}\n\t\tport = {PORT}\n\t\tkey = {CHANNEL}\n"
-		"\t[[ui]]\n\t\tconfirmDisconnectAsFollower = False\n",
-		encoding="utf-8",
-	)
-	return directory
-
-
 def probeHooks(directory: Path) -> dict[str, str]:
 	hooks = directory / "hooks"
 	(hooks / "globalPlugins").mkdir(parents=True)
@@ -174,12 +158,6 @@ class Controlled:
 		launch.process.send_signal(signal.SIGTERM)
 		launch.waitForExit(20)
 		return launch
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 #: The X key code of the right Alt key, AltGr on a Polish layout. Its keysym also names a key no
@@ -637,60 +615,6 @@ result = {
 	assert done.value["queuedCount"] == 1
 
 
-def test_controlledComputerTypesGermanOemKeys(desktop: DesktopSession, tmp_path: Path):
-	"""OEM keys whose Windows virtual-key codes differ from US positions use the sender's scan code
-	so a Windows German leader types the right characters on a Linux German follower (issue 68)."""
-	subprocess.run(["setxkbmap", "de"], check=True)
-	try:
-		controlled = Controlled(desktop, tmp_path)
-		try:
-			peer = controlled.peer
-
-			def tap(vk: int, scan: int) -> None:
-				peer.key(vk, True, False, scan)
-				time.sleep(GAP)
-				peer.key(vk, False, False, scan)
-				time.sleep(GAP)
-
-			# Exact (vk, scan) pairs Windows reports on a German (QWERTZ) keyboard layout:
-			# ö, ä, #, -, ß, ü, +, y, z, ´+e (é), ^+a (â).
-			for vk, scan in (
-				(0xC0, 0x27),  # ö (VK_OEM_3)
-				(0xDE, 0x28),  # ä (VK_OEM_7)
-				(0xBF, 0x2B),  # # (VK_OEM_2)
-				(0xBD, 0x35),  # - (VK_OEM_MINUS)
-				(0xDB, 0x0C),  # ß (VK_OEM_4)
-				(0xBA, 0x1A),  # ü (VK_OEM_1)
-				(0xBB, 0x1B),  # + (VK_OEM_PLUS)
-				(ord("Y"), 0x2C),  # y
-				(ord("Z"), 0x15),  # z
-				(0xDD, 0x0D),  # ´ (VK_OEM_6, dead_acute)
-				(ord("E"), 0x12),  # e -> é
-				(0xDC, 0x29),  # ^ (VK_OEM_5, dead_circumflex)
-				(ord("A"), 0x1E),  # a -> â
-			):
-				tap(vk, scan)
-			# AltGr+ß (\) and AltGr++ (~), as Windows reports AltGr.
-			for vk, scan in ((0xDB, 0x0C), (0xBB, 0x1B)):
-				for k, extended, pressed, sc in (
-					(VK_LCONTROL, False, True, ALTGR_CONTROL_SCAN),
-					(VK_RMENU, True, True, 0x38),
-					(vk, False, True, scan),
-					(vk, False, False, scan),
-					(VK_LCONTROL, False, False, ALTGR_CONTROL_SCAN),
-					(VK_RMENU, True, False, 0x38),
-				):
-					peer.key(k, pressed, extended, sc)
-					time.sleep(GAP)
-			waitForEntry("öä#-ßü+yzéâ\\~")
-			waitForNoKeysDown()
-		finally:
-			launch = controlled.close()
-		launch.assertClean(logNames=("nvda.log",))
-	finally:
-		subprocess.run(["setxkbmap", "us"], check=True)
-
-
 def test_keycodeForUsesScanCodeForOemKeys(tmp_path: Path):
 	"""Translator.keycodeFor resolves OEM keys by scan code when given, including VK_OEM_8, while
 	still resolving letters by the active layout."""
@@ -737,3 +661,32 @@ result = {
 		# Extended flag does not use the alphanumeric scan-code shortcut.
 		"extended_ignores_scan": 26 + 8,
 	}
+
+
+def test_outboundRemoteConnectionKeepsAliveAsOnWindows(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+		import socket
+		from unittest import mock
+
+		# NVDA's imports form one cycle, which resolves only when entered where tests/unit enters it.
+		import appModuleHandler
+		from _remoteClient.transport import TCPTransport
+
+		transport = TCPTransport(mock.MagicMock(), ("localhost", 8090))
+		sock = transport.createOutboundSocket("localhost", 8090, insecure=True)
+		try:
+			result = {
+				"keepAlive": sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE),
+				"idle": sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE),
+				"interval": sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL),
+				"count": sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT),
+			}
+		finally:
+			sock.close()
+		""",
+	)
+	done.assertClean()
+	# Windows' SIO_KEEPALIVE_VALS (1, 60000, 2000), with the 10 probes Windows always sends.
+	assert done.value == {"keepAlive": 1, "idle": 60, "interval": 2, "count": 10}

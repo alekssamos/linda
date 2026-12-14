@@ -1,5 +1,5 @@
 /*
- * A Swing window with one plain JTextArea named Notes, for tests/linux/test_javaEditor.py: Backspace in
+ * A Swing window with one plain JTextArea named Notes, for tests/linux/test_javaMenus.py: Backspace in
  * it says the character it deleted, as in a JetBrains IDE's editor, which reaches AT-SPI through the same
  * Java ATK wrapper.
  *

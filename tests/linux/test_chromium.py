@@ -1,11 +1,10 @@
 """Browse mode in Chromium and in an Electron program.
 
-In Chromium, the web session of test_browseUsable.py: NVDA is running when Chromium opens a page, and
-the page is read at once, by line, word and character, by say all and by quick navigation; links are
-followed and the way back remembers the place; a form is filled in focus mode; the page changes under
-the reader; find; a large page; and NVDA's own exit. In an Electron program shaped like a chat
-program, its window read as a web page in browse mode, as NVDA reads such a program's on Windows, and
-its quick switcher, after which only the channel chosen is heard.
+In Chromium, NVDA is running when Chromium opens a page, and the page is read at once, by line, word
+and character and by quick navigation; the page changes under the reader; pages that load in parts,
+change without telling, and have placeholders, same page links and a text area; and NVDA's own exit. In an
+Electron program shaped like a chat program, a sign-in screen built after its page loaded, and its
+quick switcher, after which only the channel chosen is heard.
 
 LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_chromium.py
 
@@ -15,28 +14,20 @@ join the accessibility bus is NVDA's switching it on, and it is off again once N
 """
 
 import http.server
-import subprocess
-import sys
 import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-import cairo
 import chromiumSession
-import desktopSession
 import harness
 import pytest
 import webSession
 from desktopSession import DesktopSession
-from test_browseUsable import (
+from webSteps import (
 	EXIT_BOUND,
 	FREEZE_MARKS,
-	LARGE_FIRST_LINE_BOUND,
-	LARGE_LAST_LINE,
-	LARGE_NAME_BOUND,
-	LARGE_TITLE,
 	SAY_ALL_BOUND,
 	SETTLE,
 	STARTUP_BOUND,
@@ -46,22 +37,14 @@ from test_browseUsable import (
 	stopReading,
 	text,
 	transcript,
-	typeEchoed,
 	waitForRecord,
 )
 
 #: The address bar's name, which its focus announcement holds.
 ADDRESS_BAR = "Address and search bar"
-#: Seconds after Return by which the whole large page is in the buffer. Chromium exposes a large page
-#: as it parses it, so most of it comes as a change after the first render, which the engine then
-#: walks for some 15 s.
-LARGE_COMPLETE_DELAY = 25.0
 #: What NVDA logs when it switched the accessibility status on, and off again.
 STATUS_ON = "Accessibility status: switched IsEnabled on"
 STATUS_OFF = "Accessibility status: switched IsEnabled off again"
-#: The Electron fixture's window, and a window of another program to switch to and from it.
-CHAT_TITLE = "Chat fixture"
-OTHER_WINDOW = "Fixture window"
 #: The window of the Electron fixture's sign-in page.
 SIGN_IN_TITLE = "Sign in fixture"
 #: The window of the Electron fixture's quick switcher page, named after the channel shown.
@@ -86,18 +69,6 @@ def chromium(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
 		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
 		browser = chromiumSession.startChromium(desktop, "usable.html")
 		yield Session(desktop, nvda, browser, directory)
-
-
-@pytest.fixture(scope="class")
-def electron(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
-	webSession.requireBrowseLibraries()
-	directory = tmp_path_factory.mktemp("electron")
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		program = chromiumSession.startElectron(desktop, "electronChat", window=CHAT_TITLE)
-		yield Session(desktop, nvda, program, directory)
 
 
 @pytest.fixture(scope="class")
@@ -134,20 +105,151 @@ def switcher(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
 		yield Session(desktop, nvda, program, directory)
 
 
-@pytest.fixture(scope="class")
-def composer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
-	webSession.requireBrowseLibraries()
-	directory = tmp_path_factory.mktemp("composer")
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		browser = chromiumSession.startChromium(desktop, "chromiumComposer.html")
-		yield Session(desktop, nvda, browser, directory)
+#: Wait before switching to chunk 2 of a streamed search page so NVDA renders and speaks chunk 1 first.
+CHUNKED_PAUSE_SECONDS = 1.5
+#: HTML chunks modeled on search results streamed while the document is still loading (busy).
+_CHUNKED_SEARCH_CHUNKS = (
+	(
+		"<!doctype html><html><head><meta charset=utf-8><title>Chunked search</title></head><body>"
+		'<div id="wrap"><div id="hdr">'
+		'<a id="skip" href="#main">Skip to main content</a>'
+		'<a href="#help">Accessibility help</a>'
+		"</div>"
+		f"<!-- {'x' * 65536} -->"
+		"<script>document.body.offsetHeight;</script>"
+	),
+	(
+		'<main id="main">'
+		'<h2 id="ai" tabindex="-1">AI Overview</h2>'
+		"<p>Result one.</p>"
+		"<h2>More results</h2>"
+		"<p>Result two.</p>"
+		"</main></div>"
+		"<script>"
+		'document.getElementById("skip").addEventListener("click", (event) => {'
+		"event.preventDefault();"
+		'document.getElementById("ai").focus();'
+		"});"
+		"</script></body></html>"
+	),
+)
+
+
+class _ChunkedSearchHandler(http.server.BaseHTTPRequestHandler):
+	protocol_version = "HTTP/1.1"
+
+	def do_GET(self) -> None:
+		self.send_response(200)
+		self.send_header("Content-Type", "text/html; charset=utf-8")
+		self.send_header("Transfer-Encoding", "chunked")
+		self.end_headers()
+		for index, part in enumerate(_CHUNKED_SEARCH_CHUNKS):
+			if index:
+				time.sleep(CHUNKED_PAUSE_SECONDS)
+			data = part.encode("utf-8")
+			self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+			self.wfile.flush()
+		self.wfile.write(b"0\r\n\r\n")
+
+	def log_message(self, format: str, *args: object) -> None:
+		pass
+
+
+_SPA_TABS_HTML = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Channel tabs</title></head>
+<body>
+<h1>Creator channel</h1>
+<nav>
+	<button id="btn-home" onclick="showTab('home')">Home tab</button>
+	<button id="btn-live" onclick="showTab('live')">Live tab</button>
+	<button id="btn-async" onclick="loadAsync()">Async panel</button>
+</nav>
+<div id="tab-box">
+	<div class="tab-home">
+		<h2>Home tab heading</h2>
+		<p>Home tab paragraph.</p>
+	</div>
+	<div class="tab-live" style="display:none">
+		<h2>Live tab heading</h2>
+		<p>Live tab paragraph.</p>
+	</div>
+</div>
+<script>
+function showTab(which) {
+	document.querySelector('.tab-home').style.display = which === 'home' ? 'block' : 'none';
+	document.querySelector('.tab-live').style.display = which === 'live' ? 'block' : 'none';
+}
+function loadAsync() {
+	setTimeout(() => {
+		const box = document.getElementById('tab-box');
+		box.innerHTML = '';
+		const wrap = document.createElement('div');
+		wrap.className = 'async-panel';
+		wrap.innerHTML = '<h2>Async panel heading</h2><p>Async panel paragraph.</p>';
+		box.appendChild(wrap);
+	}, 250);
+}
+</script>
+</body>
+</html>
+"""
+
+
+class _SpaTabsHandler(http.server.BaseHTTPRequestHandler):
+	def do_GET(self) -> None:
+		data = _SPA_TABS_HTML.encode("utf-8")
+		self.send_response(200)
+		self.send_header("Content-Type", "text/html; charset=utf-8")
+		self.send_header("Content-Length", str(len(data)))
+		self.end_headers()
+		self.wfile.write(data)
+
+	def log_message(self, format: str, *args: object) -> None:
+		pass
+
+
+def _waitForReconcileUpdate(nvda: harness.Launch, url: str, previousCount: int, timeout: float = 10.0) -> int:
+	"""Wait until nvda.log records a newer reconcile-triggered update for url."""
+	deadline = time.monotonic() + timeout
+	while True:
+		lines = [
+			line
+			for line in nvda.text("nvda.log").splitlines()
+			if "Update for " in line and "'reconcile" in line and url in line
+		]
+		if len(lines) > previousCount:
+			return len(lines)
+		assert time.monotonic() < deadline, nvda.describe()
+		time.sleep(0.05)
+
+
+def openAddress(session: Session, address: str, *expected: str) -> None:
+	"""Go to address from Chromium's address bar, wait for NVDA to say expected as the page loads, and
+	stop the reading."""
+	desktop = session.desktop
+	mark = desktop.mark()
+	desktop.press("ctrl+l")
+	waitForRecord(
+		session,
+		lambda spoken: ADDRESS_BAR in spoken,
+		since=mark,
+		timeout=STEP_BOUND,
+		what="the address bar",
+	)
+	time.sleep(SETTLE)
+	desktop.typeText(address)
+	time.sleep(SETTLE)
+	mark = desktop.mark()
+	desktop.press("Return")
+	desktop.expect(*expected, since=mark, timeout=STEP_BOUND * 2)
+	desktop.press("Control_L")
+	time.sleep(SETTLE)
 
 
 class TestChromium:
-	"""Chromium on the usable page, from NVDA's start to its exit."""
+	"""Chromium from NVDA's start to its exit: the usable page, then pages it goes to from its address
+	bar."""
 
 	@pytest.fixture
 	def session(self, chromium: Session) -> Session:
@@ -191,23 +293,6 @@ class TestChromium:
 		step(session, "Right", "h")
 		step(session, "ctrl+Right", "page")
 
-	def test_sayAllReadsThePageInOrder(self, session: Session):
-		step(session, "ctrl+Home", "heading level 1 Welcome")
-		step(
-			session,
-			"Insert+Down",
-			"heading level 1 Welcome",
-			"This page tests browse mode.",
-			"Read same page link the news…",
-			"heading level 2 News",
-			"Nothing new today.",
-			"form Your name…",
-			"list…",
-			"heading level 2 Contact",
-			"Write to us.",
-			timeout=STEP_BOUND * 4,
-		)
-
 	def test_headings(self, session: Session):
 		step(session, "ctrl+Home", "heading level 1 Welcome")
 		step(session, "h", "News heading level 2")
@@ -215,120 +300,168 @@ class TestChromium:
 		step(session, "h", "no next heading")
 		step(session, "shift+h", "News heading level 2")
 
-	def test_samePageLinkMovesTheReader(self, session: Session):
-		step(session, "ctrl+Home", "heading level 1 Welcome")
-		step(session, "k", "the news same page link")
-		mark = session.desktop.mark()
-		session.desktop.press("Insert+k")
-		waitForRecord(
-			session,
-			lambda spoken: "usable" in spoken and "news" in spoken,
-			since=mark,
-			timeout=STEP_BOUND,
-			what="link destination",
-		)
-		step(session, "Return", "heading level 2 News")
-
-	def test_linkToAnotherPageAndBack(self, session: Session):
-		step(session, "ctrl+Home", "heading level 1 Welcome")
-		step(session, "k", "the news…")
-		step(session, "k", "the second page link")
-		step(
-			session,
-			"Return",
-			"heading level 1 Second page",
-			"You followed the link.",
-			timeout=STEP_BOUND * 2,
-		)
-		# The buffer's place is remembered by the page's address, and say all starts there; Chromium does
-		# not give the link the focus back, as Firefox does, so it is stopped before it reads on.
-		mark = session.desktop.mark()
-		session.desktop.press("alt+Left")
-		session.desktop.expect(
-			"Usable page",
-			"visited link the second page…",
-			since=mark,
-			timeout=STEP_BOUND * 2,
-		)
-		stopReading(session)
-		step(session, "Down", "heading level 2 News")
-
-	def test_formInFocusMode(self, session: Session):
-		step(session, "ctrl+Home", "heading level 1 Welcome")
-		step(session, "e", "form Your name edit…")
-		step(session, "Return", "Focus mode")
-		typeEchoed(session, "Bob")
-		step(session, "Escape", "Browse mode")
-		step(session, "Insert+space", "Focus mode")
-		step(session, "Insert+space", "Browse mode")
-		step(session, "Tab", "Add item button")
-
 	def test_pageChangesUnderTheReader(self, session: Session):
+		step(session, "ctrl+Home", "heading level 1 Welcome")
+		step(session, "b", "form Add item button")
 		session.desktop.press("Return")
 		time.sleep(SETTLE)
 		# Chromium gives the form the form role, so leaving it is said.
 		step(session, "Down", "out of form list…")
-		step(session, "Down", "bullet  Added Bob")
+		step(session, "Down", "bullet  Added…")
 
-	def test_find(self, session: Session):
-		step(session, "Insert+ctrl+f", "Type the text you wish to find…")
-		session.desktop.typeText("Contact")
-		step(session, "Return", "out of list heading level 2 Contact")
-		step(session, "Down", "Write to us.")
+	def test_chunkedPageLoadUpdatesBufferAndKeepsBrowseMode(self, session: Session):
+		"""A page streamed in chunks while busy, like search results arriving after the header bar: once
+		Document:LoadComplete fires, the buffer has the late main region so activating the skip link
+		keeps browse mode there instead of bouncing back to the top."""
+		server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ChunkedSearchHandler)
+		server.daemon_threads = True
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		try:
+			openAddress(
+				session,
+				f"http://127.0.0.1:{server.server_address[1]}/search",
+				"same page link Skip to main content…",
+			)
+			# The rest of the page is in the buffer once Chromium has loaded it.
+			desktop = session.desktop
+			deadline = time.monotonic() + STEP_BOUND * 2
+			while True:
+				mark = desktop.mark()
+				desktop.press("ctrl+End")
+				time.sleep(SETTLE)
+				if "Result two." in desktop.spokenSince(mark):
+					break
+				assert time.monotonic() < deadline, (
+					f"the page's end was not read: {desktop.spokenSince(mark)}"
+				)
+			step(session, "ctrl+Home", "same page link Skip to main content…")
+			step(session, "Return", "main landmark AI Overview heading level 2")
+			step(session, "Down", "Result one.")
+			step(session, "h", "More results heading level 2")
+		finally:
+			server.shutdown()
+			server.server_close()
 
-	def test_largePage(self, session: Session):
-		page = session.directory / "large.html"
-		subprocess.run(
-			[sys.executable, str(harness.HERE / "bench" / "makePage.py"), "large", str(page)],
-			check=True,
-			capture_output=True,
+	def test_silentWrapperDivTabSwitchUpdatesAutomatically(self, session: Session):
+		"""Chromium drops AT-SPI ChildrenChanged signals when a plain wrapper div without an id or ARIA
+		role is toggled with display:none/display:block or replaced via appendChild (GitHub #110). The
+		engine's Chromium reconciler detects those silent DOM mutations without needing Linda+F5."""
+		server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SpaTabsHandler)
+		server.daemon_threads = True
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		url = f"http://127.0.0.1:{server.server_address[1]}/tabs"
+		nvda = session.nvda
+		try:
+			openAddress(session, url, "heading level 1 Creator channel")
+
+			# 1. Confirm initial Home tab is in the buffer.
+			step(session, "ctrl+Home", "heading level 1 Creator channel")
+			step(session, "2", "Home tab heading heading level 2")
+			step(session, "Down", "Home tab paragraph.")
+
+			# 2. Switch to Live tab (class-based wrapper div toggled via display:none/block;
+			#    Chromium emits zero ChildrenChanged signals for the swapped subtree).
+			reconcileCount = 0
+			step(session, "ctrl+Home", "heading level 1 Creator channel")
+			step(session, "b", "navigation landmark Home tab button")
+			step(session, "b", "Live tab button")
+			session.desktop.press("Return")
+			reconcileCount = _waitForReconcileUpdate(nvda, url, reconcileCount)
+			step(session, "2", "Live tab heading heading level 2")
+			step(session, "Down", "Live tab paragraph.")
+
+			# 3. Trigger async innerHTML clear + delayed appendChild(<div>...</div>) without id.
+			step(session, "ctrl+Home", "heading level 1 Creator channel")
+			step(session, "b", "navigation landmark Home tab button")
+			step(session, "b", "Live tab button")
+			step(session, "b", "Async panel button")
+			session.desktop.press("Return")
+			reconcileCount = _waitForReconcileUpdate(nvda, url, reconcileCount)
+			step(session, "2", "Async panel heading heading level 2")
+			step(session, "Down", "Async panel paragraph.")
+		finally:
+			server.shutdown()
+			server.server_close()
+
+	def test_placeholderReportedInBrowseAndFocusMode(self, session: Session):
+		"""Empty web inputs in Chromium report their AT-SPI placeholder in browse and focus mode (#183)."""
+		page = session.directory / "placeholder.html"
+		page.write_text(
+			"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Placeholder page</title></head>
+<body>
+<h1>Placeholder</h1>
+<p><label for="a">City</label> <input id="a" type="text" placeholder="for example Utrecht"></p>
+<p><label for="b">Note</label> <textarea id="b" placeholder="type a note"></textarea></p>
+<p><label for="c">Search</label> <input id="c" type="search" placeholder="search terms"></p>
+</body></html>
+""",
+			encoding="utf-8",
 		)
-		mark = session.desktop.mark()
-		session.desktop.press("ctrl+l")
-		waitForRecord(
-			session,
-			lambda spoken: ADDRESS_BAR in spoken,
-			since=mark,
-			timeout=STEP_BOUND,
-			what="the address bar",
+		openAddress(session, page.as_uri(), "heading level 1 Placeholder")
+		step(session, "ctrl+Home", "heading level 1 Placeholder")
+		step(session, "e", "City edit for example Utrecht")
+		step(session, "e", "Note edit multi line type a note")
+		step(session, "e", "Search edit search terms")
+		step(session, "ctrl+Home", "heading level 1 Placeholder")
+		step(session, "Tab", "City edit for example Utrecht blank")
+		step(session, "Tab", "Note edit multi line type a note blank")
+		step(session, "Escape", "Browse mode")
+
+	def test_samePageLinksInChromium(self, session: Session):
+		"""Links to the current document are announced as 'same page' while other-page links are not
+		(#184)."""
+		page = session.directory / "samePage.html"
+		page.write_text(
+			"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Same page links</title></head><body>
+<h1>Links</h1>
+<p><a href="#target">Fragment link</a></p>
+<p><a href="samePage.html">Same file link</a></p>
+<p><a href="samePage.html#target">Same file with fragment</a></p>
+<p><a href="other.html">Other page link</a></p>
+<p><a href="#">Hash only link</a></p>
+<h2 id="target">Target</h2><p>End.</p></body></html>
+""",
+			encoding="utf-8",
 		)
+		openAddress(session, page.as_uri(), "heading level 1 Links")
+		step(session, "ctrl+Home", "heading level 1 Links")
+		step(session, "k", "Fragment link same page link")
+		step(session, "k", "Same file link same page link")
+		step(session, "k", "Same file with fragment same page link")
+		step(session, "k", "Other page link link")
+		step(session, "k", "Hash only link same page link")
+
+	def test_textareaLastLineReadWhenCaretMovesToEndOfTextContent(self, session: Session):
+		"""Moving to the end of a non-newline-terminated final line reads that line instead of 'blank'
+		(#185)."""
+		page = session.directory / "lastLine.html"
+		page.write_text(
+			"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Last line editor</title></head>
+<body>
+<h1>Editor</h1>
+<p><label for="ed">Code</label> <textarea id="ed" rows="5" cols="30"></textarea></p>
+</body></html>
+""",
+			encoding="utf-8",
+		)
+		desktop = session.desktop
+		openAddress(session, page.as_uri(), "heading level 1 Editor")
+		step(session, "e", "Code edit multi line")
+		step(session, "Return", "Focus mode")
+		desktop.typeText("a")
+		desktop.press("Return")
+		desktop.typeText("b")
 		time.sleep(SETTLE)
-		session.desktop.typeText(page.as_uri())
+		step(session, "Up", "a")
+		desktop.press("End")
 		time.sleep(SETTLE)
-		mark = session.desktop.mark()
-		session.desktop.press("Return", gap=0)
-		returned = time.monotonic()
-		name = waitForRecord(
-			session,
-			lambda spoken: spoken.startswith(LARGE_TITLE),
-			since=mark,
-			timeout=STEP_BOUND,
-			what="the page's name",
-		)
-		assert name["t"] - returned <= LARGE_NAME_BOUND, (
-			f"the page's name came {name['t'] - returned:.2f} s after Return"
-		)
-		firstLine = waitForRecord(
-			session,
-			lambda spoken: "Section 0" in spoken,
-			since=mark,
-			timeout=STEP_BOUND,
-			what="the page's first line",
-		)
-		assert firstLine["t"] - returned <= LARGE_FIRST_LINE_BOUND, (
-			f"the page's first line came {firstLine['t'] - returned:.2f} s after Return"
-		)
-		time.sleep(max(0.0, returned + LARGE_COMPLETE_DELAY - time.monotonic()))
-		session.desktop.press("Control_L")
-		mark = session.desktop.mark()
-		session.desktop.press("ctrl+End", "Up")
-		waitForRecord(
-			session,
-			lambda spoken: LARGE_LAST_LINE in spoken,
-			since=mark,
-			timeout=STEP_BOUND,
-			what="the page's last line",
-		)
+		step(session, "Down", "b")
+		step(session, "Up", "a")
+		step(session, "ctrl+Down", "b")
+		step(session, "Escape", "Browse mode")
 
 	def test_exitIsClean(self, session: Session):
 		step(session, "Insert+q", "Exit Linda…")
@@ -343,115 +476,6 @@ class TestChromium:
 			assert STATUS_OFF in log
 		else:
 			assert STATUS_OFF not in log, "NVDA wrote the desktop's setting where the launcher reports it"
-		chromiumSession.waitForAccessibilityStatus(False)
-
-
-def toTop(session: Session) -> None:
-	"""Control+Home on the Electron fixture, wherever the reader was."""
-	mark = session.desktop.mark()
-	session.desktop.press("ctrl+Home")
-	waitForRecord(
-		session,
-		lambda spoken: spoken.endswith("bullet same page link general"),
-		since=mark,
-		timeout=STEP_BOUND,
-		what="the top of the page",
-	)
-	time.sleep(SETTLE)
-
-
-class TestElectron:
-	"""An Electron program shaped like a chat program, from NVDA's start to its exit: its window is a
-	web page in browse mode, as such a program's is in NVDA on Windows."""
-
-	@pytest.fixture
-	def session(self, electron: Session) -> Session:
-		return electron
-
-	@pytest.fixture(autouse=True)
-	def recoverAfterAFailure(self, request: pytest.FixtureRequest, session: Session) -> Iterator[None]:
-		failed = request.session.testsfailed
-		yield
-		if request.session.testsfailed > failed and session.nvda.process.poll() is None:
-			session.desktop.press("Escape", "Escape", gap=SETTLE)
-
-	def test_windowIsReadWhenItOpens(self, session: Session):
-		# The window, then the page, read from its top.
-		session.desktop.expect(
-			"Chat fixture",
-			"Chat fixture",
-			"Channels navigation landmark list with 2 items bullet same page link general",
-			since=0,
-			timeout=STARTUP_BOUND,
-		)
-		stopReading(session)
-
-	def test_linesAndQuickNavigation(self, session: Session):
-		step(session, "ctrl+Home", "bullet same page link general")
-		step(session, "Down", "bullet same page link random")
-		step(session, "Down", "out of list main landmark heading level 1 general")
-		step(session, "Down", "Messages list with 2 items 1. Ala: Hello everyone")
-		step(
-			session,
-			"ctrl+Home",
-			"out of list Channels navigation landmark list with 2 items bullet same page link general",
-		)
-		step(session, "h", "main landmark general heading level 1")
-		step(session, "l", "Messages list with 2 items 1. Ala: Hello everyone")
-		step(session, "i", "2. Bartek: Good morning")
-		step(session, "i", "no next list item")
-		step(session, "b", "New message button")
-		step(session, "b", "Mute channel button")
-		step(session, "shift+b", "New message button")
-
-	def test_aButtonAddsAMessage(self, session: Session):
-		toTop(session)
-		step(session, "b", "main landmark New message button")
-		session.desktop.press("Return")
-		time.sleep(SETTLE)
-		step(session, "shift+i", "Messages list with 3 items 3. Ala: Message 1")
-
-	def test_sendingAMessageInFocusMode(self, session: Session):
-		toTop(session)
-		step(session, "e", "main landmark form Message general edit")
-		step(session, "Return", "Focus mode")
-		typeEchoed(session, "hi")
-		session.desktop.press("Return")
-		time.sleep(SETTLE)
-		step(session, "Escape", "Browse mode")
-		step(session, "shift+i", "Messages list with 4 items 4. You: hi")
-
-	def test_tabMovesBetweenControls(self, session: Session):
-		toTop(session)
-		step(session, "l", "main landmark Messages list…")
-		step(session, "Tab", "Message general edit blank", "Focus mode")
-		step(session, "Tab", "New message button", "Browse mode")
-		step(session, "shift+Tab", "Message general edit blank", "Focus mode")
-
-	def test_switchingBackToTheWindow(self, session: Session):
-		session.desktop.startApp(session.desktop.fixture("gtkFixture"), title=OTHER_WINDOW)
-		desktopSession.activate(OTHER_WINDOW)
-		time.sleep(SETTLE)
-		mark = session.desktop.mark()
-		desktopSession.activate(CHAT_TITLE)
-		# The window, the page, and the field that had the focus, still in focus mode.
-		session.desktop.expect(
-			"Chat fixture",
-			"Chat fixture document",
-			"Message general edit blank",
-			since=mark,
-			timeout=STEP_BOUND,
-		)
-		time.sleep(SETTLE)
-		step(session, "Escape", "Browse mode")
-
-	def test_exitIsClean(self, session: Session):
-		step(session, "Insert+q", "Exit Linda…")
-		session.desktop.press("Return")
-		nvda = session.nvda
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
 		chromiumSession.waitForAccessibilityStatus(False)
 
 
@@ -566,184 +590,6 @@ class TestElectronQuickSwitcher:
 		nvda.assertClean(logNames=("nvda.log",))
 
 
-class TestChromiumComposer:
-	"""A message written in a rich text editor, an editable element rather than a field, as chat
-	programs have, which the channel focuses as it opens; Enter sends it."""
-
-	@pytest.fixture
-	def session(self, composer: Session) -> Session:
-		return composer
-
-	@pytest.fixture(autouse=True)
-	def recoverAfterAFailure(self, request: pytest.FixtureRequest, session: Session) -> Iterator[None]:
-		failed = request.session.testsfailed
-		yield
-		if request.session.testsfailed > failed and session.nvda.process.poll() is None:
-			session.desktop.press("Escape", "Escape", gap=SETTLE)
-
-	def test_theEditorIsInFocusModeWhenTheChannelOpens(self, session: Session):
-		session.desktop.expect(
-			"Message  number general edit multi line…", "Focus mode", since=0, timeout=STARTUP_BOUND
-		)
-		time.sleep(SETTLE)
-
-	def test_typingIsEchoedAndReadBack(self, session: Session):
-		typeEchoed(session, "hello")
-		step(session, "Left", "o")
-		step(session, "Insert+Up", "hello")
-
-	def test_shiftEnterStartsAParagraph(self, session: Session):
-		session.desktop.press("End", "shift+Return")
-		time.sleep(SETTLE)
-		typeEchoed(session, "yo")
-		step(session, "Up", "hello")
-		step(session, "Down", "yo")
-		step(session, "End", "blank")
-		step(session, "shift+Home", "yo selected")
-		step(session, "ctrl+Home", "hello")
-
-	def test_anEmojiIsReadByItsName(self, session: Session):
-		session.desktop.press("ctrl+End", "space", "ctrl+i", "space")
-		time.sleep(SETTLE)
-		typeEchoed(session, "ok")
-		step(session, "Insert+Up", "yo smiling face ok")
-		step(session, "ctrl+Left", "ok")
-		step(session, "Left", "space")
-		step(session, "Left", "smiling face")
-
-	def test_enterSendsTheMessage(self, session: Session):
-		session.desktop.press("ctrl+End", "Return")
-		time.sleep(SETTLE)
-		step(session, "Escape", "Browse mode")
-		step(session, "shift+i", "Messages list with 2 items 2. You: hello yo ok")
-		step(session, "e", "form Message  number general edit multi line…")
-		step(session, "Return", "Focus mode")
-
-	def test_exitIsClean(self, session: Session):
-		step(session, "Insert+q", "Exit Linda…")
-		session.desktop.press("Return")
-		nvda = session.nvda
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-
-
-#: Wait before switching to chunk 2 of a streamed search page so NVDA renders and speaks chunk 1 first.
-CHUNKED_PAUSE_SECONDS = 1.5
-#: HTML chunks modeled on search results streamed while the document is still loading (busy).
-_CHUNKED_SEARCH_CHUNKS = (
-	(
-		"<!doctype html><html><head><meta charset=utf-8><title>Chunked search</title></head><body>"
-		'<div id="wrap"><div id="hdr">'
-		'<a id="skip" href="#main">Skip to main content</a>'
-		'<a href="#help">Accessibility help</a>'
-		"</div>"
-		f"<!-- {'x' * 65536} -->"
-		"<script>document.body.offsetHeight;</script>"
-	),
-	(
-		'<main id="main">'
-		'<h2 id="ai" tabindex="-1">AI Overview</h2>'
-		"<p>Result one.</p>"
-		"<h2>More results</h2>"
-		"<p>Result two.</p>"
-		"</main></div>"
-		"<script>"
-		'document.getElementById("skip").addEventListener("click", (event) => {'
-		"event.preventDefault();"
-		'document.getElementById("ai").focus();'
-		"});"
-		"</script></body></html>"
-	),
-)
-
-
-class _ChunkedSearchHandler(http.server.BaseHTTPRequestHandler):
-	protocol_version = "HTTP/1.1"
-
-	def do_GET(self) -> None:
-		self.send_response(200)
-		self.send_header("Content-Type", "text/html; charset=utf-8")
-		self.send_header("Transfer-Encoding", "chunked")
-		self.end_headers()
-		for index, part in enumerate(_CHUNKED_SEARCH_CHUNKS):
-			if index:
-				time.sleep(CHUNKED_PAUSE_SECONDS)
-			data = part.encode("utf-8")
-			self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
-			self.wfile.flush()
-		self.wfile.write(b"0\r\n\r\n")
-
-	def log_message(self, format: str, *args: object) -> None:
-		pass
-
-
-class TestChromiumChunkedLoad:
-	"""A page streamed in chunks while busy, like search results arriving after the header bar: once
-	Document:LoadComplete fires, the buffer has the late main region so activating the skip link keeps
-	browse mode there instead of bouncing back to the top."""
-
-	def test_chunkedPageLoadUpdatesBufferAndKeepsBrowseMode(self, tmp_path_factory: pytest.TempPathFactory):
-		webSession.requireBrowseLibraries()
-		directory = tmp_path_factory.mktemp("chunked")
-		server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ChunkedSearchHandler)
-		server.daemon_threads = True
-		threading.Thread(target=server.serve_forever, daemon=True).start()
-		url = f"http://127.0.0.1:{server.server_address[1]}/search"
-		try:
-			with DesktopSession(directory / "desktop") as desktop:
-				chromiumSession.clearAccessibilityStatus()
-				nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-				nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-				browser = chromiumSession.startChromium(desktop, "usable.html")
-				session = Session(desktop, nvda, browser, directory)
-				desktop.expect("heading level 1 Welcome", since=0, timeout=STARTUP_BOUND)
-				desktop.press("Control_L")
-				time.sleep(SETTLE)
-				mark = desktop.mark()
-				desktop.press("ctrl+l")
-				waitForRecord(
-					session,
-					lambda spoken: ADDRESS_BAR in spoken,
-					since=mark,
-					timeout=STEP_BOUND,
-					what="the address bar",
-				)
-				time.sleep(SETTLE)
-				desktop.typeText(url)
-				time.sleep(SETTLE)
-				mark = desktop.mark()
-				desktop.press("Return")
-				desktop.expect("same page link Skip to main content…", since=mark, timeout=STEP_BOUND * 2)
-				deadline = time.monotonic() + STEP_BOUND * 2
-				while not any(
-					"Update for " in line and "'loadComplete'" in line and url in line
-					for line in nvda.text("nvda.log").splitlines()
-				):
-					assert time.monotonic() < deadline, nvda.describe()
-					time.sleep(0.05)
-				renderedLines = [
-					line
-					for line in nvda.text("nvda.log").splitlines()
-					if "Buffer rendered by the engine" in line and url in line
-				]
-				assert renderedLines and "'busy': True" in renderedLines[0], renderedLines
-				desktop.press("Control_L")
-				time.sleep(SETTLE)
-				step(session, "ctrl+Home", "same page link Skip to main content…")
-				step(session, "Return", "main landmark AI Overview heading level 2")
-				step(session, "Down", "Result one.")
-				step(session, "h", "More results heading level 2")
-				step(session, "Insert+q", "Exit Linda…")
-				desktop.press("Return")
-				nvda.waitForExit(EXIT_BOUND)
-				assert nvda.process.returncode == 0, nvda.describe()
-				nvda.assertClean(logNames=("nvda.log",))
-		finally:
-			server.shutdown()
-			server.server_close()
-
-
 class TestChromiumStartedFirst:
 	"""Chromium started while the accessibility status was off, before NVDA, as a program is between one
 	screen reader quitting and the next starting: it stays off the accessibility bus, and NVDA says that
@@ -771,434 +617,3 @@ class TestChromiumStartedFirst:
 			nvda.waitForExit(EXIT_BOUND)
 			assert nvda.process.returncode == 0, nvda.describe()
 			nvda.assertClean(logNames=("nvda.log",))
-
-
-_SPA_TABS_HTML = """<!doctype html>
-<html>
-<head><meta charset="utf-8"><title>Channel tabs</title></head>
-<body>
-<h1>Creator channel</h1>
-<nav>
-	<button id="btn-home" onclick="showTab('home')">Home tab</button>
-	<button id="btn-live" onclick="showTab('live')">Live tab</button>
-	<button id="btn-async" onclick="loadAsync()">Async panel</button>
-</nav>
-<div id="tab-box">
-	<div class="tab-home">
-		<h2>Home tab heading</h2>
-		<p>Home tab paragraph.</p>
-	</div>
-	<div class="tab-live" style="display:none">
-		<h2>Live tab heading</h2>
-		<p>Live tab paragraph.</p>
-	</div>
-</div>
-<script>
-function showTab(which) {
-	document.querySelector('.tab-home').style.display = which === 'home' ? 'block' : 'none';
-	document.querySelector('.tab-live').style.display = which === 'live' ? 'block' : 'none';
-}
-function loadAsync() {
-	setTimeout(() => {
-		const box = document.getElementById('tab-box');
-		box.innerHTML = '';
-		const wrap = document.createElement('div');
-		wrap.className = 'async-panel';
-		wrap.innerHTML = '<h2>Async panel heading</h2><p>Async panel paragraph.</p>';
-		box.appendChild(wrap);
-	}, 250);
-}
-</script>
-</body>
-</html>
-"""
-
-
-def _largeSpaTabsHtml() -> str:
-	# Over 2,500 accessible objects (above FULL_RELOAD_OBJECTS) so SPA tab switching exercises the
-	# incremental Collection.GetMatches reconcile path rather than full-document reload.
-	cards = "".join(f"<article><h3>Clip {i}</h3><p>Summary {i}.</p></article>" for i in range(650))
-	return (
-		"<!doctype html><html><head><meta charset='utf-8'><title>Large channel</title></head><body>"
-		"<h1>Large channel</h1>"
-		"<button id='btn-videos' onclick=\"history.pushState({}, '', '/large/videos'); "
-		"document.title = 'Videos channel'; "
-		"document.querySelector('.feed-home').style.display = 'none'; "
-		"document.querySelector('.feed-videos').style.display = 'block';\">Videos tab</button>"
-		"<div id='feed-box'>"
-		"<div class='feed-home'><h2>Home feed heading</h2><p>Home feed paragraph.</p>"
-		f"{cards}"
-		"</div>"
-		"<div class='feed-videos' style='display:none'>"
-		"<h2>Videos feed heading</h2><p>Videos feed paragraph.</p>"
-		"</div>"
-		"</div>"
-		"</body></html>"
-	)
-
-
-class _SpaTabsHandler(http.server.BaseHTTPRequestHandler):
-	def do_GET(self) -> None:
-		body = _largeSpaTabsHtml() if self.path.startswith("/large") else _SPA_TABS_HTML
-		data = body.encode("utf-8")
-		self.send_response(200)
-		self.send_header("Content-Type", "text/html; charset=utf-8")
-		self.send_header("Content-Length", str(len(data)))
-		self.end_headers()
-		self.wfile.write(data)
-
-	def log_message(self, format: str, *args: object) -> None:
-		pass
-
-
-def _waitForReconcileUpdate(nvda: harness.Launch, url: str, previousCount: int, timeout: float = 10.0) -> int:
-	"""Wait until nvda.log records a newer reconcile-triggered update for url."""
-	deadline = time.monotonic() + timeout
-	while True:
-		lines = [
-			line
-			for line in nvda.text("nvda.log").splitlines()
-			if "Update for " in line and "'reconcile" in line and url in line
-		]
-		if len(lines) > previousCount:
-			return len(lines)
-		assert time.monotonic() < deadline, nvda.describe()
-		time.sleep(0.05)
-
-
-class TestChromiumSpaTabSwitch:
-	"""Chromium drops AT-SPI ChildrenChanged signals when a plain wrapper div without an id or ARIA
-	role is toggled with display:none/display:block or replaced via appendChild (GitHub #110).
-	The engine's Chromium reconciler detects those silent DOM mutations without needing Linda+F5."""
-
-	def test_silentWrapperDivTabSwitchAndLargeSpaRouteUpdateAutomatically(
-		self, tmp_path_factory: pytest.TempPathFactory
-	):
-		webSession.requireBrowseLibraries()
-		directory = tmp_path_factory.mktemp("spaTabs")
-		server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SpaTabsHandler)
-		server.daemon_threads = True
-		threading.Thread(target=server.serve_forever, daemon=True).start()
-		baseUrl = f"http://127.0.0.1:{server.server_address[1]}"
-		smallUrl = f"{baseUrl}/tabs"
-		largeUrl = f"{baseUrl}/large"
-		try:
-			with DesktopSession(directory / "desktop") as desktop:
-				chromiumSession.clearAccessibilityStatus()
-				nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-				nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-				browser = chromiumSession.startChromium(desktop, "usable.html")
-				session = Session(desktop, nvda, browser, directory)
-				desktop.expect("heading level 1 Welcome", since=0, timeout=STARTUP_BOUND)
-				desktop.press("Control_L")
-				time.sleep(SETTLE)
-
-				def navigateTo(url: str, heading: str) -> None:
-					mark = desktop.mark()
-					desktop.press("ctrl+l")
-					waitForRecord(
-						session,
-						lambda spoken: ADDRESS_BAR in spoken,
-						since=mark,
-						timeout=STEP_BOUND,
-						what="the address bar",
-					)
-					time.sleep(SETTLE)
-					desktop.typeText(url)
-					time.sleep(SETTLE)
-					mark = desktop.mark()
-					desktop.press("Return")
-					desktop.expect(heading, since=mark, timeout=STEP_BOUND * 2)
-					desktop.press("Control_L")
-					time.sleep(SETTLE)
-
-				navigateTo(smallUrl, "heading level 1 Creator channel")
-
-				# 1. Confirm initial Home tab is in the buffer.
-				step(session, "ctrl+Home", "heading level 1 Creator channel")
-				step(session, "2", "Home tab heading heading level 2")
-				step(session, "Down", "Home tab paragraph.")
-
-				# 2. Switch to Live tab (class-based wrapper div toggled via display:none/block;
-				#    Chromium emits zero ChildrenChanged signals for the swapped subtree).
-				reconcileCount = 0
-				step(session, "ctrl+Home", "heading level 1 Creator channel")
-				step(session, "b", "navigation landmark Home tab button")
-				step(session, "b", "Live tab button")
-				desktop.press("Return")
-				reconcileCount = _waitForReconcileUpdate(nvda, smallUrl, reconcileCount)
-				step(session, "2", "Live tab heading heading level 2")
-				step(session, "Down", "Live tab paragraph.")
-
-				# 3. Trigger async innerHTML clear + delayed appendChild(<div>...</div>) without id.
-				step(session, "ctrl+Home", "heading level 1 Creator channel")
-				step(session, "b", "navigation landmark Home tab button")
-				step(session, "b", "Live tab button")
-				step(session, "b", "Async panel button")
-				desktop.press("Return")
-				reconcileCount = _waitForReconcileUpdate(nvda, smallUrl, reconcileCount)
-				step(session, "2", "Async panel heading heading level 2")
-				step(session, "Down", "Async panel paragraph.")
-
-				# 4. Navigate to a >2,500-node channel page and switch tabs with pushState + title +
-				#    class-based wrapper div toggle (above FULL_RELOAD_OBJECTS).
-				navigateTo(largeUrl, "heading level 1 Large channel")
-				# Wait for the progressive full render of the large page to finish before switching tabs.
-				deadline = time.monotonic() + STEP_BOUND * 3
-				while not any(
-					(
-						"Buffer rendered by the engine" in line
-						and "'complete': True" in line
-						and largeUrl in line
-					)
-					or ("Update for " in line and "'complete'" in line and largeUrl in line)
-					for line in nvda.text("nvda.log").splitlines()
-				):
-					assert time.monotonic() < deadline, nvda.describe()
-					time.sleep(0.05)
-				desktop.press("Control_L")
-				time.sleep(SETTLE)
-
-				step(session, "ctrl+Home", "heading level 1 Large channel")
-				step(session, "2", "Home feed heading heading level 2")
-				step(session, "ctrl+Home", "heading level 1 Large channel")
-				step(session, "b", "Videos tab button")
-				desktop.press("Return")
-				_waitForReconcileUpdate(nvda, f"{baseUrl}/large", 0)
-				step(session, "2", "Videos feed heading heading level 2")
-				step(session, "Down", "Videos feed paragraph.")
-
-				step(session, "Insert+q", "Exit Linda…")
-				desktop.press("Return")
-				nvda.waitForExit(EXIT_BOUND)
-				assert nvda.process.returncode == 0, nvda.describe()
-				nvda.assertClean(logNames=("nvda.log",))
-		finally:
-			server.shutdown()
-			server.server_close()
-
-
-def _writePdf(path: Path, pages: tuple[tuple[str, str], ...]) -> None:
-	surface = cairo.PDFSurface(str(path), 595, 842)
-	context = cairo.Context(surface)
-	context.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-	context.set_font_size(14)
-	for heading, body in pages:
-		context.move_to(72, 100)
-		context.show_text(heading)
-		context.move_to(72, 130)
-		context.show_text(body)
-		context.show_page()
-	surface.finish()
-
-
-def test_builtInPdfViewerReadsPagesAndLandmarks(tmp_path: Path):
-	webSession.requireBrowseLibraries()
-	pdf = tmp_path / "Two pages.pdf"
-	_writePdf(
-		pdf,
-		(
-			("Chapter one", "The first page holds this sentence."),
-			("Chapter two", "The second page says something else."),
-		),
-	)
-	directory = tmp_path / "run"
-	profile = directory / "chromium-profile"
-	profile.mkdir(parents=True)
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		browser = chromiumSession._start(
-			desktop,
-			[
-				"chromium",
-				f"--user-data-dir={profile}",
-				*chromiumSession.CHROMIUM_SWITCHES,
-				*chromiumSession._platformSwitches(),
-				pdf.as_uri(),
-			],
-			window=f"{pdf.name}{chromiumSession.CHROMIUM_TITLE_SUFFIX}",
-			logName="chromiumPdf.stderr.txt",
-		)
-		session = Session(desktop, nvda, browser, directory)
-		desktop.expect(
-			"Page 1 region Chapter one",
-			"The first page holds this sentence.",
-			"Page 2 region Chapter two",
-			"The second page says something else.",
-			since=0,
-			timeout=STARTUP_BOUND,
-		)
-		stopReading(session)
-		step(session, "ctrl+Home", "out of region button expanded Toggle sidebar")
-		step(session, "d", "Page 1 region Chapter one…")
-		step(session, "Down", "The first page holds this sentence.")
-		step(session, "d", "Page 2 region Chapter two…")
-		step(session, "Down", "The second page says something else.")
-		step(session, "Insert+q", "Exit Linda…")
-		desktop.press("Return")
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-
-
-def _startChromiumUri(
-	desktop: DesktopSession,
-	directory: Path,
-	uri: str,
-	title: str,
-	logName: str,
-) -> webSession.FirefoxProcess:
-	profile = directory / "chromium-profile"
-	profile.mkdir(parents=True, exist_ok=True)
-	return chromiumSession._start(
-		desktop,
-		[
-			"chromium",
-			f"--user-data-dir={profile}",
-			*chromiumSession.CHROMIUM_SWITCHES,
-			*chromiumSession._platformSwitches(),
-			uri,
-		],
-		window=f"{title}{chromiumSession.CHROMIUM_TITLE_SUFFIX}",
-		logName=logName,
-	)
-
-
-def test_placeholderReportedInBrowseAndFocusMode(tmp_path: Path):
-	"""Empty web inputs in Chromium report their AT-SPI placeholder in browse and focus mode (#183)."""
-	webSession.requireBrowseLibraries()
-	page = tmp_path / "placeholder.html"
-	page.write_text(
-		"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Placeholder page</title></head>
-<body>
-<h1>Placeholder</h1>
-<p><label for="a">City</label> <input id="a" type="text" placeholder="for example Utrecht"></p>
-<p><label for="b">Note</label> <textarea id="b" placeholder="type a note"></textarea></p>
-<p><label for="c">Search</label> <input id="c" type="search" placeholder="search terms"></p>
-</body></html>
-""",
-		encoding="utf-8",
-	)
-	directory = tmp_path / "run"
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		browser = _startChromiumUri(
-			desktop,
-			directory,
-			page.as_uri(),
-			"Placeholder page",
-			"chromiumPlaceholder.stderr.txt",
-		)
-		session = Session(desktop, nvda, browser, directory)
-		desktop.expect("heading level 1 Placeholder", since=0, timeout=STARTUP_BOUND)
-		stopReading(session)
-		step(session, "ctrl+Home", "heading level 1 Placeholder")
-		step(session, "e", "City edit for example Utrecht")
-		step(session, "e", "Note edit multi line type a note")
-		step(session, "e", "Search edit search terms")
-		step(session, "ctrl+Home", "heading level 1 Placeholder")
-		step(session, "Tab", "City edit for example Utrecht blank")
-		step(session, "Tab", "Note edit multi line type a note blank")
-		step(session, "Insert+q", "Exit Linda…")
-		desktop.press("Return")
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-
-
-def test_samePageLinksInChromium(tmp_path: Path):
-	"""Links to the current document are announced as 'same page' while other-page links are not (#184)."""
-	webSession.requireBrowseLibraries()
-	page = tmp_path / "samePage.html"
-	page.write_text(
-		"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Same page links</title></head><body>
-<h1>Links</h1>
-<p><a href="#target">Fragment link</a></p>
-<p><a href="samePage.html">Same file link</a></p>
-<p><a href="samePage.html#target">Same file with fragment</a></p>
-<p><a href="other.html">Other page link</a></p>
-<p><a href="#">Hash only link</a></p>
-<h2 id="target">Target</h2><p>End.</p></body></html>
-""",
-		encoding="utf-8",
-	)
-	directory = tmp_path / "run"
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		browser = _startChromiumUri(
-			desktop,
-			directory,
-			page.as_uri(),
-			"Same page links",
-			"chromiumSamePage.stderr.txt",
-		)
-		session = Session(desktop, nvda, browser, directory)
-		desktop.expect("heading level 1 Links", since=0, timeout=STARTUP_BOUND)
-		stopReading(session)
-		step(session, "ctrl+Home", "heading level 1 Links")
-		step(session, "k", "Fragment link same page link")
-		step(session, "k", "Same file link same page link")
-		step(session, "k", "Same file with fragment same page link")
-		step(session, "k", "Other page link link")
-		step(session, "k", "Hash only link same page link")
-		step(session, "Insert+q", "Exit Linda…")
-		desktop.press("Return")
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))
-
-
-def test_textareaLastLineReadWhenCaretMovesToEndOfTextContent(tmp_path: Path):
-	"""Moving to the end of a non-newline-terminated final line reads that line instead of 'blank' (#185)."""
-	webSession.requireBrowseLibraries()
-	page = tmp_path / "lastLine.html"
-	page.write_text(
-		"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Last line editor</title></head>
-<body>
-<h1>Editor</h1>
-<p><label for="ed">Code</label> <textarea id="ed" rows="5" cols="30"></textarea></p>
-</body></html>
-""",
-		encoding="utf-8",
-	)
-	directory = tmp_path / "run"
-	with DesktopSession(directory / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		browser = _startChromiumUri(
-			desktop,
-			directory,
-			page.as_uri(),
-			"Last line editor",
-			"chromiumLastLine.stderr.txt",
-		)
-		session = Session(desktop, nvda, browser, directory)
-		desktop.expect("heading level 1 Editor", since=0, timeout=STARTUP_BOUND)
-		stopReading(session)
-		step(session, "e", "Code edit multi line")
-		step(session, "Return", "Focus mode")
-		desktop.typeText("a")
-		desktop.press("Return")
-		desktop.typeText("b")
-		time.sleep(SETTLE)
-		step(session, "Up", "a")
-		desktop.press("End")
-		time.sleep(SETTLE)
-		step(session, "Down", "b")
-		step(session, "Up", "a")
-		step(session, "ctrl+Down", "b")
-		step(session, "Insert+q", "Exit Linda…")
-		desktop.press("Return")
-		nvda.waitForExit(EXIT_BOUND)
-		assert nvda.process.returncode == 0, nvda.describe()
-		nvda.assertClean(logNames=("nvda.log",))

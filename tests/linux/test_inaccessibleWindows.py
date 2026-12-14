@@ -4,6 +4,15 @@ found no active window on the bus, and a second later said "Desktop desktop pane
 
 fixtures/apps/plainX11Window.py is such a window: python-xlib alone, no toolkit.
 
+A window hidden to the system tray that still says it is active, as Chromium and Electron keep saying
+of Bitwarden's window once it is minimized to the tray, is not taken for the active one. Whenever Linda
+has no window it knows to be active, as when the window gone to says nothing of itself, it asks every
+application for the window that is active, and took the first that said so: the hidden window, when its
+program is asked first, which pulled the focus into a program not on the screen. On X11 the X server
+says which window is active; a frame of another program that says it is active is not.
+fixtures/apps/trayWindow.py hides its window as Chromium does, and fixtures/globalPlugins/staleActive.py
+makes it go on saying it is active.
+
 LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_inaccessibleWindows.py
 """
 
@@ -21,6 +30,8 @@ STARTUP_BOUND = 60.0
 GTK3 = "Fixture window"
 PLAYER = "Plain player"
 SECOND = "Second player"
+#: The title of the window hidden to the tray.
+HIDDEN = "Tray app"
 DESKTOP = "Desktop desktop pane"
 #: Seconds after a switch by which Linda has looked for the active window for the last time, and would
 #: have said the desktop.
@@ -134,6 +145,35 @@ def test_closingTheLastWindowLeavesTheDesktop(tmp_path: Path):
 		player.stdin.flush()
 		player.wait(5)
 		desktop.expect(DESKTOP, since=mark, timeout=SETTLE + 3)
+		desktop.close()
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+def test_aWindowHiddenToTheTrayIsNotTakenForTheActiveOne(tmp_path: Path):
+	"""The program whose window is hidden to the tray, still saying it is active, is the first on the bus,
+	asked first, as Bitwarden is when it was started before the program in front; switching between a
+	window on the bus and one with nothing on it lands in the window gone to."""
+	with DesktopSession(tmp_path / "desktop") as desktop:
+		tray = desktop.startApp(desktop.fixture("trayWindow"), title=HIDDEN)
+		assert tray.stdout.readline() == "ready\n"
+		tray.stdin.write("hide\n")
+		tray.stdin.flush()
+		assert tray.stdout.readline() == "hidden\n"
+		gtk3 = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK3)
+		assert gtk3.stdout.readline() == "ready\n"
+		startPlainWindow(desktop, PLAYER)
+		desktopSession.activate(GTK3)
+		nvda = desktop.startNVDA(SESSION_CONFIG, env={"LINDA_STALE_ACTIVE": HIDDEN})
+		desktop.expect(GTK3, since=0, timeout=STARTUP_BOUND)
+		time.sleep(SETTLE)
+		switchTo(desktop, PLAYER, PLAYER)
+		switchTo(desktop, GTK3, GTK3)
+		mark = desktop.mark()
+		desktop.press("alt+Tab")
+		desktop.expect(PLAYER, since=mark)
+		time.sleep(SETTLE)
+		assert not [text for text in desktop.spokenSince(0) if HIDDEN in text], desktop.spokenSince(0)
 		desktop.close()
 		assert nvda.process.returncode == 0, nvda.describe()
 		nvda.assertClean(logNames=("nvda.log",))

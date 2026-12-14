@@ -232,7 +232,18 @@ def main() -> None:
 		help="the languages to build the documentation in, separated by commas, or all, the default",
 	)
 	parser.add_argument("--stamp", type=Path, help="a file to touch once everything is written")
+	parser.add_argument(
+		"--dist",
+		action="store_true",
+		help=(
+			"as meson dist's script: write the documentation in every language under user_docs-built in"
+			" the tarball's tree, MESON_DIST_ROOT, which the build of the tarball then installs"
+		),
+	)
 	args = parser.parse_args()
+	if args.dist:
+		args.docs_out = Path(os.environ["MESON_DIST_ROOT"]) / "user_docs-built"
+		args.doc_languages = "all"
 	languages = None if args.doc_languages == "all" else set(args.doc_languages.split(","))
 	built, total = buildDocs(args.docs_out.resolve() if args.docs_out else userDocsDir, languages)
 	print(f"documents: {built} built, {total - built} already current")

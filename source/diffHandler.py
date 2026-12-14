@@ -4,12 +4,17 @@
 # See the file COPYING for more details.
 
 import config  # noqa: I001
-import fast_diff_match_patch
 from abc import abstractmethod
 from baseObject import AutoPropertyObject
 from difflib import ndiff
 from logHandler import log
 from textInfos import TextInfo, UNIT_LINE
+
+try:
+	import fast_diff_match_patch
+except ImportError:
+	# Linda: a distribution may not package it, and difflib then diffs whatever the setting asks for.
+	fast_diff_match_patch = None
 
 
 class DiffAlgo(AutoPropertyObject):
@@ -119,6 +124,8 @@ def prefer_dmp():
 	DMP is new and can be explicitly disabled by a user setting. If config
 	does not allow DMP, this function returns a Difflib instance instead.
 	"""
+	if fast_diff_match_patch is None:
+		return _difflib
 	return _difflib if config.conf["terminals"]["diffAlgo"] == "difflib" else _dmp
 
 
@@ -128,6 +135,8 @@ def prefer_difflib():
 	Difflib can be explicitly disabled by a user setting. If config
 	does not allow Difflib, this function returns a DMP instance instead.
 	"""
+	if fast_diff_match_patch is None:
+		return _difflib
 	return _dmp if config.conf["terminals"]["diffAlgo"] == "dmp" else _difflib
 
 

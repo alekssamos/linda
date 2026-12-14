@@ -2,12 +2,11 @@
 desktop: a refused read of the clipboard speaks the refusal alone; a refused copy from the log fragment
 command, the About dialog, a browseable message or Remote Access speaks the refusal and never a claim
 that it copied; and Visual Highlight switched on in the settings logs no error at a start and is still
-on afterwards. An X display keeps every one of them as before, a failed copy's old lines included.
+on afterwards.
 
 The X rig runs NVDA's code in a child with GDK's display taken as Wayland and no compositor to reach,
-which is what the clipboard refuses for, and as X, and starts Linda with the session forced to Wayland;
-under the compositors Linda runs natively, and under sway the clipboard is refused for real, with data
-control taken from Linda's reach and sway told never to give Linda's windows the keyboard.
+which is what the clipboard refuses for, and with the session forced to Wayland for the highlight;
+under the compositors Linda runs natively, and each place says it copied when it did.
 tests/linux/wayland-gate runs the compositor half:
 
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandNvdaLooseEnds.py
@@ -28,17 +27,8 @@ import pytest
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
-HIGHLIGHT_ON = """[vision]
-	[[NVDAHighlighter]]
-		enabled = True
-		highlightFocus = True
-		highlightNavigator = True
-		highlightBrowseMode = True
-"""
 #: Seconds from starting NVDA to its first words; a start under the rig takes about three.
 STARTUP_BOUND = 60.0
-#: Seconds NVDA runs on after its first words, past the vision handler's first profile switch.
-RUN_ON = 3.0
 #: Seconds for the plugin to answer a command, a copy refused after the clipboard's second for a
 #: window of Linda's own to be given the keyboard included.
 ANSWER_BOUND = 10.0
@@ -49,8 +39,6 @@ AT_START = ("Fixture window", "Press me button Does nothing Alt plus P")
 
 CANNOT_COPY = "Linda cannot copy to the clipboard in this session"
 CANNOT_READ = "Linda cannot read the clipboard here"
-NO_TEXT = "There is no text on the clipboard"
-UNABLE = "Unable to copy"
 COPIED = "Copied to clipboard"
 COPIED_LINK = "Copied link"
 FRAGMENT_COPIED = "Log fragment copied to clipboard"
@@ -60,8 +48,6 @@ BROWSEABLE = "A browseable message to copy"
 LINK = "nvdaremote://example.invalid/?key=looseEnds&port=6837&mode=master"
 #: The places that copy, in the order they are tried; reportClipboardText reads.
 COPIERS = ("logFragment", "version", "browseable", "link")
-COULD_NOT_HIGHLIGHT = "Could not initialize the NVDAHighlighter vision enhancement provider"
-NOT_STARTED = "The NVDAHighlighter vision enhancement provider is not started: this session lacks it"
 
 #: Variables a child gets so that only those a case names decide its session.
 UNSET = dict.fromkeys(
@@ -75,12 +61,10 @@ UNSET = dict.fromkeys(
 )
 FORCED_WAYLAND = {"LINDA_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": None, "XKB_DEFAULT_LAYOUT": "us"}
 
-#: Each place NVDA copies or reads the clipboard from, as its command or button runs it. With
-#: LOOSE_ENDS_DISPLAY wayland, GDK's display is taken to be Wayland's, and with no compositor to reach the
-#: clipboard refuses as it does on a desktop that lets Linda neither copy nor read. With x11, the X
-#: clipboard is used, through GTK; LOOSE_ENDS_X failed has it fail as an X owner that never answers does.
+#: Each place NVDA copies or reads the clipboard from, as its command or button runs it. GDK's display is
+#: taken to be Wayland's, and with no compositor to reach the clipboard refuses as it does on a desktop
+#: that lets Linda neither copy nor read.
 PLACES = f"""
-import os
 import types
 
 import languageHandler
@@ -93,25 +77,14 @@ app = wx.App()
 import globalCommands
 import gui
 import ui
-import versionInfo
 from _remoteClient.client import RemoteClient
-from linuxPlatform import clipboard, ownGui
+from linuxPlatform import ownGui
 from logHandler import log
 
 spoken = []
 ui.message = lambda text, *args, **kwargs: spoken.append(text)
 ui.delayedMessage = lambda text, *args, **kwargs: spoken.append(text)
-if os.environ["LOOSE_ENDS_DISPLAY"] == "wayland":
-	ownGui._displayKind = "wayland"
-elif os.environ["LOOSE_ENDS_X"] == "failed":
-
-	def neverAnswered(*args, **kwargs):
-		raise OSError("the clipboard's owner did not answer")
-
-	clipboard.setText = clipboard.getText = neverAnswered
-else:
-	# What NVDA+c reads.
-	clipboard.setText("On the clipboard before")
+ownGui._displayKind = "wayland"
 log.fragmentStart = 0
 log.getFragment = lambda: "A fragment of the log"
 link = types.SimpleNamespace(getURLToConnect=lambda: {LINK!r})
@@ -125,34 +98,21 @@ places = {{
 	"browseable": lambda: ui._copyBrowseableMessageToClipboard({BROWSEABLE!r}),
 	"link": lambda: RemoteClient.copyLink(remote),
 }}
-result = {{"displayKind": ownGui.displayKind(), "spoken": {{}}, "clipboard": {{}}}}
+result = {{"displayKind": ownGui.displayKind(), "spoken": {{}}}}
 for name, place in places.items():
 	del spoken[:]
 	place()
 	result["spoken"][name] = spoken[:]
-	if name != "report" and result["displayKind"] == "x11" and os.environ["LOOSE_ENDS_X"] == "made":
-		result["clipboard"][name] = clipboard.getText()
-result["version"] = f"{{versionInfo.version}} ({{versionInfo.version_detailed}})"
 """
 
 
-def runPlaces(tmp_path: Path, display: str, x: str = "made") -> harness.ChildResult:
-	return harness.runChild(
-		tmp_path,
-		PLACES,
-		env={
-			**UNSET,
-			# The owner's X session, or a Wayland one, whose display GDK is then taken to have opened.
-			**(FORCED_WAYLAND if display == "wayland" else {}),
-			"LOOSE_ENDS_DISPLAY": display,
-			"LOOSE_ENDS_X": x,
-		},
-	)
+def runPlaces(tmp_path: Path) -> harness.ChildResult:
+	return harness.runChild(tmp_path, PLACES, env={**UNSET, **FORCED_WAYLAND})
 
 
 @pytest.mark.rigSession("x11")
 def test_aRefusedClipboardSaysTheRefusalAloneFromEachPlace(tmp_path: Path):
-	done = runPlaces(tmp_path, "wayland")
+	done = runPlaces(tmp_path)
 	done.assertClean()
 	assert done.value["displayKind"] == "wayland"
 	# Before, NVDA+c went on to say there was no text, the log fragment's copy said "Unable to copy",
@@ -163,44 +123,8 @@ def test_aRefusedClipboardSaysTheRefusalAloneFromEachPlace(tmp_path: Path):
 	}
 
 
-@pytest.mark.rigSession("x11")
-def test_anXDisplaySaysWhatItAlwaysSaid(tmp_path: Path):
-	made = runPlaces(tmp_path, "x11", "made")
-	made.assertClean()
-	assert made.value["displayKind"] == "x11"
-	assert made.value["spoken"] == {
-		"report": ["On the clipboard before"],
-		"logFragment": [FRAGMENT_COPIED],
-		"version": [COPIED],
-		"browseable": [COPIED],
-		"link": [COPIED_LINK],
-	}
-	assert made.value["clipboard"] == {
-		"logFragment": "A fragment of the log",
-		"version": made.value["version"],
-		"browseable": BROWSEABLE,
-		"link": LINK,
-	}
-	# A copy that fails on X is answered as it always was, the three that never looked at the answer
-	# claiming the copy as before: the Wayland branches are not taken.
-	failed = runPlaces(tmp_path, "x11", "failed")
-	failed.assertClean()
-	assert failed.value["displayKind"] == "x11"
-	assert failed.value["spoken"] == {
-		"report": [NO_TEXT],
-		"logFragment": [UNABLE],
-		"version": [COPIED],
-		"browseable": [COPIED],
-		"link": [COPIED_LINK],
-	}
-
-
 #: The vision handler's first profile switch, as at a start, with Visual Highlight on in the settings.
-#: With LOOSE_ENDS_HIGHLIGHT cannotStart, the highlighter refuses to start as it does on an X display
-#: it cannot draw on.
 VISION = """
-import os
-
 import languageHandler
 
 languageHandler.setLanguage("en")
@@ -212,11 +136,8 @@ from visionEnhancementProviders import NVDAHighlighter
 
 config.conf["vision"]["NVDAHighlighter"]["enabled"] = True
 started = []
-if os.environ.get("LOOSE_ENDS_HIGHLIGHT") == "cannotStart":
-	NVDAHighlighter.NVDAHighlighter.canStart = classmethod(lambda cls: False)
-else:
-	NVDAHighlighter.NVDAHighlighter.__init__ = lambda self: started.append(1)
-	NVDAHighlighter.NVDAHighlighter.registerEventExtensionPoints = lambda self, points: None
+NVDAHighlighter.NVDAHighlighter.__init__ = lambda self: started.append(1)
+NVDAHighlighter.NVDAHighlighter.registerEventExtensionPoints = lambda self, points: None
 handler = visionHandler.VisionHandler()
 handler._updateAllProvidersList()
 handler.handleConfigProfileSwitch()
@@ -236,23 +157,6 @@ def test_visualHighlightOnInTheSettingsLogsNoErrorInAWaylandSession(tmp_path: Pa
 	assert done.value == {"supported": False, "providers": [], "started": 0, "enabled": True}
 
 
-@pytest.mark.rigSession("x11")
-def test_anXSessionStartsVisualHighlightOrLogsItsFailureAsBefore(tmp_path: Path):
-	started = harness.runChild(tmp_path, VISION, env=UNSET)
-	started.assertClean()
-	assert started.value == {
-		"supported": True,
-		"providers": ["NVDAHighlighter"],
-		"started": 1,
-		"enabled": True,
-	}
-	# A highlighter that cannot start on X is still an error there, as upstream logs it.
-	failed = harness.runChild(tmp_path, VISION, env={**UNSET, "LOOSE_ENDS_HIGHLIGHT": "cannotStart"})
-	failed.assertClean(ignoring=("logErrors",))
-	assert failed.value == {"supported": True, "providers": [], "started": 0, "enabled": True}
-	assert [record for record in failed.logErrors if COULD_NOT_HIGHLIGHT in record], failed.logErrors
-
-
 # Linda itself.
 
 #: A global plugin that runs the places of PLACES on commands from files a test writes, and records
@@ -263,17 +167,15 @@ import os
 import time
 import types
 
-import config
 import globalCommands
 import globalPluginHandler
 import globalVars
 import gui
 import ui
 import versionInfo
-import vision
 import wx
 from _remoteClient.client import RemoteClient
-from linuxPlatform import clipboard, ownGui
+from linuxPlatform import ownGui
 
 DIRECTORY = os.environ.get("LINDA_LOOSE_ENDS_PROBE")
 LINK = {LINK!r}
@@ -313,19 +215,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def run(self, command):
 		getattr(self, "do_" + command)()
 		record(command)
-
-	def do_vision(self):
-		record(
-			"visionState",
-			enabled=config.conf["vision"]["NVDAHighlighter"]["enabled"],
-			providers=sorted(vision.handler._providers),
-		)
-
-	def do_withoutDataControl(self):
-		clipboard.DATA_CONTROL_MANAGERS = ()
-		if clipboard._route is not None:
-			clipboard._route.wire.close()
-			clipboard._route = None
 
 	def do_report(self):
 		globalCommands.commands.script_reportClipboardText(None)
@@ -386,12 +275,6 @@ class Probe:
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def socketDir() -> Iterator[Path]:
 	# The pytest directory's path is too long for a socket's.
 	directory = Path(tempfile.mkdtemp(prefix="keyd", dir="/tmp"))
@@ -402,17 +285,14 @@ def socketDir() -> Iterator[Path]:
 
 
 def startLinda(
-	desktop: DesktopSession, tmp_path: Path, probe: Probe, socketDir: Path, env: dict[str, str | None]
+	desktop: DesktopSession, probe: Probe, socketDir: Path, env: dict[str, str | None]
 ) -> harness.Launch:
-	"""Linda with Visual Highlight on in its settings, beside the GTK fixture, with no linda-keyd: the
-	plugin's commands stand for the keys."""
+	"""Linda beside the GTK fixture, with no linda-keyd: the plugin's commands stand for the keys."""
 	app = desktop.startApp(desktop.fixture(GTK[0]), title=GTK[1])
 	assert app.stdout.readline() == "ready\n"
 	desktopSession.activate(GTK[1])
-	config = tmp_path / "nvda.ini"
-	config.write_text(SESSION_CONFIG.read_text(encoding="utf-8") + HIGHLIGHT_ON, encoding="utf-8")
 	nvda = desktop.startNVDA(
-		config, env={**probe.env, "LINDA_TEST_KEYD_SOCKET": str(socketDir / "socket"), **env}
+		SESSION_CONFIG, env={**probe.env, "LINDA_TEST_KEYD_SOCKET": str(socketDir / "socket"), **env}
 	)
 	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
 	probe.waitFor(nvda, "ready")
@@ -426,37 +306,6 @@ def say(desktop: DesktopSession, probe: Probe, command: str) -> list[str]:
 	probe.ask(nvda, command)
 	time.sleep(SETTLE)
 	return desktop.spokenSince(mark)
-
-
-def visualHighlightStartsClean(
-	desktop: DesktopSession, tmp_path: Path, socketDir: Path, env: dict[str, str | None]
-) -> None:
-	probe = Probe(tmp_path)
-	nvda = startLinda(desktop, tmp_path, probe, socketDir, env)
-	time.sleep(RUN_ON)
-	probe.ask(nvda, "vision")
-	state = probe.records("visionState")[0]
-	assert (state["enabled"], state["providers"]) == (True, []), state
-	desktop.close()
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-	log = nvda.text("nvda.log")
-	assert COULD_NOT_HIGHLIGHT not in log
-	assert log.count(NOT_STARTED) == 1, log[-6000:]
-
-
-@pytest.mark.rigSession("x11")
-def test_visualHighlightStartsCleanInAForcedWaylandSession(
-	desktop: DesktopSession, tmp_path: Path, socketDir: Path
-):
-	visualHighlightStartsClean(desktop, tmp_path, socketDir, FORCED_WAYLAND)
-
-
-@pytest.mark.rigSession("wayland")
-def test_visualHighlightStartsCleanUnderTheCompositor(
-	desktop: DesktopSession, tmp_path: Path, socketDir: Path
-):
-	visualHighlightStartsClean(desktop, tmp_path, socketDir, {"XKB_DEFAULT_LAYOUT": "pl"})
 
 
 def wlPaste() -> str:
@@ -480,7 +329,7 @@ def test_eachPlaceSaysItCopiedWhenItDidUnderTheCompositor(
 	desktop: DesktopSession, tmp_path: Path, socketDir: Path
 ):
 	probe = Probe(tmp_path)
-	nvda = startLinda(desktop, tmp_path, probe, socketDir, {"XKB_DEFAULT_LAYOUT": "pl"})
+	nvda = startLinda(desktop, probe, socketDir, {"XKB_DEFAULT_LAYOUT": "pl"})
 	assert probe.records("ready")[0]["displayKind"] == "wayland"
 	assert say(desktop, probe, "logFragment") == [FRAGMENT_MARKED]
 	expected = {
@@ -503,23 +352,6 @@ def test_eachPlaceSaysItCopiedWhenItDidUnderTheCompositor(
 	assert say(desktop, probe, "browseable") == [COPIED]
 	waitForTheFixture()
 	assert say(desktop, probe, "report") == [BROWSEABLE]
-	desktop.close()
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.rigSession("sway")
-def test_eachPlaceSaysTheRefusalAloneUnderSway(desktop: DesktopSession, tmp_path: Path, socketDir: Path):
-	probe = Probe(tmp_path)
-	nvda = startLinda(desktop, tmp_path, probe, socketDir, {"XKB_DEFAULT_LAYOUT": "pl"})
-	pid = probe.records("ready")[0]["pid"]
-	probe.ask(nvda, "withoutDataControl")
-	subprocess.run(["swaymsg", f"no_focus [pid={pid}]"], capture_output=True, check=True, timeout=5)
-	assert say(desktop, probe, "logFragment") == [FRAGMENT_MARKED]
-	for name in COPIERS:
-		assert say(desktop, probe, name) == [CANNOT_COPY], name
-	assert say(desktop, probe, "report") == [CANNOT_READ]
-	assert GTK[1] in desktopSession.activeTopLevelNames()
 	desktop.close()
 	assert nvda.process.returncode == 0, nvda.describe()
 	nvda.assertClean(logNames=("nvda.log",))

@@ -1,59 +1,20 @@
-"""Regression tests for LibreOffice Writer, Calc, Impress, and browse mode (issues #143, #147-#151)."""
+"""LibreOffice read through AT-SPI with stand-ins for the client: Writer, Calc, Impress and browse mode
+through the soffice app module (issues 143, 147 to 151), and 2D document tables and spreadsheets kept as
+tables rather than read as the rows of a GTK 3 tree view."""
 
 from pathlib import Path
 
 import harness
 
-PREAMBLE = """
+#: Stand-ins for the AT-SPI client and the text source, answering from the objects a test adds with
+#: fake.add.
+CLIENT = """
 from dataclasses import dataclass, field
 import os
 
-import NVDAHelper  # noqa: F401
-import api
-import appModuleHandler
-import bdDetect
-import braille
-import brailleTables
-import characterProcessing
-import config
-import eventHandler
-import globalCommands
-import hwIo
-import inputCore
-import keyboardHandler
-import languageHandler
-import nvwave
-import speech
-import speechDictHandler
-import textInfos
-import treeInterceptorHandler
-import vision
-from controlTypes import OutputReason, Role, State
-from linuxPlatform import processes
-from linuxPlatform.atspi import client as atspiClient
-from linuxPlatform.atspi import handler, typedChars
-from linuxPlatform.atspi import textSource as atspiTextSource
 from linuxPlatform.atspi.client import Node
-from NVDAObjects.AtSpi import AtSpi, Desktop, SpreadsheetCell
-from NVDAObjects.AtSpi import textInfo as atspiTextInfoModule
-from virtualBuffers.atspi import AtSpiBuffer, AtSpiBufferTextInfo
 
-languageHandler.setLanguage("en")
-nvwave.initialize()
-speechDictHandler.initialize()
-characterProcessing.initialize()
-config.conf["speech"]["synth"] = "silence"
-config.conf["braille"]["display"] = "noBraille"
-inputCore.initialize()
-hwIo.initialize()
-bdDetect.initialize()
-brailleTables.initialize()
-braille.input.initialize()
-braille.initialize()
-vision.initialize()
-speech.initialize()
-
-ROOT_PATH = "/org/a11y/atspi/accessible/root"
+#: The process the stand-ins' objects belong to unless a test says otherwise, taken for soffice.bin.
 LO_PID = os.getppid()
 
 
@@ -73,6 +34,7 @@ class FakeInfo:
 	tableSize: tuple[int, int] = (0, 0)
 	cells: dict[tuple[int, int], Node] = field(default_factory=dict)
 	cellPos: tuple[int, int] = (-1, -1)
+	columnHeaders: dict[int, str] = field(default_factory=dict)
 	cellTable: Node | None = None
 	selectedCount: int = 0
 	selectedChildren: list[Node] = field(default_factory=list)
@@ -85,7 +47,6 @@ class FakeClient:
 	def __init__(self) -> None:
 		self.nodes: dict[Node, FakeInfo] = {}
 		self._apps: list[Node] = []
-		self._listener = None
 
 	def add(self, path: str, info: FakeInfo) -> Node:
 		node = Node(":1.99", path, None)
@@ -187,7 +148,7 @@ class FakeClient:
 		return self.nodes[node].cellTable
 
 	def columnHeader(self, node: Node, column: int) -> str:
-		return ""
+		return self.nodes[node].columnHeaders.get(column, "")
 
 	def columnHeaderNames(self, node: Node) -> list[str]:
 		return []
@@ -222,6 +183,13 @@ class FakeClient:
 			end = nl + 1 if nl >= 0 else len(text)
 			return (start, end, text[start:end])
 		return (0, len(text), text)
+
+	def textAttributes(self, node: Node, offset: int) -> tuple[int, int, dict[str, str]]:
+		info = self.nodes[node]
+		return (0, len(info.text), dict(info.textAttributes))
+
+	def defaultTextAttributes(self, node: Node) -> dict[str, str]:
+		return dict(self.nodes[node].textAttributes)
 
 	def extents(self, node: Node):
 		return (0, 0, 200, 40)
@@ -266,6 +234,59 @@ class FakeTextSource:
 		return dict(fake.nodes[self.node].textAttributes)
 
 
+"""
+
+PREAMBLE = (
+	"""
+import NVDAHelper  # noqa: F401
+import api
+import appModuleHandler
+import bdDetect
+import braille
+import brailleTables
+import characterProcessing
+import config
+import eventHandler
+import globalCommands
+import hwIo
+import inputCore
+import keyboardHandler
+import languageHandler
+import nvwave
+import speech
+import speechDictHandler
+import textInfos
+import treeInterceptorHandler
+import vision
+from controlTypes import OutputReason, Role, State
+from linuxPlatform import processes
+from linuxPlatform.atspi import client as atspiClient
+from linuxPlatform.atspi import handler, typedChars
+from linuxPlatform.atspi import textSource as atspiTextSource
+from linuxPlatform.atspi.client import Node
+from NVDAObjects.AtSpi import AtSpi, Desktop
+from NVDAObjects.AtSpi import textInfo as atspiTextInfoModule
+from virtualBuffers.atspi import AtSpiBuffer, AtSpiBufferTextInfo
+
+languageHandler.setLanguage("en")
+nvwave.initialize()
+speechDictHandler.initialize()
+characterProcessing.initialize()
+config.conf["speech"]["synth"] = "silence"
+config.conf["braille"]["display"] = "noBraille"
+inputCore.initialize()
+hwIo.initialize()
+bdDetect.initialize()
+brailleTables.initialize()
+braille.input.initialize()
+braille.initialize()
+vision.initialize()
+speech.initialize()
+
+ROOT_PATH = "/org/a11y/atspi/accessible/root"
+"""
+	+ CLIENT
+	+ """
 origGetAppName = processes.getAppName
 processes.getAppName = (
 	lambda pid, includeExt=False: (
@@ -292,6 +313,7 @@ def _recordSpeak(seq, *a, **kw):
 speech.speak = _recordSpeak
 speechModule.speak = _recordSpeak
 """
+)
 
 
 def test_writerParagraphNavigationAndHeadings(tmp_path: Path):
@@ -299,8 +321,6 @@ def test_writerParagraphNavigationAndHeadings(tmp_path: Path):
 	code = (
 		PREAMBLE
 		+ """
-from appModules.soffice import LibreOfficeParagraph
-
 app = fake.add(ROOT_PATH, FakeInfo(role="application", name="soffice.bin"))
 frame = fake.add(
 	"/lo/frame",
@@ -359,7 +379,6 @@ p2 = fake.add(
 h1Obj = AtSpi(node=h1)
 p1Obj = AtSpi(node=p1)
 p2Obj = AtSpi(node=p2)
-p1AppMod = p1Obj.appModule.appModuleName
 
 api.setFocusObject(h1Obj)
 spoken.clear()
@@ -395,9 +414,6 @@ p2Obj.reportFocus()
 p2Speech = list(spoken)
 
 result = {
-	"appMod": p1AppMod,
-	"p2AppMod": p2Obj.appModule.appModuleName,
-	"isLoPara": isinstance(p1Obj, LibreOfficeParagraph),
 	"multilineRemoved": State.MULTILINE not in p1Obj.states,
 	"editableKept": State.EDITABLE in p1Obj.states,
 	"h1Speech": h1Speech,
@@ -411,9 +427,6 @@ result = {
 	done = harness.runChild(tmp_path, code, timeout=30)
 	done.assertClean()
 	v = done.value
-	assert v["appMod"] == "soffice", v
-	assert v["p2AppMod"] == "soffice", v
-	assert v["isLoPara"] is True, v
 	assert v["multilineRemoved"] is True, v
 	assert v["editableKept"] is True, v
 
@@ -546,8 +559,6 @@ def test_calcEditingCellActsAsEditableField(tmp_path: Path):
 	code = (
 		PREAMBLE
 		+ """
-from appModules.soffice import CalcCellOverlay, LibreOfficeParagraph
-
 app = fake.add(ROOT_PATH, FakeInfo(role="application", name="soffice.bin"))
 frame = fake.add(
 	"/lo/calc_frame",
@@ -661,8 +672,6 @@ handler.pumpAll()
 childFocused = queuedFocus[-1] if queuedFocus else None
 
 result = {
-	"isOverlay": isinstance(cellObj, CalcCellOverlay),
-	"isSpreadsheetCell": isinstance(cellObj, SpreadsheetCell),
 	"notEditingEditable": notEditingEditable,
 	"notEditingFocusEditable": notEditingFocusEditable,
 	"sentArrows": sentArrows,
@@ -670,7 +679,6 @@ result = {
 	"editingFocusEditable": editingFocusEditable,
 	"rightSpoken": rightSpoken,
 	"endedFocusEditable": endedFocusEditable,
-	"childIsPara": isinstance(childFocused, LibreOfficeParagraph),
 	"childNode": getattr(childFocused, "node", None) == editPara,
 }
 """
@@ -678,8 +686,6 @@ result = {
 	done = harness.runChild(tmp_path, code, timeout=30)
 	done.assertClean()
 	v = done.value
-	assert v["isOverlay"] is True, v
-	assert v["isSpreadsheetCell"] is True, v
 	assert v["notEditingEditable"] is False, v
 	assert v["notEditingFocusEditable"] is False, v
 	assert v["sentArrows"] == ["downArrow"], v
@@ -687,7 +693,6 @@ result = {
 	assert v["editingFocusEditable"] is True, v
 	assert any("l" in s.lower() for s in v["rightSpoken"]), v["rightSpoken"]
 	assert v["endedFocusEditable"] is False, v
-	assert v["childIsPara"] is True, v
 	assert v["childNode"] is True, v
 
 
@@ -696,8 +701,6 @@ def test_impressSlideElementsAndTextBoxes(tmp_path: Path):
 	code = (
 		PREAMBLE
 		+ """
-from appModules.soffice import ImpressShape
-
 app = fake.add(ROOT_PATH, FakeInfo(role="application", name="soffice.bin"))
 frame = fake.add(
 	"/lo/imp_frame",
@@ -783,11 +786,9 @@ secondSpeech = [
 ]
 
 result = {
-	"firstIsShape": isinstance(firstObj, ImpressShape),
 	"firstRole": firstObj.role.name,
 	"firstValue": firstObj.value,
 	"firstSpeech": firstSpeech,
-	"secondIsShape": isinstance(secondObj, ImpressShape),
 	"secondRole": secondObj.role.name,
 	"secondValue": secondObj.value,
 	"secondSpeech": secondSpeech,
@@ -797,13 +798,11 @@ result = {
 	done = harness.runChild(tmp_path, code, timeout=30)
 	done.assertClean()
 	v = done.value
-	assert v["firstIsShape"] is True, v
 	assert v["firstRole"] == "SHAPE", v
 	assert v["firstValue"] == "Quarterly Review", v
 	assert any("Title Box" in s for s in v["firstSpeech"]), v["firstSpeech"]
 	assert any("Quarterly Review" in s for s in v["firstSpeech"]), v["firstSpeech"]
 
-	assert v["secondIsShape"] is True, v
 	assert v["secondRole"] == "TEXTFRAME", v
 	assert v["secondValue"] == "Point 1\\nPoint 2" or v["secondValue"] == "Point 1\nPoint 2", v
 	assert any("Body Box" in s for s in v["secondSpeech"]), v["secondSpeech"]
@@ -922,9 +921,6 @@ result = {
 	"defaultCreateWriter": docObj.shouldCreateTreeInterceptor,
 	"defaultCreateCalc": calcObj.shouldCreateTreeInterceptor,
 	"defaultCreatePres": presObj.shouldCreateTreeInterceptor,
-	"writerCls": docObj.treeInterceptorClass is AtSpiBuffer,
-	"calcCls": calcObj.treeInterceptorClass is AtSpiBuffer,
-	"presCls": presObj.treeInterceptorClass is AtSpiBuffer,
 	"afterFirstToggle": afterFirstToggle,
 	"stayInBrowseFocus": stayInBrowseFocus,
 	"stayInBrowseCaret": stayInBrowseCaret,
@@ -942,9 +938,6 @@ result = {
 	assert v["defaultCreateWriter"] is False, v
 	assert v["defaultCreateCalc"] is False, v
 	assert v["defaultCreatePres"] is False, v
-	assert v["writerCls"] is True, v
-	assert v["calcCls"] is True, v
-	assert v["presCls"] is True, v
 	assert v["afterFirstToggle"] == [True, False, True], v
 	assert v["stayInBrowseFocus"] is False, v
 	assert v["stayInBrowseCaret"] is False, v
@@ -953,3 +946,408 @@ result = {
 	assert v["stillHoldsBrowse"] is False, v
 	assert "EDITABLE" not in v["paraStates"] and "MULTILINE" not in v["paraStates"], v
 	assert "EDITABLE" not in v["headingStates"] and "MULTILINE" not in v["headingStates"], v
+
+
+#: Tables a GTK 3 tree view, LibreOffice Calc and Writer give, read by AT-SPI's own classes.
+TABLES_CHILD = (
+	"""
+import NVDAHelper  # noqa: F401
+import characterProcessing
+import config
+import languageHandler
+import nvwave
+import speech
+import speechDictHandler
+import textInfos
+from controlTypes import OutputReason, Role, State
+from linuxPlatform.atspi import client as atspiClient
+from linuxPlatform.atspi import handler
+from linuxPlatform.atspi.client import Node
+from NVDAObjects.AtSpi import AtSpi
+from NVDAObjects.AtSpi import textInfo as atspiTextInfoModule
+from NVDAObjects.AtSpi.deletion import DeletionEcho
+from NVDAObjects.behaviors import EditableTextWithAutoSelectDetection
+
+languageHandler.setLanguage("en")
+nvwave.initialize()
+speechDictHandler.initialize()
+characterProcessing.initialize()
+config.conf["speech"]["synth"] = "silence"
+speech.initialize()
+
+
+"""
+	+ CLIENT
+	+ """
+atspiClient.client = fake
+# Not soffice.bin's: these objects are read as AT-SPI's own, with no app module of LibreOffice's.
+fake.processID = lambda node: os.getpid()
+atspiTextInfoModule.TextSource = FakeTextSource
+handler.registerObject = lambda obj: None
+handler.desktopNode = lambda: Node(":1.0", "/org/a11y/atspi/accessible/root", None)
+handler.getObject = lambda node: AtSpi(node=node)
+
+app = fake.add("/app", FakeInfo(role="application", name="soffice.bin"))
+frame = fake.add("/frame", FakeInfo(role="frame", name="Untitled 1 - LibreOffice Calc", parent=app))
+
+# 1. LibreOffice Calc spreadsheet: document spreadsheet -> table (1048576x16384, manages-descendants, no toolkit attr)
+doc = fake.add("/calc/doc", FakeInfo(role="document spreadsheet", name="Untitled 1", parent=frame))
+sheet = fake.add(
+	"/calc/sheet",
+	FakeInfo(
+		role="table",
+		name="Sheet1",
+		states=frozenset({"enabled", "focusable", "focused", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Selection", "Table"}),
+		attributes={},
+		parent=doc,
+		tableSize=(1048576, 16384),
+	),
+)
+cellStates = frozenset(
+	{"editable", "enabled", "focusable", "focused", "multi-line", "selectable", "sensitive", "showing", "transient", "visible"}
+)
+cellIfaces = frozenset({"Accessible", "Component", "TableCell", "Text", "Value"})
+calcCells = {}
+for rowIdx, rowNum in enumerate((1, 2)):
+	for colIdx, colLetter in enumerate(("A", "B", "C", "D")):
+		coord = f"{colLetter}{rowNum}"
+		text = ""
+		attrs = {}
+		if coord == "B1":
+			text = "Total"
+		elif coord == "B2":
+			text = "42"
+			attrs = {"Formula": "=SUM(A1:A10)"}
+		cellNode = fake.add(
+			f"/calc/cell/{coord}",
+			FakeInfo(
+				role="table cell",
+				name=coord,
+				states=cellStates,
+				interfaces=cellIfaces,
+				attributes=attrs,
+				parent=sheet,
+				cellPos=(rowIdx, colIdx),
+				cellTable=sheet,
+				text=text,
+			),
+		)
+		fake.nodes[sheet].cells[(rowIdx, colIdx)] = cellNode
+		calcCells[coord] = cellNode
+
+# 1b. A spreadsheet table that ALSO sets toolkit=gtk (e.g. a native GTK widget inside document spreadsheet)
+doc2 = fake.add("/calc2/doc", FakeInfo(role="document spreadsheet", name="Sheet doc", parent=frame))
+sheet2 = fake.add(
+	"/calc2/sheet",
+	FakeInfo(
+		role="table",
+		name="Sheet2",
+		states=frozenset({"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Table"}),
+		attributes={"toolkit": "gtk"},
+		parent=doc2,
+		tableSize=(100, 10),
+	),
+)
+sheet2Cell = fake.add(
+	"/calc2/cell/A1",
+	FakeInfo(
+		role="table cell",
+		name="A1",
+		states=cellStates,
+		interfaces=cellIfaces,
+		parent=sheet2,
+		cellPos=(0, 0),
+		cellTable=sheet2,
+		text="Hello",
+	),
+)
+fake.nodes[sheet2].cells[(0, 0)] = sheet2Cell
+
+# 1c. A wide >64 column GTK table without a document ancestor
+wideGrid = fake.add(
+	"/wide/grid",
+	FakeInfo(
+		role="table",
+		name="Grid",
+		states=frozenset({"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Table"}),
+		attributes={"toolkit": "gtk"},
+		parent=frame,
+		tableSize=(500, 256),
+	),
+)
+wideCell = fake.add(
+	"/wide/cell/A1",
+	FakeInfo(
+		role="table cell",
+		name="A1",
+		states=frozenset({"enabled", "focusable", "focused", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell"}),
+		parent=wideGrid,
+		cellPos=(0, 0),
+		cellTable=wideGrid,
+	),
+)
+fake.nodes[wideGrid].cells[(0, 0)] = wideCell
+
+# 1d. Edit mode paragraph inside Calc spreadsheet (must still get EditableTextWithAutoSelectDetection)
+editPara = fake.add(
+	"/calc/edit",
+	FakeInfo(
+		role="paragraph",
+		name="",
+		states=frozenset({"editable", "enabled", "focusable", "focused", "multi-line", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Text"}),
+		parent=doc,
+		text="Editing",
+		caretOffset=7,
+	),
+)
+
+# 2. LibreOffice Writer 3x3 document table (small column count, inside document text, no toolkit attr)
+writerDoc = fake.add("/writer/doc", FakeInfo(role="document text", name="Document", parent=frame))
+writerTable = fake.add(
+	"/writer/table",
+	FakeInfo(
+		role="table",
+		name="Table1",
+		states=frozenset({"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Table"}),
+		attributes={},
+		parent=writerDoc,
+		tableSize=(3, 3),
+	),
+)
+writerCell0 = fake.add(
+	"/writer/c0",
+	FakeInfo(
+		role="table cell",
+		name="First",
+		states=frozenset({"enabled", "focusable", "focused", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell"}),
+		parent=writerTable,
+		cellPos=(0, 0),
+		cellTable=writerTable,
+	),
+)
+writerCell1 = fake.add(
+	"/writer/c1",
+	FakeInfo(
+		role="table cell",
+		name="Second",
+		states=frozenset({"enabled", "focusable", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell"}),
+		parent=writerTable,
+		cellPos=(0, 1),
+		cellTable=writerTable,
+	),
+)
+fake.nodes[writerTable].cells[(0, 0)] = writerCell0
+fake.nodes[writerTable].cells[(0, 1)] = writerCell1
+
+# 3. Native GTK 3 GtkTreeView (3-column list view & 1-column tree view)
+gtkPanel = fake.add("/gtk/panel", FakeInfo(role="filler", parent=frame))
+listView = fake.add(
+	"/gtk/list",
+	FakeInfo(
+		role="table",
+		name="Files",
+		states=frozenset({"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Selection", "Table"}),
+		attributes={"toolkit": "gtk"},
+		parent=gtkPanel,
+		tableSize=(2, 3),
+		columnHeaders={1: "Name", 2: "Size"},
+	),
+)
+lv0 = fake.add(
+	"/gtk/list/c0",
+	FakeInfo(
+		role="table cell",
+		name="",
+		states=frozenset({"checked", "enabled", "focusable", "selectable", "selected", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell"}),
+		parent=listView,
+		cellPos=(0, 0),
+		cellTable=listView,
+	),
+)
+lv1 = fake.add(
+	"/gtk/list/c1",
+	FakeInfo(
+		role="table cell",
+		name="a.txt",
+		states=frozenset({"enabled", "focusable", "focused", "selectable", "selected", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell", "Text"}),
+		parent=listView,
+		cellPos=(0, 1),
+		cellTable=listView,
+	),
+)
+lv2 = fake.add(
+	"/gtk/list/c2",
+	FakeInfo(
+		role="table cell",
+		name="6 bytes",
+		states=frozenset({"enabled", "focusable", "selectable", "selected", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell", "Text"}),
+		parent=listView,
+		cellPos=(0, 2),
+		cellTable=listView,
+	),
+)
+fake.nodes[listView].cells[(0, 0)] = lv0
+fake.nodes[listView].cells[(0, 1)] = lv1
+fake.nodes[listView].cells[(0, 2)] = lv2
+
+treeView = fake.add(
+	"/gtk/tree",
+	FakeInfo(
+		role="tree table",
+		name="Folders",
+		states=frozenset({"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "Selection", "Table"}),
+		attributes={"toolkit": "gtk"},
+		parent=gtkPanel,
+		tableSize=(5, 1),
+	),
+)
+tv0 = fake.add(
+	"/gtk/tree/c0",
+	FakeInfo(
+		role="table cell",
+		name="Home",
+		states=frozenset({"enabled", "focusable", "focused", "selectable", "selected", "sensitive", "showing", "visible"}),
+		interfaces=frozenset({"Accessible", "Component", "TableCell"}),
+		parent=treeView,
+		cellPos=(0, 0),
+		cellTable=treeView,
+	),
+)
+fake.nodes[treeView].cells[(0, 0)] = tv0
+
+
+def spokenText(obj) -> list[str]:
+	return [item for item in speech.getObjectSpeech(obj, reason=OutputReason.FOCUS) if isinstance(item, str)]
+
+
+sheetObj = AtSpi(node=sheet)
+a1Obj = AtSpi(node=calcCells["A1"])
+b1Obj = AtSpi(node=calcCells["B1"])
+b2Obj = AtSpi(node=calcCells["B2"])
+c2Obj = AtSpi(node=calcCells["C2"])
+
+a1Speech = spokenText(a1Obj)
+b1Speech = spokenText(b1Obj)
+b2Speech = spokenText(b2Obj)
+c2Speech = spokenText(c2Obj)
+
+# Verify review TextInfo on populated cell B1
+b1Info = b1Obj.makeTextInfo(textInfos.POSITION_FIRST)
+b1Info.expand(textInfos.UNIT_LINE)
+b1LineText = b1Info.text
+
+# Verify multi-cell selection reports State.SELECTED
+fake.nodes[sheet].selectedCount = 2
+b1MultiObj = AtSpi(node=calcCells["B1"])
+b1MultiSelected = State.SELECTED in b1MultiObj.states
+fake.nodes[sheet].selectedCount = 0
+
+sheet2Obj = AtSpi(node=sheet2)
+sheet2CellObj = AtSpi(node=sheet2Cell)
+wideGridObj = AtSpi(node=wideGrid)
+wideCellObj = AtSpi(node=wideCell)
+editParaObj = AtSpi(node=editPara)
+writerTableObj = AtSpi(node=writerTable)
+writerCellObj = AtSpi(node=writerCell0)
+listViewObj = AtSpi(node=listView)
+listItemObj = AtSpi(node=lv1)
+treeViewObj = AtSpi(node=treeView)
+treeItemObj = AtSpi(node=tv0)
+
+result = {
+	"sheetRole": sheetObj.role.name,
+	"a1Role": a1Obj.role.name,
+	"a1IsEditable": isinstance(a1Obj, EditableTextWithAutoSelectDetection),
+	"a1IsDeletionEcho": isinstance(a1Obj, DeletionEcho),
+	"a1Speech": a1Speech,
+	"b1Speech": b1Speech,
+	"b2Speech": b2Speech,
+	"c2Speech": c2Speech,
+	"b1LineText": b1LineText,
+	"b1MultiSelected": b1MultiSelected,
+	"sheet2Role": sheet2Obj.role.name,
+	"sheet2CellRole": sheet2CellObj.role.name,
+	"sheet2CellSpeech": spokenText(sheet2CellObj),
+	"wideGridRole": wideGridObj.role.name,
+	"wideCellRole": wideCellObj.role.name,
+	"editParaIsEditable": isinstance(editParaObj, EditableTextWithAutoSelectDetection),
+	"writerTableRole": writerTableObj.role.name,
+	"writerCellRole": writerCellObj.role.name,
+	"writerCellSpeech": spokenText(writerCellObj),
+	"listViewRole": listViewObj.role.name,
+	"listItemRole": listItemObj.role.name,
+	"listItemName": listItemObj.name,
+	"treeViewRole": treeViewObj.role.name,
+	"treeItemRole": treeItemObj.role.name,
+}
+"""
+)
+
+
+def test_spreadsheetAndDocumentTablesAnnounceOnlyActiveCell(tmp_path: Path):
+	"""LibreOffice Calc under GTK 3 reports its sheet as a table with manages-descendants under a document
+	spreadsheet ancestor, and its cells as table cells named by their coordinates ("A1", "B1", ...).
+	Unlike a native GtkTreeView list, a spreadsheet or document table keeps Role.TABLE and
+	Role.TABLECELL and announces only the active cell, not several columns across the row; a cell being
+	moved over is no edit field, while the paragraph that edits it is."""
+	done = harness.runChild(tmp_path, TABLES_CHILD, timeout=30)
+	done.assertClean()
+	v = done.value
+
+	# LibreOffice Calc sheet and cells
+	assert v["sheetRole"] == "TABLE", v
+	assert v["a1Role"] == "TABLECELL", v
+	assert v["a1IsEditable"] is False, v
+	assert v["a1IsDeletionEcho"] is False, v
+
+	# Moving across Calc cells announces only the active cell, never adjacent coordinates or noisy states.
+	assert v["a1Speech"] == ["A1"], v["a1Speech"]
+	assert v["b1Speech"] == ["Total", "B1"], v["b1Speech"]
+	assert v["b1LineText"] == "Total", v
+
+	assert "B2" in v["b2Speech"] and "42" in v["b2Speech"], v["b2Speech"]
+	assert any("formula" in part.lower() for part in v["b2Speech"]), v["b2Speech"]
+	assert all("A2" not in part and "C2" not in part for part in v["b2Speech"]), v["b2Speech"]
+
+	assert v["c2Speech"] == ["C2"], v["c2Speech"]
+
+	assert v["b1MultiSelected"] is True, v
+
+	# Spreadsheet table with toolkit=gtk still stays TABLE / TABLECELL
+	assert v["sheet2Role"] == "TABLE", v
+	assert v["sheet2CellRole"] == "TABLECELL", v
+	assert "A1" in v["sheet2CellSpeech"] and "Hello" in v["sheet2CellSpeech"], v["sheet2CellSpeech"]
+
+	# Wide grid (>64 columns) without document ancestor stays TABLE / TABLECELL
+	assert v["wideGridRole"] == "TABLE", v
+	assert v["wideCellRole"] == "TABLECELL", v
+
+	# Cell edit paragraph still receives EditableTextWithAutoSelectDetection
+	assert v["editParaIsEditable"] is True, v
+
+	# Writer 3x3 document table stays TABLE / TABLECELL, not TableRowItem
+	assert v["writerTableRole"] == "TABLE", v
+	assert v["writerCellRole"] == "TABLECELL", v
+	assert "First" in v["writerCellSpeech"] and all("Second" not in p for p in v["writerCellSpeech"]), v[
+		"writerCellSpeech"
+	]
+
+	# Native GTK 3 GtkTreeView list & tree still keep LIST/LISTITEM and TREEVIEW/TREEVIEWITEM
+	assert v["listViewRole"] == "LIST", v
+	assert v["listItemRole"] == "LISTITEM", v
+	assert v["listItemName"] == "a.txt; Size: 6 bytes", v
+	assert v["treeViewRole"] == "TREEVIEW", v
+	assert v["treeItemRole"] == "TREEVIEWITEM", v

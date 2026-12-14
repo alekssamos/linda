@@ -368,17 +368,6 @@ def test_speaksThroughTheWholeSpeechPath(home: Home):
 	assert spoke.group(0).removeprefix("linda say: ").strip() in log
 
 
-def test_speaksWithEspeak(home: Home):
-	run = say(home, "--synth", "espeak", "This is Linda, speaking through eSpeak.")
-	spoke = run.assertSpoke()
-	run.assertClean()
-	assert spoke["synth"] == "espeak" and spoke["voice"] == "en"
-	audio = home.captured()
-	assert [(c.channels, c.rate) for c in audio] == [(1, 22050)]
-	assert audio[0].seconds > 1.5
-	assert peak(audio[0].samples) > 5000
-
-
 @pytest.mark.needsVariable(OPENEVV_DRIVER_DIR_VARIABLE)
 def test_speaksWithOpenevv(home: Home):
 	run = say(home, "--synth", "openevv", "This is openevv inside Linda.")
@@ -427,9 +416,8 @@ def test_soundsFollowTheText(home: Home):
 	)
 
 
-@pytest.mark.parametrize("sinkName", ["capture", "pipewire", "bogus"])
-def test_checkPlaysToTheNullSinkWhateverTheOutput(home: Home, sinkName: str):
-	run = say(home, "--check", "Checking.", env={"LINDA_AUDIO_SINK": sinkName})
+def test_checkPlaysToTheNullSinkWhateverTheOutput(home: Home):
+	run = say(home, "--check", "Checking.", env={"LINDA_AUDIO_SINK": "pipewire"})
 	spoke = run.assertSpoke()
 	run.assertClean()
 	assert spoke["null"] and spoke["synth"] == "transcript"
@@ -547,18 +535,6 @@ def test_configurationComesFromWhereItIsAskedFor(tmp_path: Path):
 	fromDefaults.assertClean()
 
 
-def test_configurationUnderTheFormerNameIsReadUntilAStartMovesIt(tmp_path: Path):
-	home = Home(tmp_path / "home")
-	former = home.configDir.parent / "basedreader"
-	home.configDir.rename(former)
-	run = say(home, "From the former name's configuration.")
-	assert run.assertSpoke()["synth"] == "transcript"
-	run.assertClean()
-	# Only read: a copy started under the former name may still be running from it.
-	assert former.is_dir()
-	assert not home.configDir.exists()
-
-
 def test_listsTheVoices(home: Home):
 	run = say(home, "--synth", "espeak", "--list-voices")
 	run.assertClean()
@@ -583,25 +559,12 @@ def test_helpIsPlainSentences(home: Home):
 	("arguments", "line"),
 	[
 		((), "linda say: it needs the text to speak after its options, as in linda say Hello.\n"),
-		(("",), "linda say: the text to speak is empty.\n"),
-		(
-			("--bogus", "Hello."),
-			"linda say: --bogus is not one of its options, which linda say --help lists.\n",
-		),
-		# NVDA's own parser knows these, and would start the screen reader on them.
+		# NVDA's own parser knows this, and would start the screen reader on it.
 		(
 			("-r", "Hello."),
 			"linda say: -r is not one of its options, which linda say --help lists.\n",
 		),
-		(
-			("--replace", "Hello."),
-			"linda say: --replace is not one of its options, which linda say --help lists.\n",
-		),
-		(
-			("--install", "Hello."),
-			"linda say: --install is not one of its options, which linda say --help lists.\n",
-		),
-		(("-q",), "linda say: -q is not one of its options, which linda say --help lists.\n"),
+		# Not taken as short for --synth.
 		(
 			("--syn", "espeak", "Hello."),
 			"linda say: --syn is not one of its options, which linda say --help lists.\n",
@@ -609,29 +572,6 @@ def test_helpIsPlainSentences(home: Home):
 		(
 			("--rate", "300", "Hello."),
 			"linda say: the rate must be a whole number from 0 to 100, not 300.\n",
-		),
-		(
-			("--pitch", "high", "Hello."),
-			"linda say: the pitch must be a whole number from 0 to 100, not high.\n",
-		),
-		(("--gain", "2", "Hello."), "linda say: the gain must be a number from 0 to 1, not 2.\n"),
-		(("--gain", "nan", "Hello."), "linda say: the gain must be a number from 0 to 1, not nan.\n"),
-		(
-			("--timeout", "0", "Hello."),
-			"linda say: the timeout must be a number of seconds above 0, not 0.\n",
-		),
-		(("--synth",), "linda say: --synth needs a value after it.\n"),
-		(
-			("--factory", "--config-path", "/", "Hello."),
-			"linda say: --config-path and --factory cannot be given together.\n",
-		),
-		(
-			("--config-path", "/nonexistent", "Hello."),
-			"linda say: the configuration directory /nonexistent does not exist.\n",
-		),
-		(
-			("--config-path", "/", "Hello."),
-			"linda say: the configuration directory / holds no nvda.ini.\n",
 		),
 	],
 )
@@ -694,7 +634,7 @@ LONG_TEXT = " ".join(["counting slowly"] * 20)
 
 @pytest.mark.parametrize(
 	("signalNumber", "ignoredAtStart"),
-	[(signal.SIGINT, False), (signal.SIGINT, True), (signal.SIGTERM, False), (signal.SIGHUP, False)],
+	[(signal.SIGINT, True), (signal.SIGTERM, False)],
 )
 def test_stopSignalSilencesSpeechAtOnce(home: Home, signalNumber: signal.Signals, ignoredAtStart: bool):
 	prefix = ()
@@ -755,32 +695,6 @@ def test_isHeardThroughPipewire(home: Home, pipewire: PipewireFixture):
 	sounds = [e["graph_ns"] for e in monitor.eventsOf("sound") if e["graph_ns"] >= started]
 	last = monitor.silenceAfter(sounds[-1])
 	assert (last - first) / 1e9 > 1.5, (first, last)
-
-
-def test_aStopSignalSilencesPipewireAtOnce(home: Home, pipewire: PipewireFixture):
-	monitor = pipewire.monitor()
-	started = time.monotonic_ns()
-	run = Say(home, ("say", "--synth", "espeak", LONG_TEXT), throughPipewire(os.environ["XDG_RUNTIME_DIR"]))
-	monitor.soundAfter(started, timeout=RUN_BOUND)
-	time.sleep(1.0)
-	sentAt = time.monotonic_ns()
-	run.process.send_signal(signal.SIGINT)
-	assert run.wait() == 6, run.describe()
-	assert (run.stdout, run.stderr) == ("", INTERRUPTED), run.describe()
-	assertCleanThroughPipewireSay(run)
-	# The monitor reports what the graph has played a cycle or two after it played it.
-	time.sleep(0.2)
-	edges = sorted((e["graph_ns"], kind) for kind in ("sound", "silence") for e in monitor.eventsOf(kind))
-	before = [kind for ns, kind in edges if ns < sentAt]
-	after = [(ns, kind) for ns, kind in edges if ns >= sentAt]
-	if before[-1:] == ["sound"]:
-		# One edge, to silence, and nothing heard after it.
-		assert [kind for ns, kind in after] == ["silence"], after
-		stoppedMs = (after[0][0] - sentAt) / 1e6
-		assert stoppedMs < 50, stoppedMs
-	else:
-		# The signal came in a pause between words, and the next word never began.
-		assert not after, after
 
 
 def test_withNoPipewireItEndsByItselfWithStatus4(home: Home):

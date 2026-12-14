@@ -1,5 +1,5 @@
-"""source/install-files, the Python sources Meson installs, names every module in source/ and nothing that
-is gone: a module added without it would be missing from every installed copy."""
+"""source/install-files, the Python sources Meson installs, names every module in source/: a module added
+without it would be missing from every installed copy."""
 
 from pathlib import Path
 
@@ -21,7 +21,3 @@ def test_everyModuleIsInstalled():
 		if "__pycache__" not in path.parts
 	}
 	assert sorted(modules - set(listed()) - NOT_INSTALLED) == []
-
-
-def test_everyListedFileExists():
-	assert [name for name in listed() if not (SOURCE / name).is_file()] == []

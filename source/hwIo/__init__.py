@@ -10,7 +10,6 @@ Braille display drivers must be thread-safe to use this, as it utilises a backgr
 See L{braille.BrailleDisplayDriver.isThreadSafe}.
 """
 
-from . import ble
 from .base import (  # noqa: F401
 	Bulk,
 	IoBase,
@@ -22,6 +21,13 @@ from .base import (  # noqa: F401
 from .hid import Hid  # noqa: F401
 from .ioThread import IoThread
 
+try:
+	from . import ble
+except ImportError:
+	# Linda: a distribution may not package bleak, or one older than 1.0, whose API this uses. Bluetooth
+	# LE displays are then not available.
+	ble = None
+
 bgThread: IoThread | None
 
 
@@ -29,11 +35,13 @@ def initialize():
 	global bgThread
 	bgThread = IoThread()
 	bgThread.start()
-	ble.initialize()
+	if ble is not None:
+		ble.initialize()
 
 
 def terminate():
-	ble.terminate()
+	if ble is not None:
+		ble.terminate()
 	global bgThread
 	bgThread.stop()
 	bgThread = None

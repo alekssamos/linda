@@ -8,8 +8,6 @@ nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_browseabl
 
 import json
 import time
-from collections.abc import Iterator
-from pathlib import Path
 
 import desktopSession
 import harness
@@ -62,12 +60,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
 	__gestures = {"kb:NVDA+control+shift+f9": "showMessage"}
 """
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def start(desktop: DesktopSession, env: dict[str, str] | None = None) -> harness.Launch:

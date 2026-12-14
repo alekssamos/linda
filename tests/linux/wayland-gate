@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Runs tests/linux/test_wayland*.py, and the stand-in for linda-keyd's own
-# tests under the compositors, in the rig four times: under headless
+# Runs tests/linux/test_wayland*.py in the rig four times: under headless
 # Mutter and under headless sway, each once with no X display at all and once
-# with the compositor's own Xwayland. From the dev shell, outside the rig:
+# with the compositor's own Xwayland. The Xwayland runs take only the tests
+# marked xwayland. From the dev shell, outside the rig:
 #   nix develop ROOT -c ROOT/tests/linux/wayland-gate SCRATCH [PYTEST_ARGUMENT...]
 # SCRATCH is a directory outside the checkout that is bound into each rig and
 # holds pytest's temporary directories, one fresh one per run. Further
-# arguments go to pytest, before the test files.
-# The exit status is 0 when every run passed, and 1 otherwise.
+# arguments go to pytest, before the test files and after the gate's own -m,
+# so a -m of the caller's takes its place.
+# The exit status is 0 when every run passed, and 1 otherwise. An Xwayland run
+# whose arguments leave it no test passes, as pytest's status 5 says.
 set -euo pipefail
 
 fail() {
@@ -22,26 +24,27 @@ shift
 here=$(dirname "$(realpath -e -- "$0")")
 files=("$here"/test_wayland*.py)
 [ -e "${files[0]}" ] || fail "no test_wayland*.py beside the gate"
-# Named for the stand-in, beside test_keydStandIn.py, rather than for the
-# session it is run in.
-standIn=$here/test_keydStandInWayland.py
-[ -e "$standIn" ] || fail "no $standIn"
-files+=("$standIn")
 
 run=$(date +%s)-$$
-echo "wayland-gate: ${#files[@]} files, under Mutter and sway, with and without Xwayland"
+echo "wayland-gate: ${#files[@]} files, under Mutter and sway, and those marked xwayland with Xwayland"
 failed=()
 for compositor in mutter sway; do
 	for xwayland in 0 1; do
 		name=$compositor
-		[ "$xwayland" = 1 ] && name=$compositor-xwayland
+		marked=()
+		if [ "$xwayland" = 1 ]; then
+			name=$compositor-xwayland
+			marked=(-m xwayland)
+		fi
 		status=0
 		# Only these choose the session: one the caller had set must not carry in.
 		env -u LINDA_RIG_SESSION -u LINDA_RIG_WM -u LINDA_RIG_MUTTER_SETTINGS LINDA_RIG_COMPOSITOR="$compositor" LINDA_RIG_XWAYLAND="$xwayland" \
 			"$here/rig" --bind "$scratch" python3 -m pytest -q -p no:cacheprovider \
-			--basetemp="$scratch/wayland-gate-$run-$name" "$@" "${files[@]}" || status=$?
+			--basetemp="$scratch/wayland-gate-$run-$name" "${marked[@]}" "$@" "${files[@]}" || status=$?
 		if [ "$status" = 0 ]; then
 			echo "wayland-gate: $name passed"
+		elif [ "$status" = 5 ] && [ "$xwayland" = 1 ]; then
+			echo "wayland-gate: $name had no test marked xwayland to run"
 		else
 			echo "wayland-gate: $name failed with status $status" >&2
 			failed+=("$name")

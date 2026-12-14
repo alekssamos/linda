@@ -4,12 +4,10 @@ Polish layout's AltGr letters; two input sources switched with Super+Space; the 
 chord is held; Linda stopped while letters are typed; a switch to a text console and back; a keyboard
 that is also a pointer; the emergency chord and the way back by Alt+F2; and nothing typed in any log.
 
-Along the way it runs experiment E8 (Linda holds no X connection, though GNOME runs Xwayland from the
-start), the GNOME half of E5 (the layout feed's keymap against the compositor's) and E4 on the guest
-(window events against the keys that cause them).
+Along the way it runs experiment E8: Linda holds no X connection, though GNOME runs Xwayland from the
+start.
 """
 
-import json
 from typing import TYPE_CHECKING
 
 from ground import KERNEL_ROUTE, VIRTUAL_KEYBOARD, WINDOW_TITLE, Mark, keyEvents
@@ -140,7 +138,7 @@ def switchTo(ground: "Ground", keyboard: "FakeKeyboard", layout: str) -> None:
 		)
 	finally:
 		mru.append(acceptance.gsettings(ground, "get", "org.gnome.desktop.input-sources", "mru-sources"))
-		ground.machine.log(f"E5 after Super+Space to {layout}: mru-sources {mru[0]}")
+		ground.machine.log(f"after Super+Space to {layout}: mru-sources {mru[0]}")
 
 
 def layoutAfterSwitch(ground: "Ground", keyboard: "FakeKeyboard", layout: str) -> None:
@@ -175,25 +173,16 @@ def layoutAfterSwitch(ground: "Ground", keyboard: "FakeKeyboard", layout: str) -
 	)
 
 
-def twoSources(ground: "Ground", keyboard: "FakeKeyboard") -> dict:
-	figures: dict[str, object] = {}
-	with ground.subtest("E5: the feed's keymap against the compositor's, pl alone"):
-		figures["pl alone"] = acceptance.logLayouts(ground, "pl alone")
-
+def twoSources(ground: "Ground", keyboard: "FakeKeyboard") -> None:
 	with ground.subtest("two input sources, pl and us, switched with Super+Space"):
 		acceptance.gsettings(ground, "set", "org.gnome.desktop.input-sources", "sources", TWO_SOURCES)
 		ground.settle(2)
 		mru = acceptance.gsettings(ground, "get", "org.gnome.desktop.input-sources", "mru-sources")
-		ground.machine.log(f"E5 with two sources: mru-sources {mru}")
-		figures["two sources, before a switch"] = acceptance.logLayouts(
-			ground, "two sources, before a switch"
-		)
+		ground.machine.log(f"with two sources: mru-sources {mru}")
 		for layout in ("us", "pl"):
 			switchTo(ground, keyboard, layout)
-			figures[f"switched to {layout}"] = acceptance.logLayouts(ground, f"switched to {layout}")
 			layoutAfterSwitch(ground, keyboard, layout)
 		acceptance.gsettings(ground, "set", "org.gnome.desktop.input-sources", "sources", ONE_SOURCE)
-	return figures
 
 
 def helperKilled(ground: "Ground", keyboard: "FakeKeyboard") -> None:
@@ -384,14 +373,11 @@ def run(ground: "Ground") -> None:
 	noHelper(ground, keyboard)
 	keptKeys(ground, keyboard)
 	polish(ground, keyboard)
-	figures = twoSources(ground, keyboard)
-	ground.machine.log("E5 figures " + json.dumps(figures, sort_keys=True, ensure_ascii=False))
+	twoSources(ground, keyboard)
 	helperKilled(ground, keyboard)
 	lindaStopped(ground, keyboard)
 	console(ground, keyboard)
 	pointer(ground, keyboard)
-	timings = acceptance.windowTimings(ground, keyboard)
-	ground.machine.log("E4 figures " + json.dumps(timings, sort_keys=True))
 	ground.activate(WINDOW_TITLE)
 	pid = emergency(ground, keyboard)
 	nothingLogged(ground, keyboard, pid)

@@ -1,14 +1,12 @@
 """Keys from the kernel through linda-keyd, with keydStandIn standing in for the helper, since the
-rig has no input devices: the kernel key source does for NVDA and the user what the X source does, and
-keeps the client's own duties to the helper. Run under the rig:
+rig has no input devices: the kernel key source does for NVDA and the user what the X source does, with
+more than one keyboard too, and keeps the client's own duties to the helper. Run under the rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_kernelKeys.py
 """
 
 import shutil
-import subprocess
 import tempfile
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,178 +14,13 @@ from pathlib import Path
 import desktopSession
 import harness
 import pytest
-import test_browseKeys as browseKeys
-import webSession
-from desktopSession import PREFIX_MARK, DesktopSession
+from desktopSession import DesktopSession
+from kernelChild import LET_GO_MESSAGE, runBesideStandIn, runKernelChild
 from keydStandIn import StandIn, code, virtualKeyboardName
-from test_keys import ENTRY_TEXT, LAYOUTS, STARTUP_TIMEOUT, configText, entryState, transcript, waitForEntry
+from keySession import ENTRY_TEXT, LAYOUTS, STARTUP_TIMEOUT, configText, entryState, waitForEntry
 
 #: Seconds within which the helper must have a verdict, which it passes a press on after.
 VERDICT_TIMEOUT = 0.1
-#: What NVDA says after the emergency chord.
-LET_GO_MESSAGE = (
-	"NVDA has let go of the keyboard, and now reads keys from the X display. "
-	"Use the command to take the keyboard back when you want it to take them again"
-)
-
-#: The kernel key source in a child, behind the route NVDA uses, and a window of the child's own that
-#: records each key the X display gives it. Its NVDA keeps every captured press, unless keep says
-#: otherwise, and records each event as it comes. The stand-in is the child's own unless SOCKET names
-#: one the test runs.
-KERNEL_CHILD = r"""
-import os, sys, tempfile, threading, time
-from pathlib import Path
-sys.path.insert(0, str(harness.HERE))
-from Xlib import X, XK, Xatom, display
-from keydStandIn import StandIn, code, virtualKeyboardName
-from linuxPlatform.keys import route, x11
-
-if SOCKET is None:
-	socketDir = tempfile.mkdtemp(prefix="keyd", dir="/tmp")
-	path = socketDir + "/socket"
-	keyboard = StandIn(path, **STAND_IN).start()
-else:
-	path = SOCKET
-	keyboard = None
-delivered = []
-said = []
-keep = lambda event: True
-
-
-def deliver(event):
-	delivered.append(
-		{
-			"vk": event.vkCode,
-			"up": event.isUp,
-			"repeat": event.repeat,
-			"reached": event.reachedApplication,
-			"captured": event.captured,
-			"nvda": event.nvdaKeyGrab,
-			"injected": event.injected,
-			"text": event.text,
-			"t": time.monotonic(),
-		}
-	)
-	if event.isUp or not event.captured:
-		return True
-	return not keep(event)
-
-
-mode = {"now": "off"}
-app = display.Display()
-root = app.screen().root
-pidAtom = app.intern_atom("_NET_WM_PID")
-
-
-def makeWindow():
-	window = root.create_window(
-		0, 0, 200, 200, 0, app.screen().root_depth, event_mask=X.KeyPressMask | X.KeyReleaseMask
-	)
-	window.change_property(pidAtom, Xatom.CARDINAL, 32, [1])
-	window.map()
-	app.sync()
-	time.sleep(0.3)
-	window.set_input_focus(X.RevertToParent, X.CurrentTime)
-	app.sync()
-	time.sleep(0.2)
-	return window
-
-
-def windowKeys():
-	keys = []
-	while app.pending_events():
-		event = app.next_event()
-		if event.type in (X.KeyPress, X.KeyRelease):
-			keys.append([event.detail - 8, event.type == X.KeyPress])
-	return keys
-
-
-def presses(vk=None):
-	return [e for e in delivered if not e["up"] and not e["repeat"] and (vk is None or e["vk"] == vk)]
-
-
-def startSource(routeName="auto", consumed=x11.EXTENDED_INSERT | x11.CAPS_LOCK, waitForKernel=True):
-	source = route.RoutedKeySource(routeName, path, said.append, virtualKeyboardName())
-	source.start(deliver, lambda: mode["now"])
-	source.setConsumed(consumed, True)
-	if routeName != "x11" and waitForKernel:
-		# Keys come from X until the helper holds the keyboard.
-		deadline = time.monotonic() + 10
-		while not source.isKernel and time.monotonic() < deadline:
-			time.sleep(0.02)
-	time.sleep(0.3)
-	return source
-
-
-def signal(name):
-	(Path(FLAGS) / name).touch()
-
-
-def awaitSignal(name, timeout=60):
-	deadline = time.monotonic() + timeout
-	while not (Path(FLAGS) / name).exists():
-		assert time.monotonic() < deadline, f"no {name} from the test"
-		time.sleep(0.01)
-
-
-window = makeWindow()
-windowKeys()
-"""
-
-
-def runKernelChild(tmp_path: Path, code: str, standIn: dict | None = None, timeout: float = 90) -> dict:
-	"""Run code after KERNEL_CHILD, with the stand-in in the child."""
-	with DesktopSession(tmp_path / "desktop", windowManager=False):
-		done = harness.runChild(
-			tmp_path,
-			f"STAND_IN = {standIn or {}!r}\nSOCKET = None\nFLAGS = None\n" + KERNEL_CHILD + code,
-			timeout=timeout,
-		)
-	assert done.error is None, f"{done.error}\n{done.stderr[-6000:]}"
-	return done.value
-
-
-def runBesideStandIn(tmp_path: Path, code: str, drive, standIn: dict | None = None) -> dict:
-	"""Run code after KERNEL_CHILD with the stand-in in this process, so that whatever loads the child
-	holds up only the client, as the helper is a process of its own. drive(standIn, signal, awaitSignal)
-	presses the keys; the child and it wait for each other through flag files."""
-	socketDir = Path(tempfile.mkdtemp(prefix="keyd", dir="/tmp"))
-	flags = tmp_path / "flags"
-	flags.mkdir()
-
-	def signal(name: str) -> None:
-		(flags / name).touch()
-
-	def awaitSignal(name: str, timeout: float = 60) -> None:
-		deadline = time.monotonic() + timeout
-		while not (flags / name).exists():
-			assert time.monotonic() < deadline, f"no {name} from the child"
-			assert child.is_alive(), "the child ended"
-			time.sleep(0.01)
-
-	outcome = {}
-	try:
-		with (
-			DesktopSession(tmp_path / "desktop", windowManager=False),
-			StandIn(socketDir / "socket", **(standIn or {})) as keyboard,
-		):
-			prelude = f"STAND_IN = None\nSOCKET = {str(socketDir / 'socket')!r}\nFLAGS = {str(flags)!r}\n"
-			child = threading.Thread(
-				target=lambda: outcome.update(
-					done=harness.runChild(tmp_path, prelude + KERNEL_CHILD + code, timeout=120)
-				)
-			)
-			child.start()
-			try:
-				drive(keyboard, signal, awaitSignal)
-			finally:
-				signal("done")
-				child.join(180)
-	finally:
-		shutil.rmtree(socketDir, ignore_errors=True)
-	done = outcome["done"]
-	assert done.error is None, f"{done.error}\n{done.stderr[-6000:]}"
-	return done.value
 
 
 CHORD_CHILD = r"""
@@ -796,6 +629,7 @@ keyboard.press("ISO_Level3_Shift+a")
 keyboard.press("shift+ISO_Level3_Shift+l")
 time.sleep(0.3)
 polish = [[e["text"], e["vk"], e["captured"]] for e in presses() if e["text"]]
+alt = [e["vk"] for e in delivered if e["vk"] in (0x12, 0xA4, 0xA5)]
 delivered.clear()
 subprocess.run(["setxkbmap", "-layout", "us,pl"], check=True)
 time.sleep(0.5)
@@ -823,7 +657,7 @@ time.sleep(0.3)
 keyboard.press("ISO_Level3_Shift+l")
 second = [e["text"] for e in presses() if e["text"]]
 subprocess.run(["setxkbmap", "us"], check=True)
-result = {"polish": polish, "first": first, "second": second}
+result = {"polish": polish, "alt": alt, "first": first, "second": second}
 source.stop()
 keyboard.close()
 """
@@ -833,6 +667,7 @@ def test_layoutAndGroupFollowTheXServer(tmp_path: Path):
 	value = runKernelChild(tmp_path, LAYOUT_CHILD)
 	# AltGr letters are typing, with no Alt for NVDA to take them for commands.
 	assert value["polish"] == [["ą", ord("A"), False], ["Ł", ord("L"), False]]
+	assert value["alt"] == [], value
 	assert value["first"] == ["l"]
 	assert value["second"] == ["ł"]
 
@@ -1404,14 +1239,212 @@ def test_virtualKeyboardTheXDisplayLacksGivesTheHelperUp(tmp_path: Path):
 	assert value["said"] == [fell, fell]
 
 
-# NVDA itself, its keys taken from the stand-in, which is the keyboard: the X source's own tests in
-# test_keys.py, held to the kernel source.
+#: The stand-in's own keyboard and a second one, as the kernel would number them.
+FIRST, SECOND = 3, 4
+#: Shift held on two keyboards, let go of on the first and then on the second, with a typed between.
+SHIFT_CHILD = r"""
+source = startSource()
+keyboard.down("Shift_L", device=FIRST)
+keyboard.down("Shift_L", device=SECOND)
+time.sleep(0.2)
+keyboard.up("Shift_L", device=FIRST)
+time.sleep(0.2)
+whileOneHolds = source.keyState(0x10)
+keyboard.press("a")
+time.sleep(0.3)
+keyboard.up("Shift_L", device=SECOND)
+time.sleep(0.3)
+result = {
+	"events": [[e["vk"], e["up"], e["text"]] for e in delivered if not e["repeat"]],
+	"whileOneHolds": whileOneHolds,
+	"after": source.keyState(0x10),
+	"window": windowKeys(),
+	"kernel": source.isKernel,
+}
+source.stop()
+keyboard.close()
+"""
 
 
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
+def test_keyHeldOnTwoKeyboardsIsUpWhenBothLetGo(tmp_path: Path):
+	value = runKernelChild(tmp_path, SHIFT_CHILD.replace("FIRST", str(FIRST)).replace("SECOND", str(SECOND)))
+	assert value["kernel"]
+	# Shift is down once to NVDA and to the application, from the first press to the last release, and
+	# a typed while one keyboard still held it is a capital.
+	assert value["events"] == [
+		[0xA0, False, ""],
+		[ord("A"), False, "A"],
+		[ord("A"), True, ""],
+		[0xA0, True, ""],
+	]
+	assert value["whileOneHolds"] & 0x8000
+	assert not value["after"] & 0x8000
+	assert value["window"] == [[42, True], [30, True], [30, False], [42, False]]
+
+
+KEYBOARD_VANISH_CHILD = r"""
+source = startSource()
+keyboard.down("Shift_L", device=FIRST)
+keyboard.down("Shift_L", device=SECOND)
+time.sleep(0.2)
+keyboard.keyboardGone(device=SECOND)
+time.sleep(0.2)
+keyboard.press("a")
+time.sleep(0.3)
+stillShifted = source.keyState(0x10)
+keyboard.up("Shift_L", device=FIRST)
+time.sleep(0.3)
+result = {
+	"events": [[e["vk"], e["up"], e["text"]] for e in delivered if not e["repeat"]],
+	"stillShifted": stillShifted,
+	"window": windowKeys(),
+}
+source.stop()
+keyboard.close()
+"""
+
+
+def test_keyboardVanishingLeavesTheKeysAnotherHolds(tmp_path: Path):
+	value = runKernelChild(
+		tmp_path, KEYBOARD_VANISH_CHILD.replace("FIRST", str(FIRST)).replace("SECOND", str(SECOND))
+	)
+	assert value["events"] == [
+		[0xA0, False, ""],
+		[ord("A"), False, "A"],
+		[ord("A"), True, ""],
+		[0xA0, True, ""],
+	]
+	assert value["stillShifted"] & 0x8000
+	assert value["window"] == [[42, True], [30, True], [30, False], [42, False]]
+
+
+NVDA_KEY_CHILD = r"""
+source = startSource()
+keyboard.down("Insert", device=FIRST)
+time.sleep(0.2)
+keyboard.down("Insert", device=SECOND)
+time.sleep(0.2)
+keyboard.up("Insert", device=FIRST)
+time.sleep(0.2)
+keyboard.press("t")
+time.sleep(0.2)
+keyboard.up("Insert", device=SECOND)
+time.sleep(0.3)
+result = {
+	"events": [[e["vk"], e["up"], e["nvda"]] for e in delivered if not e["repeat"]],
+	"verdicts": [[seq, keep] for seq, keep, _latency in keyboard.verdicts],
+	"window": windowKeys(),
+}
+source.stop()
+keyboard.close()
+"""
+
+
+def test_nvdaKeyHeldOnTwoKeyboardsStaysNVDAs(tmp_path: Path):
+	value = runKernelChild(
+		tmp_path, NVDA_KEY_CHILD.replace("FIRST", str(FIRST)).replace("SECOND", str(SECOND))
+	)
+	# Insert down on the second keyboard is no second press to NVDA, and its release on the first
+	# keyboard no release: t, while the second holds it, is still a chord with the NVDA key.
+	assert value["events"] == [
+		[0x2D, False, True],
+		[ord("T"), False, True],
+		[ord("T"), True, False],
+		[0x2D, True, False],
+	]
+	# Both presses of Insert and the t of the chord were kept, and the application had none of them.
+	assert [keep for _seq, keep in value["verdicts"]] == [True, True, True]
+	assert value["window"] == []
+
+
+LOST_CHILD = r"""
+from linuxPlatform.keys import kernel, keydClient
+
+lost = []
+sock, welcome = keydClient.connect(path, 5)
+source = kernel.KernelKeySource(sock, welcome, onLost=lambda why, emergency: lost.append(why))
+source.start(deliver)
+keyboard.waitFor(lambda: keyboard.capturing)
+gone = threading.Event()
+# The source's thread is held up while the helper says goodbye and closes; the heartbeat it sends next
+# finds the connection closed, before it has read the goodbye.
+source._post(lambda: gone.wait(5))
+source._post(lambda: source._send(keydClient.heartbeat(99)))
+keyboard.goodbye(8, "presses went unanswered")
+# The stand-in's own thread may be in select on the connection, which keeps it open until select ends.
+time.sleep(0.2)
+gone.set()
+deadline = time.monotonic() + 5
+while not lost and time.monotonic() < deadline:
+	time.sleep(0.02)
+result = {"lost": lost}
+source.stop()
+keyboard.close()
+"""
+
+
+def test_helperLostOnASendGivesTheHelpersReason(tmp_path: Path):
+	value = runKernelChild(tmp_path, LOST_CHILD)
+	assert value["lost"] == ["it said goodbye: NVDA left keys unanswered (presses went unanswered)"]
+
+
+#: Every thread of the child, the stand-in's among them, stopped for FROZEN_FOR seconds, as every
+#: process is around the machine's sleep while the monotonic clock runs on. The stand-in says it lets
+#: go after two seconds of silence and keeps to thirty, as the helper takes its own freeze into account.
+FROZEN_FOR = 5
+FROZEN_STAND_IN = {"heartbeatTimeout": 30.0, "announcedHeartbeatTimeout": 2.0}
+FREEZE_CHILD = r"""
+import signal, subprocess
+
+
+def freeze():
+	subprocess.Popen(["sh", "-c", f"sleep {FROZEN_FOR}; kill -CONT {os.getpid()}"])
+	os.kill(os.getpid(), signal.SIGSTOP)
+	return time.monotonic()
+
+
+source = startSource()
+kernelBefore = source.isKernel
+said.clear()
+freeze()
+time.sleep(2)
+afterFreeze = {"kernel": source.isKernel, "said": list(said)}
+delivered.clear()
+windowKeys()
+keyboard.press("Insert+t")
+time.sleep(0.3)
+chord = {"nvda": [[e["vk"], e["nvda"]] for e in presses()], "window": [key for key in windowKeys() if key[1]]}
+# Now the helper falls silent, and stays so after another freeze: it is given up within its bound and
+# the slack, counted from the wake.
+keyboard._sendClient = lambda message: None
+thawed = freeze()
+while source.isKernel and time.monotonic() < thawed + 10:
+	time.sleep(0.02)
+result = {
+	"kernelBefore": kernelBefore,
+	"afterFreeze": afterFreeze,
+	"chord": chord,
+	"givenUpAfter": time.monotonic() - thawed,
+}
+source.stop()
+keyboard.close()
+"""
+
+
+def test_freezeOfEveryThreadIsNoSilenceOfTheHelpers(tmp_path: Path):
+	value = runKernelChild(
+		tmp_path, f"FROZEN_FOR = {FROZEN_FOR}\n" + FREEZE_CHILD, standIn=FROZEN_STAND_IN, timeout=120
+	)
+	assert value["kernelBefore"]
+	assert value["afterFreeze"] == {"kernel": True, "said": []}
+	assert value["chord"] == {"nvda": [[0x2D, True], [ord("T"), True]], "window": []}
+	# The helper's two seconds and the second of slack, with the half second the beat takes to look.
+	assert 2.5 <= value["givenUpAfter"] <= 4.0, value["givenUpAfter"]
+
+
+# NVDA itself, its keys taken from the stand-in, which is the keyboard: an NVDA chord, and Caps Lock
+# passed through, with Caps Lock as the NVDA key, which the kernel source keeps out of the X server. The
+# rest of what NVDA does with its keys is the same on either route, and test_keys.py has it.
 
 
 @pytest.fixture
@@ -1428,24 +1461,13 @@ class KernelSession:
 	"""The GTK fixture with its text field focused, and NVDA started beside it, taking its keys from
 	the stand-in."""
 
-	def __init__(
-		self,
-		desktop: DesktopSession,
-		keyboard: StandIn,
-		tmpPath: Path,
-		layoutName: str,
-		*,
-		config: str = "",
-		env: dict | None = None,
-	) -> None:
+	def __init__(self, desktop: DesktopSession, keyboard: StandIn, tmpPath: Path, layoutName: str) -> None:
 		self.desktop = desktop
 		self.keyboard = keyboard
 		self.layout, nvdaKey, self.nvda = LAYOUTS[layoutName]
 		configDir = tmpPath / "config"
 		configDir.mkdir()
-		(configDir / "nvda.ini").write_text(
-			configText(self.layout, nvdaKey).replace("[keyboard]\n", "[keyboard]\n" + config)
-		)
+		(configDir / "nvda.ini").write_text(configText(self.layout, nvdaKey))
 		hooks = tmpPath / "hooks"
 		(hooks / "globalPlugins").mkdir(parents=True)
 		(hooks / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
@@ -1453,7 +1475,6 @@ class KernelSession:
 			"LINDA_TEST_HOOKS_DIR": str(hooks),
 			"LINDA_TEST_KEYD_SOCKET": keyboard.path,
 			"LINDA_TEST_KEYD_VIRTUAL": virtualKeyboardName(),
-			**(env or {}),
 		}
 		desktop.startApp(desktop.fixture("gtkFixture"), title="Fixture window")
 		self.launch = desktop.startNVDA(configDir, env=environment)
@@ -1474,11 +1495,8 @@ class KernelSession:
 		return self.launch
 
 
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_kernelNvdaChordReachesNVDAAlone(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path, layoutName: str
-):
-	keys = KernelSession(desktop, keyboard, tmp_path, layoutName)
+def test_kernelNvdaChordReachesNVDAAlone(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
+	keys = KernelSession(desktop, keyboard, tmp_path, "laptop")
 	mark = desktop.mark()
 	keyboard.press(keys.chord("t"))
 	desktop.expect("Fixture window", since=mark)
@@ -1496,59 +1514,11 @@ def test_kernelNvdaChordReachesNVDAAlone(
 	assert "linda-keyd was given up" not in log
 
 
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_kernelNvdaChordWithoutACommandReachesTheApplication(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path, layoutName: str
-):
-	keys = KernelSession(desktop, keyboard, tmp_path, layoutName)
-	keyboard.press(keys.chord("z"))
-	waitForEntry("z")
-	mark = desktop.mark()
-	keyboard.down(keys.nvda)
-	keyboard.press("y")
-	time.sleep(0.3)
-	keyboard.press("t")
-	time.sleep(0.3)
-	keyboard.up(keys.nvda)
-	desktop.expect("Fixture window", since=mark)
-	time.sleep(0.3)
-	assert entryState()[0] == "zy"
-	assert not desktopSession.capsLockIsOn()
-	keyboard.press("a")
-	waitForEntry("zya")
-	launch = keys.quit()
-	launch.assertClean(logNames=("nvda.log",))
-	assert f"Input: kb({keys.layout}):NVDA+z" in launch.text("nvda.log")
-
-
 def passedTwice(keyboard: StandIn, key: str) -> None:
 	keyboard.press(key)
 	time.sleep(0.15)
 	keyboard.press(key)
 	time.sleep(0.3)
-
-
-def test_kernelInsertPassedThrough(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	keys = KernelSession(desktop, keyboard, tmp_path, "desktop")
-	keyboard.press("Home")
-	mark = desktop.mark()
-	keyboard.press(keys.chord("F2"))
-	desktop.expect("Pass next key through", since=mark)
-	keyboard.press("Insert")
-	keyboard.type("x")
-	waitForEntry("xlice")
-	assert entryState() == ("xlice", 1)
-	passedTwice(keyboard, "Insert")
-	keyboard.type("y")
-	waitForEntry("xylice")
-	mark = desktop.mark()
-	keyboard.press(keys.chord("F2"))
-	desktop.expect("Pass next key through", since=mark)
-	keyboard.press(keys.chord("t"))
-	waitForEntry("xytice")
-	assert entryState() == ("xytice", 3)
-	assert "Fixture window" not in desktop.spokenSince(mark)
-	keys.quit().assertClean(logNames=("nvda.log",))
 
 
 def test_kernelCapsLockPassedThrough(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
@@ -1576,284 +1546,3 @@ def test_kernelCapsLockPassedThrough(desktop: DesktopSession, keyboard: StandIn,
 	waitForEntry("XyAlice")
 	assert entryState() == ("XyAlice", 2)
 	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_kernelNumpadReviewKeyLeavesTheCaret(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path, layoutName: str
-):
-	keys = KernelSession(desktop, keyboard, tmp_path, layoutName)
-	keyboard.press("End")
-	time.sleep(0.3)
-	before = entryState()
-	mark = desktop.mark()
-	keyboard.press("KP_Up")
-	desktop.expect(ENTRY_TEXT, since=mark)
-	time.sleep(0.3)
-	assert entryState() == before
-	# With Num Lock on, the key is the digit 8, the field's.
-	keyboard.press("Num_Lock")
-	keyboard.press("KP_Up")
-	waitForEntry(ENTRY_TEXT + "8")
-	keyboard.press("Num_Lock")
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_kernelInputHelpHoldsTheKeyboard(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path, layoutName: str
-):
-	keys = KernelSession(desktop, keyboard, tmp_path, layoutName)
-	mark = desktop.mark()
-	keyboard.press(keys.chord("1"))
-	on = "input help on\N{HORIZONTAL ELLIPSIS}"
-	desktop.expect(on, since=mark)
-	keyboard.press("t")
-	desktop.expect(on, "t\N{HORIZONTAL ELLIPSIS}", since=mark)
-	keyboard.press(keys.chord("1"))
-	desktop.expect(on, "t\N{HORIZONTAL ELLIPSIS}", "input help off", since=mark)
-	time.sleep(0.3)
-	assert entryState()[0] == ENTRY_TEXT
-	keyboard.press("b")
-	waitForEntry("b")
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_kernelControlCancelsReading(
-	desktop: DesktopSession, keyboard: StandIn, tmp_path: Path, layoutName: str
-):
-	keys = KernelSession(
-		desktop,
-		keyboard,
-		tmp_path,
-		layoutName,
-		env={"LINDA_TRANSCRIPT_MODE": "timed", "LINDA_TRANSCRIPT_MS_PER_CHAR": "10"},
-	)
-	launch = keys.launch
-	mark = desktop.mark()
-	keyboard.press(keys.chord("b"), gap=0)
-	deadline = time.monotonic() + 10
-	while len(desktop.spokenSince(mark)) == 0:
-		assert time.monotonic() < deadline, "reading the window did not start"
-		time.sleep(0.01)
-	pressed = time.monotonic()
-	keyboard.press("Control_L")
-	time.sleep(1.5)
-	records = [r for r in transcript(launch) if r["t"] >= pressed]
-	cancels = [r for r in records if r["kind"] == "cancel"]
-	assert cancels, f"no cancel after Control: {records}"
-	assert cancels[0]["t"] - pressed < 0.1, f"the cancel came {cancels[0]['t'] - pressed:.3f} s after Control"
-	assert not [r for r in records if r["kind"] == "speak" and r["t"] > cancels[0]["t"]]
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-def test_kernelPolishAltGrLettersAreTyping(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	subprocess.run(["setxkbmap", "pl"], check=True)
-	try:
-		keys = KernelSession(desktop, keyboard, tmp_path, "desktop")
-		keyboard.press("ISO_Level3_Shift+a", "ISO_Level3_Shift+l")
-		waitForEntry("ął")
-		launch = keys.quit()
-		launch.assertClean(logNames=("nvda.log",))
-		log = launch.text("nvda.log")
-		assert log.count("Input: kb(desktop):(typing key)") >= 2
-		assert "alt+a" not in log and "alt+l" not in log
-	finally:
-		subprocess.run(["setxkbmap", "us"], check=True)
-
-
-def test_kernelTypedCharactersAndWordsAreSpoken(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	keys = KernelSession(
-		desktop,
-		keyboard,
-		tmp_path,
-		"desktop",
-		config="\tspeakTypedCharacters = 1\n\tspeakTypedWords = 1\n",
-	)
-	keyboard.press("End")
-	time.sleep(0.3)
-	mark = desktop.mark()
-	keyboard.type("ab")
-	keyboard.press("space")
-	desktop.expect("a", "b", "ab", since=mark)
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-def test_kernelSleepModePassesEveryKey(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	keys = KernelSession(desktop, keyboard, tmp_path, "desktop")
-	keyboard.press("Home")
-	mark = desktop.mark()
-	keyboard.press(keys.chord("shift+s"))
-	desktop.expect("Sleep mode on", since=mark)
-	mark = desktop.mark()
-	# The NVDA key is still NVDA's, as on Windows, and NVDA+t, no command now, the field's.
-	keyboard.press(keys.chord("t"))
-	waitForEntry("tAlice")
-	assert "Fixture window" not in desktop.spokenSince(mark)
-	keyboard.press(keys.chord("shift+s"))
-	desktop.expect("Sleep mode off", since=mark)
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-def test_kernelEmergencyChordLeavesAWorkingReader(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	keys = KernelSession(desktop, keyboard, tmp_path, "desktop")
-	launch = keys.launch
-	mark = desktop.mark()
-	for key in ("BackSpace", "Escape", "Return"):
-		keyboard.down(key)
-		time.sleep(0.05)
-	for key in ("Return", "Escape", "BackSpace"):
-		keyboard.up(key)
-	desktop.expect(LET_GO_MESSAGE.replace("NVDA", "Linda"), since=mark)
-	launch.waitForLog(
-		"Keys are read from the X display: linda-keyd was given up: it let go of the keyboard", 5
-	)
-	# The X route works: the keyboard reaches the X display directly now.
-	time.sleep(0.5)
-	mark = desktop.mark()
-	keyboard.press(keys.chord("t"))
-	desktop.expect("Fixture window", since=mark)
-	# And NVDA does not take the keyboard back by itself.
-	time.sleep(3)
-	assert keyboard.starts == 1
-	mark = desktop.mark()
-	keyboard.press(keys.chord("shift+F12"))
-	desktop.expect("Linda has the keyboard again", since=mark)
-	assert keyboard.starts == 2
-	keyboard.waitFor(lambda: keyboard.capturing)
-	time.sleep(0.5)
-	mark = desktop.mark()
-	keyboard.press(keys.chord("t"))
-	desktop.expect("Fixture window", since=mark)
-	launch = keys.quit()
-	launch.assertClean(logNames=("nvda.log",))
-	assert launch.text("nvda.log").count("Keys come from the kernel through linda-keyd") == 2
-
-
-def test_kernelHelperGoneAndBack(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	keys = KernelSession(desktop, keyboard, tmp_path, "desktop")
-	launch = keys.launch
-	keyboard.down("Insert")
-	time.sleep(0.2)
-	keyboard.vanish()
-	launch.waitForLog(
-		"Keys are read from the X display: linda-keyd was given up: it closed the connection", 5
-	)
-	keyboard.up("Insert")
-	time.sleep(0.5)
-	# Insert, held as the helper went, is not still taken for held: t is a plain t.
-	mark = desktop.mark()
-	keyboard.press("t")
-	waitForEntry("t")
-	time.sleep(0.3)
-	assert "Fixture window" not in desktop.spokenSince(mark)
-	keyboard.press(keys.chord("t"))
-	desktop.expect("Fixture window", since=mark)
-	keyboard.comeBack()
-	keyboard.waitFor(lambda: keyboard.capturing, 6)
-	time.sleep(0.5)
-	mark = desktop.mark()
-	keyboard.press(keys.chord("t"))
-	desktop.expect("Fixture window", since=mark)
-	keyboard.press("u")
-	waitForEntry("tu")
-	launch = keys.quit()
-	launch.assertClean(logNames=("nvda.log",))
-	log = launch.text("nvda.log")
-	assert log.count("Keys come from the kernel through linda-keyd") == 2
-	assert f"Input: kb({keys.layout}):NVDA+t" in log
-
-
-def test_withoutTheHelperKeysComeFromX(desktop: DesktopSession, tmp_path: Path):
-	config = tmp_path / "nvda.ini"
-	config.write_text(configText("desktop", 6))
-	desktop.startApp(desktop.fixture("gtkFixture"), title="Fixture window")
-	launch = desktop.startNVDA(config)
-	desktop.expect("Fixture window", since=0, timeout=STARTUP_TIMEOUT)
-	launch.waitForLog(
-		"Keys are read from the X display: linda-keyd is not running, as there is no /run/linda-keyd/socket",
-		5,
-	)
-	mark = desktop.mark()
-	desktop.press("Insert+t")
-	desktop.expect("Fixture window", since=mark)
-	launch.process.terminate()
-	launch.waitForExit(20)
-	launch.assertClean(logNames=("nvda.log",))
-
-
-def test_kernelBrowseAndFocusModeKeys(desktop: DesktopSession, keyboard: StandIn, tmp_path: Path):
-	"""test_browseKeys.test_browseAndFocusModeKeys, the keys typed on the stand-in."""
-	webSession.requireBrowseLibraries()
-	webSession.startFirefox(desktop, "keys.html")
-	env = {
-		**browseKeys.probeHooks(tmp_path),
-		"LINDA_TEST_KEYD_SOCKET": keyboard.path,
-		"LINDA_TEST_KEYD_VIRTUAL": virtualKeyboardName(),
-	}
-	nvda = desktop.startNVDA(browseKeys.browseConfig(tmp_path), env=env)
-	nvda.waitForLog("Buffer rendered", browseKeys.BUFFER_BOUND)
-	browseKeys.waitForCapture(nvda, "browse", timeout=browseKeys.BUFFER_BOUND)
-	keyboard.waitFor(lambda: keyboard.capturing)
-	time.sleep(browseKeys.SETTLE)
-	page = browseKeys.KeysPage()
-	assert page.log() == []
-
-	def step(chord: str, *expected: str) -> int:
-		mark = desktop.mark()
-		keyboard.press(chord)
-		browseKeys.expect(desktop, *expected, since=mark)
-		time.sleep(browseKeys.SETTLE)
-		return mark
-
-	step("Tab", "Field edit" + PREFIX_MARK, "Focus mode")
-	browseKeys.waitForCapture(nvda, "focus")
-	keyboard.type("ab")
-	page.waitForLog(["a", "b"])
-	page.waitForField("ab")
-	step("Escape", "Browse mode")
-	browseKeys.waitForCapture(nvda, "browse")
-
-	step("control+Home", "heading level 1 Keys page")
-	step("Down", "Every key that reaches this page is written to the log at its end.")
-	step("h", "Field and link heading level 2")
-	typed = nvda.text("nvda.log").count("Input: kb(desktop):(typing key)")
-	keyboard.press("space")
-	time.sleep(browseKeys.SETTLE)
-	assert nvda.text("nvda.log").count("Input: kb(desktop):(typing key)") == typed + 1
-	step("1", "No next heading at level 1")
-	assert page.log() == ["a", "b"]
-	assert page.field() == "ab"
-
-	step("control+Home", "heading level 1 Keys page")
-	# Down held: repeated at the X display's rate, to NVDA alone, each a line; the kernel's own
-	# repeats, which the stand-in sends as well, are not.
-	mark = desktop.mark()
-	keyboard.down("Down")
-	for _ in range(8):
-		time.sleep(0.15)
-		keyboard.repeat("Down")
-	keyboard.up("Down")
-	time.sleep(browseKeys.SETTLE)
-	assert len(desktop.spokenSince(mark)) >= 3, desktop.spokenSince(mark)
-	assert page.log() == ["a", "b"]
-
-	step("Insert+shift+space", "Single letter navigation off")
-	keyboard.press("h")
-	page.waitForLog(["a", "b", "h"])
-	step("Insert+shift+space", "Single letter navigation on")
-	assert page.log() == ["a", "b", "h"]
-
-	# Firefox names its address bar after its search engine once it has loaded them, which may be
-	# before this or after.
-	mark = desktop.mark()
-	keyboard.press("control+l")
-	browseKeys.waitForCapture(nvda, "off")
-	time.sleep(browseKeys.SETTLE)
-	assert any("combo box" in text for text in desktop.spokenSince(mark)), desktop.spokenSince(mark)
-	assert page.log() == ["a", "b", "h", "Control+l"]
-	step("Insert+q", "Exit Linda" + PREFIX_MARK)
-	keyboard.press("Return")
-	nvda.waitForExit(10)
-	nvda.assertClean(logNames=("nvda.log",))

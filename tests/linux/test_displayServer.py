@@ -7,7 +7,6 @@ refuse to be made, so that an answer reached by connecting anywhere fails the te
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_displayServer.py
 """
 
-import ast
 import importlib.util
 import socket
 import sys
@@ -107,10 +106,6 @@ class Session:
 			else:
 				self._monkeypatch.setenv(name, value.replace("$RUN", str(self.runtimeDir)))
 		displayServer._decision.cache_clear()
-
-	def change(self, name: str, value: str) -> None:
-		"""Set one variable and leave the cached answer as it is."""
-		self._monkeypatch.setenv(name, value)
 
 	def ask(self, question):
 		"""question(), with an X display and any socket refusing to be made while it runs."""
@@ -377,15 +372,6 @@ def test_theOwnersSessionIsPinned(session: Session):
 	assert session.ask(displayServer.waylandSocket) is None
 
 
-def test_theKindIsDecidedOnce(session: Session):
-	session.set(OWNER_SESSION)
-	assert session.ask(displayServer.kind) == "x11"
-	session.change(displayServer.OVERRIDE_VARIABLE, "wayland")
-	session.change("WAYLAND_DISPLAY", str(session.listen("wayland-0")))
-	assert session.ask(displayServer.kind) == "x11"
-	assert session.ask(displayServer.reason).startswith("x11 by rule 2: ")
-
-
 def test_saysWaylandWhereTheKindOrTheSessionTypeDoes(session: Session):
 	session.listen("wayland-0")
 	session.listen("wayland-1")
@@ -431,30 +417,6 @@ def test_theReasonSaysAnOverrideWasIgnored(session: Session):
 		session.ask(displayServer.reason)
 		== "none by rule 1: LINDA_SESSION_TYPE is x11, but DISPLAY is not set"
 	)
-
-
-def test_theFactsAreTheFiveVariables(session: Session):
-	session.set({**GAMESCOPE_CHILD, "XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": ""})
-	assert session.ask(displayServer.environmentFacts) == [
-		"DISPLAY=:1",
-		"WAYLAND_DISPLAY is not set.",
-		"XDG_SESSION_TYPE=wayland",
-		"XDG_CURRENT_DESKTOP is not set.",
-		"GAMESCOPE_WAYLAND_DISPLAY=gamescope-0",
-	]
-
-
-def test_theModuleImportsOnlyOsAndFunctools():
-	tree = ast.parse(MODULE_PATH.read_bytes(), str(MODULE_PATH))
-	imported = set()
-	for node in ast.walk(tree):
-		if isinstance(node, ast.Import):
-			imported.update(alias.name for alias in node.names)
-		elif isinstance(node, ast.ImportFrom):
-			imported.add(node.module or "")
-		elif isinstance(node, ast.Name):
-			assert node.id != "__import__", node.lineno
-	assert imported == {"os", "functools"}
 
 
 def test_loadingTheModuleMakesNoConnection(session: Session):

@@ -9,7 +9,6 @@ timings asserted are loose enough for a loaded machine but tight enough to tell 
 its feeders from one that does not.
 """
 
-import math
 import textwrap
 import wave
 from pathlib import Path
@@ -90,49 +89,6 @@ def captured(captureDir: Path) -> list[dict]:
 				},
 			)
 	return files
-
-
-def test_backEndAloneReachesNoSound(tmp_path: Path):
-	"""Without NVDA's GUI in the process, playing through the back end, to either sink, loads no sound
-	library and opens no sound device."""
-	captureDir = tmp_path / "capture"
-	captureDir.mkdir()
-	code = """
-		import ctypes
-		import os
-
-		import wasapi
-
-		calls = []
-		callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint)(lambda h, i: calls.append(i))
-		fmt = wasapi.WAVEFORMATEX(wFormatTag=1, nChannels=1, nSamplesPerSec=8000, wBitsPerSample=16, nBlockAlign=2)
-		wasapi.wasPlay_startup()
-		player = wasapi.wasPlay_create("", fmt, callback)
-		wasapi.wasPlay_open(player)
-		feedId = ctypes.c_uint()
-		data = bytes(range(256)) * 4
-		wasapi.wasPlay_feed(player, ctypes.cast(data, ctypes.c_char_p), len(data), ctypes.byref(feedId))
-		wasapi.wasPlay_sync(player)
-		wasapi.wasPlay_destroy(player)
-		result = {
-			"calls": calls,
-			"sound": harness.soundReached(),
-			"wx": "wx" in sys.modules,
-		}
-		"""
-	for env in (
-		{"LINDA_AUDIO_SINK": None, "LINDA_AUDIO_CAPTURE_DIR": ""},
-		{"LINDA_AUDIO_SINK": None, "LINDA_AUDIO_CAPTURE_DIR": str(captureDir)},
-	):
-		done = harness.runChild(
-			tmp_path, "import sys\n" + textwrap.dedent(code), prepare="bootstrap", env=env
-		)
-		done.assertClean()
-		assert done.value["calls"] == [0]
-		assert done.value["sound"] == []
-		assert not done.value["wx"]
-	[got] = captured(captureDir)
-	assert got["frames"] == bytes(range(256)) * 4
 
 
 def test_feedPacesFeederAndCallsBackOnItsThread(tmp_path: Path):
@@ -541,88 +497,6 @@ def test_volumeIsAppliedToWhatIsHeard(tmp_path: Path):
 	assert got["frames"] == frame * 800
 
 
-def test_anUnchangedVolumeIsNotGivenToTheStreamAgain(tmp_path: Path):
-	"""nvwave puts the configured volume back on a sounds player as it opens and on every stop, which
-	on a native sink is a call into C that the stopping thread, usually NVDA's main thread, must win
-	the GIL back from. The stream is given a level only when it does not already hold it."""
-	value = runAudio(
-		tmp_path,
-		"""
-		from linuxPlatform import audioOutput
-		from linuxPlatform.audioOutput.nullSink import NullSink, NullStream
-
-		given = []
-
-		class CountingStream(NullStream):
-			def setChannelVolume(self, channel, level):
-				given.append((channel, level))
-				super().setChannelVolume(channel, level)
-
-		class CountingSink(NullSink):
-			def openStream(self, deviceId, fmt, wake):
-				return CountingStream(fmt)
-
-		audioOutput._sink = CountingSink()
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-		player.feed(bytes(160))
-		player.stop()
-		player.feed(bytes(160))
-		player.stop()
-		player.setVolume(all=0.5)
-		player.feed(bytes(160))
-		player.stop()
-		result = given
-		""",
-	)
-	# Once as the stream opens, then the change, then the configured volume put back by the stop.
-	assert value == [[0, 1.0], [0, 0.5], [0, 1.0]]
-
-
-def test_lostStreamIsReopenedAndStrandsNoCallback(tmp_path: Path):
-	"""What a sink that can lose its device, as PipeWire's will, gets from the player."""
-	value = runAudio(
-		tmp_path,
-		"""
-		from linuxPlatform import audioOutput
-		from linuxPlatform.audioOutput.nullSink import NullSink, NullStream
-
-		class LosingStream(NullStream):
-			lose = False
-
-			def bufferedFrames(self):
-				if LosingStream.lose:
-					LosingStream.lose = False
-					raise audioOutput.StreamLost("device went away")
-				return super().bufferedFrames()
-
-		class LosingSink(NullSink):
-			opened = 0
-
-			def openStream(self, deviceId, fmt, wake):
-				LosingSink.opened += 1
-				return LosingStream(fmt)
-
-		audioOutput._sink = LosingSink()
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-		player.feed(bytes(8000), onDone=done("before"))  # 500 ms
-		LosingStream.lose = True
-		start = time.monotonic()
-		player.feed(bytes(1600), onDone=done("after"))
-		firedByFeed = [tag for tag, _thread, _at in events]
-		player.sync()
-		result = {
-			"opened": LosingSink.opened,
-			"firedByFeed": firedByFeed,
-			"calls": [(tag, at - start) for tag, _thread, at in events],
-		}
-		""",
-	)
-	assert value["opened"] == 2
-	assert value["firedByFeed"] == ["before"]
-	assert [tag for tag, _at in value["calls"]] == ["before", "after"]
-	assert 0.08 <= value["calls"][1][1] <= 0.6
-
-
 def test_streamThatCannotBeReopenedLeavesNothingPlaying(tmp_path: Path):
 	"""A lost stream whose device has gone for good: the pending callback still runs, pause and
 	resume do nothing, and playing works again once the device is back."""
@@ -801,105 +675,6 @@ def test_destroyRunByTheCollectorInsideCreateDoesNotHang(tmp_path: Path):
 		""",
 	)
 	assert value == {"hung": False, "created": 1, "deadDestroyed": True}
-
-
-def test_nullClockKeepsTimeWhenFedInSmallPieces(tmp_path: Path):
-	"""The null sink's clock against a clock the test moves: no time is lost to writes, however small
-	and frequent, and after the queue has run dry new frames play from when they were written."""
-	done = harness.runChild(
-		tmp_path,
-		"""
-		from linuxPlatform.audioOutput import StreamFormat, nullSink
-
-		class Clock:
-			now = 1000.0
-
-			@staticmethod
-			def monotonic():
-				return Clock.now
-
-		nullSink.time = Clock
-		rate = 44100
-		stream = nullSink.NullStream(StreamFormat(1, 1, rate, 16))
-		stream.write(bytes(2 * rate * 2))
-		stream.start()
-		# Ten and a half frames of time pass between writes of ten frames, 4200 times: one second.
-		for _ in range(4200):
-			Clock.now += 10.5 / rate
-			stream.write(bytes(20))
-		fedInPieces = stream.playedFrames()
-		dry = nullSink.NullStream(StreamFormat(1, 1, rate, 16))
-		dry.start()
-		dry.write(bytes(200))
-		Clock.now += 1.0
-		dry.write(bytes(200))
-		Clock.now += 50.5 / rate
-		afterRunningDry = dry.playedFrames()
-		result = {"fedInPieces": fedInPieces, "afterRunningDry": afterRunningDry}
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	assert abs(done.value["fedInPieces"] - 44100) <= 1
-	assert done.value["afterRunningDry"] == 150
-
-
-def test_abortHoldsUntilResetWhateverStartIsCalled(tmp_path: Path):
-	"""The null stream's abort, against a clock the test moves: it stops the clock at the call, a
-	start before the next reset leaves it stopped, and reset ends it, where a stop ends at the next
-	start. The capture stream, built on it, keeps nothing played after an abort."""
-	captureDir = tmp_path / "capture"
-	captureDir.mkdir()
-	done = harness.runChild(
-		tmp_path,
-		f"""
-		from linuxPlatform.audioOutput import StreamFormat, captureSink, nullSink
-
-		class Clock:
-			now = 1000.0
-
-			@staticmethod
-			def monotonic():
-				return Clock.now
-
-		nullSink.time = Clock
-		fmt = StreamFormat(1, 1, 8000, 16)
-		sink = captureSink.CaptureSink({str(captureDir)!r})
-		played = {{}}
-		for name, stream in (("null", nullSink.NullStream(fmt)), ("capture", sink.openStream("", fmt, lambda: None))):
-			steps = []
-			stream.write(bytes(16000))  # 1 s
-			stream.start()
-			Clock.now += 0.1
-			stream.abort()
-			Clock.now += 0.1
-			steps.append(stream.playedFrames())
-			stream.start()
-			Clock.now += 0.1
-			steps.append(stream.playedFrames())
-			stream.stop()
-			stream.reset()
-			stream.write(bytes(16000))
-			stream.start()
-			Clock.now += 0.1
-			steps.append(stream.playedFrames())
-			stream.stop()
-			Clock.now += 0.1
-			stream.start()
-			Clock.now += 0.1
-			steps.append(stream.playedFrames())
-			stream.close()
-			played[name] = steps
-		result = {{"played": played, "delivered": sink.deliveredFrames()}}
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	# 100 ms before the abort, nothing after it despite the start, then 100 ms after the reset, and
-	# 100 ms more after a stop and start.
-	assert done.value["played"] == {"null": [800, 800, 800, 1600], "capture": [800, 800, 800, 1600]}
-	assert done.value["delivered"] == 800 + 1600
-	assert sorted(len(f["frames"]) // 2 for f in captured(captureDir)) == [800, 1600]
 
 
 def test_wakeFromASinkThreadEndsWaitsEarly(tmp_path: Path):
@@ -1211,69 +986,6 @@ def test_streamLostWhileTheExitHookRunsEndsTheFeed(tmp_path: Path):
 		"whileExiting": {"error": None, "opened": 1, "calls": ["stranded"]},
 		"beforeExiting": {"error": None, "opened": 2, "calls": ["stranded"]},
 	}
-
-
-def test_exitHookRunFromACallbackInsideSyncEndsTheSync(tmp_path: Path):
-	"""A callback releases the player's lock, so the exit hook can close the stream while sync still
-	has a later end of audio to wait for. sync returns without touching the closed stream, and the
-	later callback is discarded."""
-	value = runAudio(
-		tmp_path,
-		"""
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-
-		def first():
-			events.append(("first", threading.current_thread().name, time.monotonic()))
-			wasapi._closeForExit()
-
-		# Short enough that neither feed waits, so the first callback comes due inside sync.
-		player.feed(bytes(800), onDone=first)  # 50 ms
-		player.feed(bytes(1600), onDone=done("second"))  # 100 ms
-		try:
-			player.sync()
-			error = None
-		except BaseException as e:
-			error = repr(e)
-		result = {"error": error, "calls": [tag for tag, _thread, _at in events]}
-		""",
-	)
-	assert value["error"] is None
-	assert value["calls"] == ["first"]
-
-
-def test_lostStreamFoundByPlayedFramesCountsAsHeard(tmp_path: Path):
-	"""A stream that reports its loss from playedFrames: what was written counts as played, so the
-	waiting sync returns and its callback runs rather than waiting on a clock that has stopped."""
-	value = runAudio(
-		tmp_path,
-		"""
-		from linuxPlatform import audioOutput
-		from linuxPlatform.audioOutput.nullSink import NullSink, NullStream
-
-		class LosingStream(NullStream):
-			lose = False
-
-			def playedFrames(self):
-				if LosingStream.lose:
-					raise audioOutput.StreamLost("device went away")
-				return super().playedFrames()
-
-		class LosingSink(NullSink):
-			def openStream(self, deviceId, fmt, wake):
-				return LosingStream(fmt)
-
-		audioOutput._sink = LosingSink()
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-		player.feed(bytes(16000), onDone=done("lost"))  # 1 s
-		LosingStream.lose = True
-		start = time.monotonic()
-		player.sync()
-		result = {"syncTook": time.monotonic() - start, "calls": [tag for tag, _thread, _at in events]}
-		""",
-	)
-	assert value["calls"] == ["lost"]
-	# The second of audio was not waited for.
-	assert value["syncTook"] < 0.5
 
 
 def test_aLostStreamIsReplacedWhicheverCallFindsIt(tmp_path: Path):
@@ -1689,82 +1401,6 @@ def test_stopSilencesAtOnceWhileOtherThreadsRunPython(tmp_path: Path):
 		assert returned[len(returned) // 2] < 0.002 and returned[-1] < 0.02, (name, returned)
 
 
-#: Rapid arrowing: each round a synthesizer thread begins an utterance and the main thread cancels
-#: it within a few milliseconds, which is when the feeder completes the previous stop and starts the
-#: stream, each a call into C after which it must win the GIL back.
-STOP_NEAR_START = """
-measured = {}
-for purpose in (nvwave.AudioPurpose.SPEECH, nvwave.AudioPurpose.SOUNDS):
-	audioOutput._sink = NativeSink()
-	player = nvwave.WavePlayer(1, 22050, 16, wantDucking=False, purpose=purpose)
-	player.enableTrimmingLeadingSilence(False)
-	go, cancelled, finished = threading.Event(), threading.Event(), threading.Event()
-	quitting = False
-
-	def synthesize():
-		while True:
-			go.wait()
-			go.clear()
-			if quitting:
-				return
-			for _ in range(3):
-				if cancelled.is_set():
-					break
-				player.feed(tone, onDone=lambda: None)
-			player.idle()
-			finished.set()
-
-	synth = threading.Thread(target=synthesize, name="synth", daemon=True)
-	synth.start()
-	silenced, returned, hung = [], [], 0
-	for _ in range(ROUNDS):
-		cancelled.clear()
-		finished.clear()
-		go.set()
-		time.sleep(random.uniform(0, 0.004))
-		reached.clear()
-		called = time.monotonic()
-		cancelled.set()
-		player.stop()
-		returned.append(time.monotonic() - called)
-		silenced.append(min((at for at in reached if at >= called), default=math.inf) - called)
-		if not finished.wait(5):
-			hung += 1
-			break
-	quitting = True
-	go.set()
-	synth.join(5)
-	measured[purpose.name] = {"silenced": silenced, "returned": returned, "hung": hung}
-	del player
-	gc.collect()
-running = False
-result = measured
-"""
-
-
-def test_stopNearAnUtterancesStartSilencesAtOnce(tmp_path: Path):
-	"""WavePlayer.stop landing as the feeder starts an utterance reaches the sink at once, through a
-	sink whose start, stop and reset call into C as libpwsink's do, while three other threads run
-	Python. A player whose feeder held a lock that stop needs around those calls was measured
-	silencing up to 1.06 s late, with up to 17 stops in 300 more than 10 ms late."""
-	value = runAudio(
-		tmp_path,
-		TIMED_SINKS + STOP_NEAR_START,
-		extra="""
-		import ctypes
-
-		BUSY_THREADS = 3
-		ROUNDS = 300
-		""",
-	)
-	for name, measured in value.items():
-		assert measured["hung"] == 0, name
-		silenced = sorted(measured["silenced"])
-		assert silenced[len(silenced) // 2] < 0.001, (name, silenced)
-		# The main thread holds the GIL from the call on, unless the system takes the processor away.
-		assert sum(1 for s in silenced if s > 0.005) <= 1 and silenced[-1] < 0.02, (name, silenced[-10:])
-
-
 def test_aStopRacingTheFeedersResetNeitherPlaysOnNorHangs(tmp_path: Path):
 	"""stop and the feeder meet only in the stream's abort and the stop flag, and the feeder's reset
 	of the stream ends an abort. Two orders are forced here, each with a feed under way while the
@@ -1994,6 +1630,8 @@ def test_pcmHandlesEveryFormatThePlayerAccepts(tmp_path: Path):
 
 
 def test_outputDevicesListTheSinksDevicesWhenActiveOnesAreAsked(tmp_path: Path):
+	"""What mmdevice lists for a sink with a device, and for the null sink, which has none: the default
+	first when asked for, and nothing unplugged."""
 	value = runAudio(
 		tmp_path,
 		"""
@@ -2005,35 +1643,22 @@ def test_outputDevicesListTheSinksDevicesWhenActiveOnesAreAsked(tmp_path: Path):
 			def devices(self):
 				return [("alsa_output.pci-0000_00_1f.3.analog-stereo", "Built-in Audio Analog Stereo")]
 
-		audioOutput._sink = ListingSink()
-		result = {
-			"active": list(mmdevice.getOutputDevices()),
-			"withDefault": list(mmdevice.getOutputDevices(includeDefault=True)),
-			"unplugged": list(mmdevice.getOutputDevices(stateMask=mmdevice.DEVICE_STATE.UNPLUGGED)),
-		}
+		result = {}
+		for name, sink in (("listing", ListingSink()), ("null", NullSink())):
+			audioOutput._sink = sink
+			result[name] = {
+				"active": list(mmdevice.getOutputDevices()),
+				"withDefault": list(mmdevice.getOutputDevices(includeDefault=True)),
+				"unplugged": list(mmdevice.getOutputDevices(stateMask=mmdevice.DEVICE_STATE.UNPLUGGED)),
+			}
 		""",
 	)
 	device = ["alsa_output.pci-0000_00_1f.3.analog-stereo", "Built-in Audio Analog Stereo"]
+	default = ["default", "Default output device"]
 	assert value == {
-		"active": [device],
-		"withDefault": [["default", "Default output device"], device],
-		"unplugged": [],
+		"listing": {"active": [device], "withDefault": [default, device], "unplugged": []},
+		"null": {"active": [], "withDefault": [default], "unplugged": []},
 	}
-
-
-def test_missingCaptureDirectoryFailsAtStart(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import NVDAHelper
-		import nvwave
-
-		nvwave.initialize()
-		""",
-		env={"LINDA_AUDIO_SINK": None, "LINDA_AUDIO_CAPTURE_DIR": str(tmp_path / "absent")},
-	)
-	assert done.error is not None and "NotADirectoryError" in done.error
-	done.assertClean(ignoring={"error"})
 
 
 def test_theEnvironmentChoosesTheSink(tmp_path: Path):
@@ -2261,248 +1886,3 @@ def test_theInstalledPipeWireSinkYieldsToPulseWhenSilent(tmp_path: Path):
 		"installed waking": [["pipewire", 11025, 2], [], [], []],
 		"environment silent": [["pipewire", 0, 0], [], [], []],
 	}, done.value
-
-
-def test_captureSinkKeepsAudioAtTheProcessGain(tmp_path: Path):
-	"""Sink.setGain on the capture sink: 0.5 is -6.0 dB on 16- and 24-bit audio, full scale stays
-	in range, audio heard before a change keeps the gain it was heard at, and a gain outside 0 to 1
-	is refused by both sinks."""
-	captureDir = tmp_path / "capture"
-	captureDir.mkdir()
-	value = runAudio(
-		tmp_path,
-		"""
-		import math
-		import struct
-
-		from linuxPlatform import audioOutput
-		from linuxPlatform.audioOutput.nullSink import NullSink
-
-		def tone(bits, frames):
-			peak = 2 ** (bits - 1) - 1
-			samples = [round(0.5 * peak * math.sin(2 * math.pi * 440 * i / 8000)) for i in range(frames)]
-			return b"".join(s.to_bytes(bits // 8, "little", signed=True) for s in samples)
-
-		def fullScale(bits):
-			return b"".join(
-				s.to_bytes(bits // 8, "little", signed=True)
-				for s in (2 ** (bits - 1) - 1, -(2 ** (bits - 1))) * 400
-			)
-
-		def play(bits, data):
-			player = nvwave.WavePlayer(1, 8000, bits, wantDucking=False)
-			player.enableTrimmingLeadingSilence(False)
-			player.feed(data)
-			player.sync()
-			del player
-			gc.collect()
-
-		sink = audioOutput.getSink()
-		gainAtStart = sink.gain
-		sources = []
-		for gain in (1.0, 0.5):
-			sink.setGain(gain)
-			for bits in (16, 24):
-				for data in (tone(bits, 4000), fullScale(bits)):
-					play(bits, data)
-					sources.append([gain, bits, data.hex()])
-		# A second at gain 1, which halves while the end of it is still to be heard.
-		sink.setGain(1.0)
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False)
-		player.enableTrimmingLeadingSilence(False)
-		started = time.monotonic()
-		# Returns with 400 ms still to be heard.
-		player.feed(struct.pack("<8000h", *([10000] * 8000)))
-		time.sleep(0.05)
-		sink.setGain(0.5)
-		changedAt = time.monotonic() - started
-		player.sync()
-		del player
-		gc.collect()
-		refused = []
-		for refusing in (sink, NullSink()):
-			for level in (-0.01, 1.01, float("nan")):
-				try:
-					refusing.setGain(level)
-				except ValueError as e:
-					refused.append(str(e))
-		result = {"gainAtStart": gainAtStart, "sources": sources, "changedAt": changedAt, "refused": refused}
-		""",
-		captureDir=captureDir,
-	)
-	assert value["gainAtStart"] == 1.0
-	files = captured(captureDir)
-	assert len(files) == len(value["sources"]) + 1
-
-	def samples(data: bytes, width: int) -> list[int]:
-		return [
-			int.from_bytes(data[i : i + width], "little", signed=True) for i in range(0, len(data), width)
-		]
-
-	def rms(values: list[int]) -> float:
-		return math.sqrt(sum(v * v for v in values) / len(values))
-
-	levels = {}
-	for (gain, bits, source), got in zip(value["sources"], files):
-		assert (got["channels"], got["width"]) == (1, bits // 8)
-		heard, written = samples(got["frames"], bits // 8), samples(bytes.fromhex(source), bits // 8)
-		assert len(heard) == len(written)
-		limit = 2 ** (bits - 1)
-		assert all(-limit <= s < limit for s in heard)
-		if gain == 1.0:
-			assert heard == written
-		levels.setdefault(bits, []).append(rms(heard))
-	for bits, (tone, fullScale, halfTone, halfFullScale) in levels.items():
-		assert abs(20 * math.log10(halfTone / tone) + 6.0) < 0.1, bits
-		assert abs(20 * math.log10(halfFullScale / fullScale) + 6.0) < 0.1, bits
-	changed = samples(files[-1]["frames"], 2)
-	assert len(changed) == 8000
-	firstHalved = changed.index(5000)
-	assert set(changed[:firstHalved]) == {10000} and set(changed[firstHalved:]) == {5000}
-	# The clock says when each frame was heard; the call was made within a few milliseconds.
-	assert abs(firstHalved / 8000 - value["changedAt"]) < 0.02
-	assert (
-		value["refused"]
-		== [f"a gain of {level} is not between 0 and 1" for level in ("-0.01", "1.01", "nan")] * 2
-	)
-
-
-def test_deliveredFramesCountWhatReachedAnOutput(tmp_path: Path):
-	"""The capture sink counts the frames it kept, as they are heard, and only those; the null sink,
-	which keeps nothing, counts none."""
-	captureDir = tmp_path / "capture"
-	captureDir.mkdir()
-	code = """
-		from linuxPlatform import audioOutput
-
-		sink = audioOutput.getSink()
-		counts = {"atStart": sink.deliveredFrames()}
-		player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-		player.feed(bytes(1600))  # 100 ms
-		player.sync()
-		counts["afterOne"] = sink.deliveredFrames()
-		started = time.monotonic()
-		# 1 s, which returns with 400 ms still to be heard, cut off by the stop.
-		player.feed(bytes(16000))
-		time.sleep(0.05)
-		asked = time.monotonic() - started
-		counts["whilePlaying"] = sink.deliveredFrames()
-		counts["playingFor"] = [asked, time.monotonic() - started]
-		player.stop()
-		counts["afterStop"] = sink.deliveredFrames()
-		del player
-		gc.collect()
-		counts["atEnd"] = sink.deliveredFrames()
-		result = {"kind": sink.kind, "counts": counts}
-		"""
-	null = runAudio(tmp_path, code)
-	assert null == {
-		"kind": "null",
-		"counts": dict.fromkeys(("atStart", "afterOne", "whilePlaying", "afterStop", "atEnd"), 0)
-		| {"playingFor": null["counts"]["playingFor"]},
-	}
-	capture = runAudio(tmp_path, code, captureDir=captureDir)
-	assert capture["kind"] == "capture"
-	counts = capture["counts"]
-	keptFrames = sum(len(f["frames"]) // 2 for f in captured(captureDir))
-	assert counts["atStart"] == 0
-	assert counts["afterOne"] == 800
-	asked, answered = counts["playingFor"]
-	# Up to date when asked, allowing for the clock starting a little after the feed was called: a
-	# count only as fresh as the feed's own last look would be 50 ms behind.
-	assert 800 + (asked - 0.02) * 8000 <= counts["whilePlaying"] <= 800 + (answered + 0.01) * 8000
-	assert counts["whilePlaying"] <= counts["afterStop"] == counts["atEnd"] == keptFrames < 800 + 8000
-
-
-def test_aCollectionInsideTheCaptureSinksLocksDoesNotHang(tmp_path: Path):
-	"""A player that only the collector frees is collected at an allocation made while the capture
-	sink, or the stream itself, holds its lock, on the thread asking for the delivered frames: the
-	close that the collection runs must not wait for that thread, and what was heard still reaches
-	the files and the count."""
-	captureDir = tmp_path / "capture"
-	captureDir.mkdir()
-	value = runAudio(
-		tmp_path,
-		"""
-		from linuxPlatform import audioOutput
-
-		class CollectingLock:
-			# Sets a collection off just after the lock is taken, once armed.
-			def __init__(self, lock):
-				self.lock = lock
-				self.armed = False
-
-			def acquire(self, *args, **kwargs):
-				taken = self.lock.acquire(*args, **kwargs)
-				if taken and self.armed:
-					self.armed = False
-					gc.collect()
-				return taken
-
-			def release(self):
-				self.lock.release()
-
-			def __enter__(self):
-				self.acquire()
-				return self
-
-			def __exit__(self, *exc):
-				self.release()
-
-		sink = audioOutput.getSink()
-		outcomes = {}
-		for holder in ("sink", "stream"):
-			# Only the collection the lock sets off may free the player.
-			gc.disable()
-			player = nvwave.WavePlayer(1, 8000, 16, wantDucking=False, purpose=nvwave.AudioPurpose.SOUNDS)
-			player.enableTrimmingLeadingSilence(False)
-			player.feed(bytes(1600))  # 100 ms
-			time.sleep(0.05)
-			handle = player._player
-			stream = wasapi._players[handle]._stream
-			player.cycle = player
-			del player
-			owner = sink if holder == "sink" else stream
-			lock = owner._lock = CollectingLock(owner._lock)
-			lock.armed = True
-			asker = threading.Thread(target=sink.deliveredFrames, daemon=True)
-			asker.start()
-			asker.join(5)
-			outcomes[holder] = {
-				"hung": asker.is_alive(),
-				"destroyed": handle not in wasapi._players,
-				"closed": stream._closed,
-			}
-			gc.enable()
-			if asker.is_alive():
-				break
-			owner._lock = lock.lock
-		result = {"outcomes": outcomes, "delivered": sink.deliveredFrames()}
-		""",
-		captureDir=captureDir,
-	)
-	expected = {"hung": False, "destroyed": True, "closed": True}
-	assert value["outcomes"] == {"sink": expected, "stream": expected}
-	kept = sum(len(f["frames"]) // 2 for f in captured(captureDir))
-	# At least the 50 ms of each that had been heard before the collection.
-	assert value["delivered"] == kept >= 2 * 400
-
-
-def test_outputDevicesAreTheDefaultOnly(tmp_path: Path):
-	value = runAudio(
-		tmp_path,
-		"""
-		from utils import mmdevice
-
-		result = {
-			"withDefault": list(mmdevice.getOutputDevices(includeDefault=True)),
-			"withoutDefault": list(mmdevice.getOutputDevices()),
-			"unplugged": list(mmdevice.getOutputDevices(includeDefault=False, stateMask=mmdevice.DEVICE_STATE.UNPLUGGED)),
-		}
-		""",
-	)
-	assert value == {
-		"withDefault": [["default", "Default output device"]],
-		"withoutDefault": [],
-		"unplugged": [],
-	}

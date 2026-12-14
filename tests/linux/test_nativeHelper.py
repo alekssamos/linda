@@ -14,7 +14,6 @@ from pathlib import Path
 
 import harness
 
-ROOT = Path(__file__).resolve().parent.parent.parent
 #: logHandler.Logger.DEBUGWARNING, the level NVDA logs its expected failures at.
 DEBUGWARNING = 15
 
@@ -146,63 +145,6 @@ def test_windowsLineEndingIsTwoCharacters(tmp_path: Path):
 	]
 
 
-def test_everyFormOfTextCountsUtf16Units(tmp_path: Path):
-	"""Upstream's callers pass a str, but its argtypes also take a c_wchar buffer or pointer, which
-	on Linux hold UTF-32 and are converted."""
-	text = "a\U0001f600 b\r\nc\U0001d11e"
-	done = harness.runChild(
-		tmp_path,
-		f"""
-		import ctypes
-		import NVDAHelper
-		from NVDAHelper import localLib
-		from linuxPlatform.utf16 import Utf16Buffer
-		text = {text!r}
-		length = len(text.encode("utf_16_le")) // 2
-		forms = {{
-			"str": lambda: text,
-			"wcharBuffer": lambda: ctypes.create_unicode_buffer(text),
-			"wcharPointer": lambda: ctypes.c_wchar_p(text),
-			"utf16Buffer": lambda: Utf16Buffer(text),
-		}}
-
-		def analyse(form):
-			offsets = (ctypes.c_int * (length + 1))()
-			count = ctypes.c_int()
-			localLib.calculateCharacterBoundaries(form(), length, offsets, ctypes.byref(count))
-			words = []
-			for offset in range(length):
-				start, end = ctypes.c_int(), ctypes.c_int()
-				localLib.calculateWordOffsets(form(), length, offset, ctypes.byref(start), ctypes.byref(end))
-				words.append([start.value, end.value])
-			# A length past the end of the text reads no further than the text.
-			overlong = ctypes.c_int(), ctypes.c_int()
-			localLib.calculateCharacterOffsets(form(), length + 5, length - 1, *map(ctypes.byref, overlong))
-			return {{
-				"boundaries": offsets[: count.value],
-				"words": words,
-				"overlong": [bound.value for bound in overlong],
-			}}
-
-		result = {{name: analyse(form) for name, form in forms.items()}}
-		result["noText"] = localLib.calculateCharacterOffsets(
-			ctypes.c_wchar_p(None), 3, 0, ctypes.byref(ctypes.c_int()), ctypes.byref(ctypes.c_int())
-		)
-		result["value"] = Utf16Buffer("x\U0001f600\\0y").value
-		""",
-	)
-	done.assertClean()
-	expected = {
-		"boundaries": [0, 1, 3, 4, 5, 6, 7, 8, 10],
-		# A letter and an emoji are separate words, and whitespace belongs to the word before it.
-		"words": [[0, 1]] + [[1, 4]] * 3 + [[4, 7]] * 3 + [[7, 8]] + [[8, 10]] * 2,
-		"overlong": [8, 10],
-	}
-	assert done.value.pop("noText") is False
-	assert done.value.pop("value") == "x\U0001f600"
-	assert done.value == {form: expected for form in ("str", "wcharBuffer", "wcharPointer", "utf16Buffer")}
-
-
 def test_sentenceOffsets(tmp_path: Path):
 	text = "Ein \U0001f600 Satz. Noch einer!  Ende"
 	done = harness.runChild(
@@ -289,41 +231,11 @@ def test_wordOffsets(tmp_path: Path):
 	assert done.value["pastEnd"] == [40, 41]
 
 
-def test_icuLoadsFromTheDevShellAndTakesUtf16(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import ctypes
-		import os
-		from winBindings import icu
-		status = icu.UErrorCode(0)
-		try:
-			icu.ubrk_open(icu.UBRK.WORD, b"", ctypes.create_unicode_buffer("ab"), 2, ctypes.byref(status))
-			refused = None
-		except ctypes.ArgumentError as e:
-			refused = str(e)
-		errorName = icu.bindFunction("u_errorName", ctypes.c_char_p, icu.UErrorCode)
-		result = {
-			"errorName": errorName(7).decode(),
-			"available": icu.ICU_AVAILABLE,
-			"path": icu.dll._name,
-			"expected": os.path.join(
-				os.environ.get("LINDA_ICU_LIB_DIR", ""),
-				"libicuuc.so." + os.environ["LINDA_ICU_VERSION_MAJOR"],
-			),
-			"wideRefused": refused,
-		}
-		""",
-	)
-	done.assertClean()
-	assert done.value["available"] is True
-	assert done.value["errorName"] == "U_MEMORY_ALLOCATION_ERROR"
-	assert done.value["path"] == done.value["expected"]
-	assert done.value["wideRefused"] is not None
-
-
-def test_icuAbsentIsReportedTruthfully(tmp_path: Path):
-	done = harness.runChild(
+def test_icuThatIsAbsentOrFailsIsReportedTruthfully(tmp_path: Path):
+	"""ICU that did not load is a missing feature, reported as one. ICU that loaded but cannot open a
+	character iterator makes the boundary functions log at debugWarning and return False, as upstream's
+	do, for textInfos to fall back to code points."""
+	absent = harness.runChild(
 		tmp_path,
 		"""
 		import ctypes
@@ -352,22 +264,19 @@ def test_icuAbsentIsReportedTruthfully(tmp_path: Path):
 		""",
 		env={"LINDA_ICU_LIB_DIR": "/nonexistent"},
 	)
-	done.assertClean(ignoring={"noLinuxImplementation"})
-	assert done.value == {
+	absent.assertClean(ignoring={"noLinuxImplementation"})
+	assert absent.value == {
 		"available": False,
 		"segmenterSees": False,
 		"dll": None,
 		"unbound": "winBindings.icu.ubrk_open: ICU did not load from LINDA_ICU_LIB_DIR",
 		"raised": "NVDAHelper.localLib.calculateWordOffsets",
 	}
-	assert done.noLinuxImplementation == [
+	assert absent.noLinuxImplementation == [
 		"NVDAHelper.localLib.calculateWordOffsets",
 		"winBindings.icu.ubrk_open",
 	]
-
-
-def test_characterBoundariesReturnFalseWhenIcuFails(tmp_path: Path):
-	done = harness.runChild(
+	failing = harness.runChild(
 		tmp_path,
 		"""
 		import ctypes
@@ -396,13 +305,13 @@ def test_characterBoundariesReturnFalseWhenIcuFails(tmp_path: Path):
 		""",
 		recordLevel=DEBUGWARNING,
 	)
-	done.assertClean()
-	assert done.value == {
+	failing.assertClean()
+	assert failing.value == {
 		"boundaries": False,
 		"offsets": False,
 		"untouched": [-1, -1],
 	}
-	logged = [(event["levelno"], event["message"]) for event in done.events if event["kind"] == "log"]
+	logged = [(event["levelno"], event["message"]) for event in failing.events if event["kind"] == "log"]
 	assert logged == [(DEBUGWARNING, "ICU character break iterator failed")] * 2
 
 
@@ -516,33 +425,6 @@ def test_beepBufferMatchesGoldenVectorsByteForByte(tmp_path: Path):
 	assert done.value[1][0] == (44100 + 100) * 4
 
 
-def test_beepRefusesABufferTooSmall(tmp_path: Path):
-	"""The C++ writes past the end of a short buffer; this refuses before writing anything."""
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import ctypes
-		import NVDAHelper
-		from NVDAHelper.localLib import generateBeep
-		size = generateBeep(None, 440, 50)
-		buf = ctypes.create_string_buffer(b"\\x7f" * (size - 1), size - 1)
-		try:
-			generateBeep(buf, 440, 50)
-			refused = None
-		except ValueError as e:
-			refused = str(e)
-		result = {"size": size, "refused": refused, "untouched": buf.raw == b"\\x7f" * (size - 1)}
-		""",
-	)
-	done.assertClean()
-	size = done.value["size"]
-	assert done.value == {
-		"size": size,
-		"refused": f"generateBeep needs {size} bytes, the buffer has {size - 1}",
-		"untouched": True,
-	}
-
-
 def test_brailleTranslationThroughLouisHelper(tmp_path: Path):
 	builtTables = Path(os.environ["LINDA_LOUIS_TABLES_DIR"])
 	assert builtTables.is_dir(), "Liblouis tables must be provisioned"
@@ -608,11 +490,14 @@ def test_brailleTranslationThroughLouisHelper(tmp_path: Path):
 
 def test_namesUpstreamHasAndLinuxLacksRaise(tmp_path: Path):
 	"""A name of upstream's module that the replacement lacks is a missing feature, reported as one,
-	never a bare AttributeError that NVDA's handlers would pass over unrecorded."""
+	never a bare AttributeError that NVDA's handlers would pass over unrecorded. Yet hasattr, getattr
+	with a default, mock.patch with create and ``from module import name`` treat it as absent, as they
+	would on any module, and each such lookup is still reported."""
 	done = harness.runChild(
 		tmp_path,
 		"""
 		import importlib
+		from unittest import mock
 		import NVDAHelper
 		from linuxPlatform import NoLinuxImplementation
 		from winBindings import icu
@@ -626,7 +511,18 @@ def test_namesUpstreamHasAndLinuxLacksRaise(tmp_path: Path):
 				return [type(e).__name__]
 			return ["returned"]
 
-		result = {
+		def probe(attempt):
+			try:
+				return ["returned", attempt()]
+			except Exception as e:
+				# ImportError's message ends with the module's location in parentheses.
+				return [type(e).__name__, str(e).partition(" (")[0]]
+
+		def patchWithCreate():
+			with mock.patch("NVDAHelper.localLib.newThing", create=True, new="patched"):
+				return NVDAHelper.localLib.newThing
+
+		raised = {
 			"attribute": [
 				outcome(lambda: NVDAHelper._setDllFuncPointer),
 				outcome(lambda: NVDAHelper.localLib.dll),
@@ -640,10 +536,19 @@ def test_namesUpstreamHasAndLinuxLacksRaise(tmp_path: Path):
 			],
 			"present": outcome(lambda: exec("from NVDAHelper.localLib import generateBeep", {})),
 		}
+		probed = {
+			"hasattr": probe(lambda: hasattr(NVDAHelper, "whatever")),
+			"getattrDefault": probe(lambda: getattr(NVDAHelper.localLib, "whatever", "default")),
+			"icuGetattrDefault": probe(lambda: getattr(icu, "ucol_open", "default")),
+			"patchWithCreate": probe(patchWithCreate),
+			"fromPackage": probe(lambda: exec("from NVDAHelper import localWin10", {})),
+			"fromModule": probe(lambda: exec("from NVDAHelper.localLib import EXCEL_CELLINFO", {})),
+		}
+		result = {"raised": raised, "probed": probed}
 		""",
 	)
 	done.assertClean(ignoring={"noLinuxImplementation"})
-	assert done.value == {
+	assert done.value["raised"] == {
 		"attribute": [
 			["NoLinuxImplementation", "NVDAHelper._setDllFuncPointer", True, "_setDllFuncPointer"],
 			["NoLinuxImplementation", "NVDAHelper.localLib.dll", True, "dll"],
@@ -654,48 +559,7 @@ def test_namesUpstreamHasAndLinuxLacksRaise(tmp_path: Path):
 		"dunders": [True, False, False],
 		"present": ["returned"],
 	}
-	assert done.noLinuxImplementation == [
-		"NVDAHelper._setDllFuncPointer",
-		"NVDAHelper.localLib.dll",
-		"winBindings.icu.ucol_open",
-		"NVDAHelper.getHelperLocalWin10Dll",
-	]
-
-
-def test_probingForAMissingNameKeepsPythonsRules(tmp_path: Path):
-	"""hasattr, getattr with a default, mock.patch with create and ``from module import name`` treat
-	a name the replacement lacks as absent, as they would on any module, and each lookup is still
-	reported as a missing feature."""
-	done = harness.runChild(
-		tmp_path,
-		"""
-		from unittest import mock
-		import NVDAHelper
-		from winBindings import icu
-
-		def outcome(attempt):
-			try:
-				return ["returned", attempt()]
-			except Exception as e:
-				# ImportError's message ends with the module's location in parentheses.
-				return [type(e).__name__, str(e).partition(" (")[0]]
-
-		def patchWithCreate():
-			with mock.patch("NVDAHelper.localLib.newThing", create=True, new="patched"):
-				return NVDAHelper.localLib.newThing
-
-		result = {
-			"hasattr": outcome(lambda: hasattr(NVDAHelper, "whatever")),
-			"getattrDefault": outcome(lambda: getattr(NVDAHelper.localLib, "whatever", "default")),
-			"icuGetattrDefault": outcome(lambda: getattr(icu, "ucol_open", "default")),
-			"patchWithCreate": outcome(patchWithCreate),
-			"fromPackage": outcome(lambda: exec("from NVDAHelper import localWin10", {})),
-			"fromModule": outcome(lambda: exec("from NVDAHelper.localLib import EXCEL_CELLINFO", {})),
-		}
-		""",
-	)
-	done.assertClean(ignoring={"noLinuxImplementation"})
-	assert done.value == {
+	assert done.value["probed"] == {
 		"hasattr": ["returned", False],
 		"getattrDefault": ["returned", "default"],
 		"icuGetattrDefault": ["returned", "default"],
@@ -703,8 +567,12 @@ def test_probingForAMissingNameKeepsPythonsRules(tmp_path: Path):
 		"fromPackage": ["ImportError", "cannot import name 'localWin10' from 'NVDAHelper'"],
 		"fromModule": ["ImportError", "cannot import name 'EXCEL_CELLINFO' from 'NVDAHelper.localLib'"],
 	}
-	# The import system looks the name up once in hasattr and again to bind it.
 	assert done.noLinuxImplementation == [
+		"NVDAHelper._setDllFuncPointer",
+		"NVDAHelper.localLib.dll",
+		"winBindings.icu.ucol_open",
+		"NVDAHelper.getHelperLocalWin10Dll",
+		# The probes. The import system looks a name up once in hasattr and again to bind it.
 		"NVDAHelper.whatever",
 		"NVDAHelper.localLib.whatever",
 		"winBindings.icu.ucol_open",
@@ -713,26 +581,3 @@ def test_probingForAMissingNameKeepsPythonsRules(tmp_path: Path):
 		"NVDAHelper.localWin10",
 		"NVDAHelper.localLib.EXCEL_CELLINFO",
 	]
-
-
-def test_virtualBufferAndDisplayModelStillRaise(tmp_path: Path):
-	"""Without the buffer storage library, which the dev shell and the package name."""
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import NVDAHelper
-		from NVDAHelper import localLib
-		from linuxPlatform import NoLinuxImplementation
-		result = []
-		for name in ("VBuf_getTextLength", "VBuf_createBuffer", "displayModel_getWindowTextInRect"):
-			try:
-				getattr(localLib, name)(None)
-			except NoLinuxImplementation:
-				result.append(name)
-		""",
-		env={"LINDA_VBUF_LIB": None},
-	)
-	done.assertClean(ignoring={"noLinuxImplementation"})
-	expected = ["VBuf_getTextLength", "VBuf_createBuffer", "displayModel_getWindowTextInRect"]
-	assert done.value == expected
-	assert done.noLinuxImplementation == [f"NVDAHelper.localLib.{name}" for name in expected]

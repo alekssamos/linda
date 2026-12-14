@@ -21,6 +21,11 @@ KEY_NAMES = frozenset(("vk", "vkCode", "char", "ch", "keycode", "scan", "scanCod
 #: The files whose log and exception texts are held here.
 FILES = (
 	harness.SOURCE / "linuxPlatform" / "keys" / "x11.py",
+	harness.SOURCE / "linuxPlatform" / "keys" / "kernel.py",
+	harness.SOURCE / "linuxPlatform" / "keys" / "keydClient.py",
+	harness.SOURCE / "linuxPlatform" / "keys" / "route.py",
+	harness.SOURCE / "linuxPlatform" / "keys" / "waylandRoute.py",
+	harness.SOURCE / "linuxPlatform" / "atspi" / "typedChars.py",
 	harness.SOURCE / "linuxPlatform" / "inputHook.py",
 )
 

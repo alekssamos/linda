@@ -5,12 +5,10 @@ nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_terminalW
 """
 
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import desktopSession
 import harness
-import pytest
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
@@ -142,12 +140,6 @@ def test_terminalWordsPartitionEachLine(tmp_path: Path):
 	pathWords = done.value[0]["words"]
 	starts = sorted({start for start, _end in pathWords})
 	assert [PARTITIONED_LINES[0][start : pathWords[start][1]] for start in starts] == PATH_WORDS
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def step(desktop: DesktopSession, chord: str, expected: str) -> None:

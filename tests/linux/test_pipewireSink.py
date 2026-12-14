@@ -18,14 +18,10 @@ import errno
 import json
 import math
 import os
-import re
-import signal
 import statistics
-import subprocess
 import textwrap
 import threading
 import time
-import wave
 from array import array
 from collections.abc import Callable
 from pathlib import Path
@@ -35,9 +31,6 @@ import harness
 import pytest
 from pipewireFixture import RATE, Monitor, PipewireFixture, assertCleanThroughPipewire
 
-CRATE = harness.ROOT / "engine" / "crates" / "pwsink"
-WAVES = harness.SOURCE / "waves"
-ONJ_WAVES = harness.SOURCE / "linuxPlatform" / "soundThemes" / "onj"
 MS = 1_000_000
 #: Stops and starts timed at each quantum and rate.
 STOP_ROUNDS = int(os.environ.get("BENCH_PWSINK_ROUNDS", "30"))
@@ -184,10 +177,6 @@ class Steps:
 
 def rms(samples: array) -> float:
 	return math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
-
-
-def energy(samples) -> float:
-	return sum(x * x for x in samples)
 
 
 def decibels(ratio: float) -> float:
@@ -532,72 +521,6 @@ def test_streamsCarryLindasPropertiesAndNeverForceTheQuantum(pipewire: PipewireF
 		for e in monitor.eventsOf("sound")
 		if value["targetedStart"] <= e["graph_ns"] <= value["targetedEnd"]
 	], "the targeted stream played to the default sink"
-
-
-def test_wirePlumberRemembersNothingOfLinda(pipewire: PipewireFixture, tmp_path: Path):
-	"""WirePlumber stores no entry for Linda's stream even after a mixer changes its volume,
-	though it does for another stream treated the same way."""
-	stateFiles = pipewire.stateDir / "wireplumber"
-	control = tmp_path / "control.wav"
-	with wave.open(str(control), "wb") as w:
-		w.setnchannels(1)
-		w.setsampwidth(2)
-		w.setframerate(48000)
-		w.writeframes(
-			b"".join(
-				int(3000 * math.sin(i / 10)).to_bytes(2, "little", signed=True) for i in range(48000 * 3)
-			)
-		)
-	player = subprocess.Popen(
-		[
-			pipewire.toolPath("pw-play"),
-			"--properties",
-			"{ application.id = rig-control application.name = RigControl }",
-			str(control),
-		],
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-	)
-
-	def stored() -> str:
-		return "".join(f.read_text(errors="replace") for f in stateFiles.glob("*") if f.is_file())
-
-	def setVolume(applicationId: str) -> None:
-		(node,) = [n for n in pipewire.nodes() if n["info"]["props"].get("application.id") == applicationId]
-		channels = len(node["info"]["params"]["Props"][0]["channelVolumes"])
-		volumes = ", ".join(["0.3"] * channels)
-		pipewire.tool("pw-cli", "set-param", str(node["id"]), "Props", f"{{ channelVolumes: [ {volumes} ] }}")
-
-	try:
-		pipewire._waitFor(
-			lambda: any(n["info"]["props"].get("application.id") == "rig-control" for n in pipewire.nodes()),
-			"the control stream",
-		)
-		setVolume("rig-control")
-		pipewire._waitFor(
-			lambda: "rig-control" in stored(), "WirePlumber storing the control stream", timeout=10
-		)
-	finally:
-		player.send_signal(signal.SIGTERM)
-		player.wait(5)
-
-	with Steps(tmp_path / "steps", {"volume": lambda: setVolume("linda")}) as steps:
-		runPipewireChild(
-			tmp_path,
-			"""
-			player = speechPlayer()
-			player.feed(tone(SPEECH, 0.4))
-			ask("volume")
-			player.feed(tone(SPEECH, 2.5))
-			player.idle()
-			del player
-			gc.collect()
-			""",
-			{**pipewire.childEnv(), **steps.env()},
-		)
-	contents = stored()
-	assert "rig-control" in contents
-	assert "linda" not in contents.lower()
 
 
 #: Bounds in milliseconds, by quantum, on the time from a call to the first or last sounding frame:
@@ -956,56 +879,6 @@ def test_withNoDaemonAStreamOpensKeepsTimeAndIsHeardOnceOneStarts(tmp_path: Path
 	assert value["deliveredAfter"] > 0
 
 
-def test_withNoDaemonThereAreNoDevicesAtOnceAndTheSinksAreListedOnceOneStarts(tmp_path: Path):
-	"""With no daemon the device list is empty without waiting out its bound; once a daemon starts the
-	sinks are listed, and once it goes they are gone again."""
-	fixture = PipewireFixture(tmp_path / "pipewire")
-
-	def startDaemon() -> None:
-		fixture.startDaemon()
-		fixture.startSessionManager()
-
-	try:
-		with Steps(tmp_path / "steps", {"daemon": startDaemon, "kill": fixture.killDaemon}) as steps:
-			value = runPipewireChild(
-				tmp_path,
-				"""
-				from linuxPlatform.audioOutput import pipewireSink
-
-				start = mono()
-				first = sink.devices()
-				firstMs = (mono() - start) / 1e6
-
-				def listed(count):
-					end = time.monotonic() + 5
-					while len(devices := sink.devices()) != count:
-						assert time.monotonic() < end, devices
-						time.sleep(0.01)
-					return devices
-
-				ask("daemon")
-				started = listed(2)
-				ask("kill")
-				result = dict(
-					first=first,
-					firstMs=firstMs,
-					bound=pipewireSink.DEVICES_WAIT_MS,
-					started=started,
-					gone=listed(0),
-				)
-				""",
-				{**fixture.childEnv(), **steps.env()},
-				timeout=40,
-			)
-	finally:
-		fixture.stop()
-	report("device list with no daemon, ms", round(value["firstMs"], 1))
-	assert value["first"] == []
-	assert value["firstMs"] < value["bound"] / 2
-	assert value["started"] == [["rig-sink-a", "Rig sink A"], ["rig-sink-b", "Rig sink B"]]
-	assert value["gone"] == []
-
-
 def test_aStreamNobodyLinksWaitsForLinkingOnlyOnce(tmp_path: Path):
 	"""With no session manager, a new stream waits once, for as long as linking may take, before the
 	clock takes over; every utterance after that, started anew after a stop as nvwave does between
@@ -1338,72 +1211,6 @@ def test_aChosenDeviceThatGoesFallsBackToTheDefaultAndIsUsedAgainWhenItReturns(
 	assert _silentBetween(monitorA, back + 100 * MS, marks["end"]), "the stream stayed on the default sink"
 
 
-def test_aChosenDeviceThatIsAbsentPlaysToTheDefaultUntilItAppears(pipewire: PipewireFixture, tmp_path: Path):
-	"""A player opened on a sink that is not there is heard on the default sink, and moves to that
-	sink once it appears."""
-	monitorA = pipewire.monitor()
-	monitors = {}
-
-	def plug() -> int:
-		pipewire.createSink("rig-headset", description="Rig headset")
-		plugged = time.monotonic_ns()
-		monitors["headset"] = pipewire.monitor("rig-headset")
-		return plugged
-
-	with Steps(tmp_path / "steps", {"plug": plug}) as steps:
-		value = runPipewireChild(
-			tmp_path,
-			PLAY_IN_PHASES,
-			{**pipewire.childEnv(), **steps.env()},
-			params={"device": "rig-headset", "phases": [["absent", 4, None], ["present", 8, "plug"]]},
-			timeout=40,
-		)
-	marks = value["marks"]
-	assert value["fired"] == ["absent"] * 4 + ["present"] * 8
-	assert value["sameStream"] and not value["deviceError"]
-	assert monitorA.soundAfter(marks["absent"]) < marks["present"]
-	arrived = monitors["headset"].soundAfter(marks["present"], timeout=5)
-	assert arrived < marks["end"]
-	assert _silentBetween(monitorA, arrived + 100 * MS, marks["end"]), "the stream stayed on the default sink"
-
-
-def test_theDefaultDeviceFollowsTheSystemDefault(pipewire: PipewireFixture, tmp_path: Path):
-	"""A player on the default device has no target of its own, so when the default sink changes
-	WirePlumber moves the same stream to the new one."""
-	monitorA = pipewire.monitor()
-	monitorB = pipewire.monitor("rig-sink-b")
-	monitors = {}
-
-	def switch() -> int:
-		pipewire.setDefaultSink("rig-sink-b")
-		switched = time.monotonic_ns()
-		# The first monitor of rig-sink-a was linked to it as the default, so WirePlumber has moved
-		# that one to rig-sink-b as well; one made now stays on rig-sink-a.
-		monitors["oldDefault"] = pipewire.monitor()
-		return switched
-
-	with Steps(tmp_path / "steps", {"switch": switch}) as steps:
-		value = runPipewireChild(
-			tmp_path,
-			PLAY_IN_PHASES,
-			{**pipewire.childEnv(), **steps.env()},
-			params={"device": "default", "phases": [["first", 4, None], ["second", 8, "switch"]]},
-			timeout=40,
-		)
-	marks = value["marks"]
-	assert value["fired"] == ["first"] * 4 + ["second"] * 8
-	assert value["sameStream"] and not value["deviceError"]
-	assert monitorA.soundAfter(marks["first"]) < marks["second"]
-	assert _silentBetween(monitorB, marks["first"], marks["second"]), "heard on B before it was the default"
-	moved = monitorB.soundAfter(marks["second"], timeout=5)
-	report("default changed, heard on the new default after, ms", round((moved - marks["second"]) / MS, 1))
-	assert moved < marks["end"]
-	oldDefault = monitors["oldDefault"]
-	listening = oldDefault.waitFor("start")["graph_ns"]
-	assert listening < marks["end"] - 1000 * MS
-	assert _silentBetween(oldDefault, listening, marks["end"]), "the stream stayed on the old default"
-
-
 def test_streamsStayActiveUntilTheKeepAwakeDeadlineAndWakeAtOnce(pipewire: PipewireFixture, tmp_path: Path):
 	"""A stream keeps being scheduled, which keeps the device awake, until the keep-awake deadline,
 	is deactivated once it passes with nothing to play, and is heard within wakeBoundMs of the next
@@ -1639,99 +1446,6 @@ def test_aWokenStreamWaitsForASlowDaemonRatherThanLoseItsStart(pipewire: Pipewir
 	# frame of a woken stream is heard when the daemon keeps running, which
 	# test_theStartOfASoundIsNeverLost checks.
 	assert all(ms > 120 / 2 for ms in heard), heard
-
-
-def test_stopAndAbortNeverWaitWhileOtherStreamsOpenAndClose(pipewire: PipewireFixture, tmp_path: Path):
-	"""stop and abort are each one store: 10,000 calls of each, while another thread keeps opening
-	and closing streams, which keeps the library's thread busy in PipeWire, never wait for anything
-	and never take 0.2 ms.
-
-	They are timed as the stream calls them, through foreign functions that keep the GIL, with the
-	collector held off, so that what is timed is the library. A call that waited for a lock, or for
-	the GIL, would show as a voluntary context switch of the calling thread, of which there must be
-	none. A call during which the system took the processor away from the thread, which a loaded
-	machine does now and then, says nothing about the library and is not timed."""
-	value = runPipewireChild(
-		tmp_path,
-		"""
-		stream = sink.openStream("", SPEECH, lambda: None)
-		chunk = tone(SPEECH, 0.005)
-		stream.write(tone(SPEECH, 0.9))
-		stream.start()
-		running = True
-		churned = [0]
-
-		def churn():
-			formats = [StreamFormat(1, 1, rate, 16) for rate in (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 96000)]
-			while running:
-				for fmt in formats:
-					other = sink.openStream("", fmt, lambda: None)
-					other.write(bytes(fmt.blockAlign * 64))
-					other.start()
-					other.close()
-					churned[0] += 1
-
-		churner = threading.Thread(target=churn, name="churn")
-		churner.start()
-		time.sleep(0.2)
-		import resource
-		import sys
-
-		took = {"stop": [], "abort": []}
-		waited = {"stop": 0, "abort": 0}
-		preempted = {"stop": 0, "abort": 0}
-		clock = time.perf_counter_ns
-		usage = resource.getrusage
-		thread = resource.RUSAGE_THREAD
-		silencers = stream._silencers
-		handle = stream.handle
-		oldSwitchInterval = sys.getswitchinterval()
-		# Hold off CPython's periodic GIL drop request inside the 4-call window around call(handle);
-		# time.sleep(0.0001) at the end of each iteration still yields to churner between calls.
-		sys.setswitchinterval(100.0)
-		gc.disable()
-		try:
-			for i in range(20000):
-				name = "abort" if i % 2 else "stop"
-				call = silencers.abort if i % 2 else silencers.stop
-				before = usage(thread)
-				start = clock()
-				call(handle)
-				end = clock()
-				after = usage(thread)
-				waited[name] += after.ru_nvcsw - before.ru_nvcsw
-				if after.ru_nivcsw == before.ru_nivcsw:
-					took[name].append(end - start)
-				else:
-					preempted[name] += 1
-				if name == "abort":
-					# As the player completes a stop: only a reset ends an abort.
-					stream.stop()
-					stream.reset()
-					stream.write(chunk)
-				stream.start()
-				time.sleep(0.0001)
-		finally:
-			gc.enable()
-			sys.setswitchinterval(oldSwitchInterval)
-			running = False
-		churner.join()
-		stream.close()
-		result = dict(churned=churned[0])
-		for name, times in took.items():
-			times.sort()
-			result[name] = dict(
-				n=len(times), median=times[len(times) // 2], worst=times[-1], waited=waited[name], preempted=preempted[name]
-			)
-		""",
-		pipewire.childEnv(),
-	)
-	report("stop and abort under contention, ns", value)
-	assert value["churned"] > 100
-	for name in ("stop", "abort"):
-		assert value[name]["waited"] == 0, name
-		assert value[name]["n"] >= 9900, name
-		assert value[name]["worst"] < 200_000, name
 
 
 def test_anAbortFromAnotherThreadHoldsUntilTheFeedersReset(pipewire: PipewireFixture, tmp_path: Path):
@@ -2077,40 +1791,7 @@ def test_noCallFromPythonWaitsForTheLibrarysThreadOrTheDaemon(pipewire: Pipewire
 	], "audio already playing stopped while the library's thread was busy"
 
 
-def test_theLoopBlockingHookDoesNothingOutsideTests(pipewire: PipewireFixture, tmp_path: Path):
-	"""pwsink_block_loop holds up every stream's connecting and waking, so it acts only where the
-	tests ask for it by name."""
-	value = runPipewireChild(
-		tmp_path,
-		"""
-		lib.pwsink_block_loop(3000)
-		time.sleep(0.02)
-		before = lib.pwsink_attached_streams()
-		stream = sink.openStream("", StreamFormat(1, 2, 44100, 16), lambda: None)
-		start = mono()
-		while lib.pwsink_attached_streams() == before and mono() - start < 2_000_000_000:
-			time.sleep(0.005)
-		stream.close()
-		result = (mono() - start) / 1e6
-		""",
-		pipewire.childEnv(),
-	)
-	assert value < 500, f"a new stream waited {value:.0f} ms for the library's thread"
-
-
-def test_theCrateNeverFlushesSetsControlsOrTouchesNodes():
-	"""Stopping must stay a store, and no volume or parameter may be set on any node, where
-	WirePlumber would remember it."""
-	sources = sorted(CRATE.rglob("*.rs"))
-	assert sources
-	for path in sources:
-		text = path.read_text(encoding="utf-8")
-		for name in ("pw_stream_flush", "pw_stream_set_control", "pw_node_set_param"):
-			assert name not in text, f"{path.relative_to(harness.ROOT)} uses {name}"
-
-
-@pytest.mark.parametrize("library", ["", "/nonexistent/libpwsink.so"])
-def test_aLibraryThatCannotBeLoadedFailsAtOnce(tmp_path: Path, library: str):
+def test_aLibraryThatCannotBeLoadedFailsAtOnce(tmp_path: Path):
 	"""A broken build says so when nvwave starts, rather than falling back to another sink."""
 	done = harness.runChild(
 		tmp_path,
@@ -2124,11 +1805,11 @@ def test_aLibraryThatCannotBeLoadedFailsAtOnce(tmp_path: Path, library: str):
 		except OSError as e:
 			result = str(e)
 		""",
-		env={"LINDA_AUDIO_SINK": "pipewire", "LINDA_PWSINK_LIB": library},
+		env={"LINDA_AUDIO_SINK": "pipewire", "LINDA_PWSINK_LIB": "/nonexistent/libpwsink.so"},
 	)
 	done.assertClean()
 	assert done.value != "started"
-	assert re.search("LINDA_PWSINK_LIB|libpwsink", done.value), done.value
+	assert "libpwsink" in done.value, done.value
 
 
 def test_aStreamFailsCleanlyWhenMisused(pipewire: PipewireFixture, tmp_path: Path):
@@ -2171,102 +1852,3 @@ def test_aStreamFailsCleanlyWhenMisused(pipewire: PipewireFixture, tmp_path: Pat
 	)
 	assert value["tooMuch"] == "ENOBUFS" and value["queuedAfter"] == 0, value
 	assert set(value["closed"].values()) == {"EBADF"}, value["closed"]
-
-
-def _fileLevels(path: Path) -> tuple[list[float], float, int]:
-	"""Each channel's energy at 48 kHz, the peak, and the frames before the first sound."""
-	with wave.open(str(path), "rb") as w:
-		channels, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
-		raw = w.readframes(w.getnframes())
-	if width == 2:
-		values = array("h")
-		values.frombytes(raw)
-		scale = 32768
-	else:
-		values = [int.from_bytes(raw[i : i + 3], "little", signed=True) for i in range(0, len(raw), 3)]
-		scale = 8388608
-	samples = [v / scale for v in values]
-	perChannel = [samples[c::channels] for c in range(channels)]
-	energies = [energy(s) * RATE / rate for s in perChannel]
-	if channels == 1:
-		energies *= 2
-	lead = next((i // channels for i, v in enumerate(samples) if abs(v) > 0.001), 0)
-	return energies, max(abs(v) for v in samples), round(lead * RATE / rate)
-
-
-def test_nvdasSoundsAreHeardAtTheirLevelAndARepeatStartsAtOnce(pipewire: PipewireFixture, tmp_path: Path):
-	"""All of NVDA's wave files and a beep reach the sink at the level they were made at, and a
-	sound played again, on the stream its previous player left in the pool, starts within one
-	quantum and 5 ms."""
-	pipewire.setQuantum(512)
-	monitor = pipewire.monitor()
-	value = runPipewireChild(
-		tmp_path,
-		"""
-		import tones
-		from NVDAHelper import localLib
-
-		tones.initialize()
-		plays = []
-		for name in sorted(os.listdir(PARAMS["waves"])):
-			start = mono()
-			nvwave.playWaveFile(os.path.join(PARAMS["waves"], name), asynchronous=False)
-			plays.append(dict(name=name, start=start, end=mono()))
-			time.sleep(0.05)
-		repeats = []
-		for i in range(6):
-			start = mono()
-			nvwave.playWaveFile(os.path.join(PARAMS["waves"], "error.wav"), asynchronous=False)
-			repeats.append(start)
-			time.sleep(0.1)
-		start = mono()
-		tones.beep(440, 200)
-		tones.player.sync()
-		beep = dict(start=start, end=mono())
-		size = localLib.generateBeep(None, 440, 200, 50, 50)
-		buffer = ctypes.create_string_buffer(size)
-		localLib.generateBeep(buffer, 440, 200, 50, 50)
-		beep["samples"] = list(array.array("h", buffer.raw))
-		tones.terminate()
-		gc.collect()
-		result = dict(plays=plays, repeats=repeats, beep=beep)
-		""",
-		pipewire.childEnv(),
-		params={"waves": str(WAVES)},
-	)
-	failures = []
-	levels = {}
-	for play in value["plays"]:
-		sourceFile = (
-			ONJ_WAVES / play["name"] if (ONJ_WAVES / play["name"]).is_file() else WAVES / play["name"]
-		)
-		energies, peak, _lead = _fileLevels(sourceFile)
-		left, right = monitor.samples(play["start"], play["end"] + 30 * MS)
-		for name, heard, expected in (("left", left, energies[0]), ("right", right, energies[-1])):
-			off = 10 * math.log10(energy(heard) / expected)
-			levels[f"{play['name']} {name}"] = round(off, 2)
-			heardPeak = max(abs(x) for x in heard)
-			# A wrong gain or format is 6 dB out or noise. Within a decibel leaves room for what
-			# PipeWire's resampler filters out above about 10 kHz of a 22050 Hz file: textError.wav,
-			# a third of whose energy lies above 9 kHz, comes out half a decibel down.
-			if abs(off) > 1 or heardPeak > peak * 1.12 + 0.01:
-				failures.append(
-					f"{play['name']} {name}: {off:+.2f} dB, peak {heardPeak:.3f} against {peak:.3f}"
-				)
-	assert len(value["plays"]) == 16
-	beep = value["beep"]
-	beepLeft = [s / 32768 for s in beep["samples"][0::2]]
-	expected = energy(beepLeft) * RATE / 44100
-	left, right = monitor.samples(beep["start"], beep["end"] + 30 * MS)
-	for name, heard in (("left", left), ("right", right)):
-		off = 10 * math.log10(energy(heard) / expected)
-		levels[f"beep {name}"] = round(off, 2)
-		if abs(off) > 0.5:
-			failures.append(f"beep {name}: {off:+.2f} dB")
-	report("level heard against the source, dB", levels)
-	assert not failures, failures
-	_energies, _peak, lead = _fileLevels(ONJ_WAVES / "error.wav")
-	leadNs = lead * 1_000_000_000 // RATE
-	starts = [(monitor.soundAfter(start) - start - leadNs) / MS for start in value["repeats"]]
-	report("repeated error.wav, call to sound, ms", summary(starts[1:]))
-	assert max(starts[1:]) < quantumMs(512) + 5

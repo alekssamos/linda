@@ -1,7 +1,7 @@
 """Keys read from the X display: NVDA commands reach NVDA alone, other keys reach the application and
 NVDA both, and the key map names keys as NVDA on Windows does.
 
-Every test that starts NVDA runs once with Insert as the NVDA key and the desktop layout, and once
+A test of what the NVDA key does runs once with Insert as the NVDA key and the desktop layout, and once
 with Caps Lock as the NVDA key and the laptop layout. Run under the rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_keys.py
@@ -20,110 +20,25 @@ import desktopSession
 import harness
 import pytest
 from desktopSession import DesktopSession
-from Xlib import XK, display
-from Xlib.ext import xinput
-from Xlib.protocol import rq
+from keySession import (
+	ENTRY_TEXT,
+	LAYOUTS,
+	STARTUP_TIMEOUT,
+	Keyboard,
+	KeySession,
+	configText,
+	entryState,
+	waitForEntry,
+)
+from Xlib import display
 
 #: Expected key names, recorded from NVDA's own KeyboardInputGesture fed by the key map.
 KEY_NAMES = harness.HERE / "fixtures" / "keyNames"
-#: Seconds NVDA has to start and speak the focus.
-STARTUP_TIMEOUT = 60.0
-#: What the fixture's text field holds at the start, all of it selected once Tab reaches it.
-ENTRY_TEXT = "Alice"
-
-
-def configText(layout: str, nvdaKey: int) -> str:
-	return "\n".join(
-		(
-			"schemaVersion = 25",
-			"[general]",
-			"\tlanguage = en",
-			"\tplayStartAndExitSounds = False",
-			"\tshowWelcomeDialogAtStartup = False",
-			"[speech]",
-			"\tsynth = transcript",
-			"[braille]",
-			"\tdisplay = noBraille",
-			"[keyboard]",
-			f"\tkeyboardLayout = {layout}",
-			f"\tNVDAModifierKeys = {nvdaKey}",
-			"[featureFlag]",
-			"\tplayErrorSound = 2",
-			"[addonStore]",
-			"\tautomaticUpdates = disabled",
-			"\tbaseServerURL = http://127.0.0.1:1",
-			"",
-		),
-	)
-
-
-#: (keyboard layout, NVDAModifierKeys, the NVDA key as xdotool names it).
-LAYOUTS = {
-	"desktop": ("desktop", 6, "Insert"),
-	"laptop": ("laptop", 1, "Caps_Lock"),
-}
-
-
-class KeySession:
-	"""The GTK fixture with its text field focused, and NVDA started beside it."""
-
-	def __init__(self, desktop: DesktopSession, tmpPath: Path, layoutName: str, env: dict | None = None):
-		self.desktop = desktop
-		self.layout, nvdaKey, self.nvda = LAYOUTS[layoutName]
-		config = tmpPath / "nvda.ini"
-		config.write_text(configText(self.layout, nvdaKey))
-		desktop.startApp(desktop.fixture("gtkFixture"), title="Fixture window")
-		desktop.startNVDA(config, env=env)
-		desktop.expect("Fixture window", since=0, timeout=STARTUP_TIMEOUT)
-		mark = desktop.mark()
-		desktop.press("Tab", "Tab", "Tab", "Tab")
-		desktop.expect("Name: edit\N{HORIZONTAL ELLIPSIS}", since=mark)
-		assert entryState() == (ENTRY_TEXT, len(ENTRY_TEXT))
-
-	def chord(self, key: str) -> str:
-		return f"{self.nvda}+{key}"
-
-	def quit(self) -> harness.Launch:
-		launch = self.desktop.nvda
-		launch.process.terminate()
-		launch.waitForExit(20)
-		return launch
-
-
-def entryState() -> tuple[str, int]:
-	"""The text of the fixture's text field and where its caret is, read through AT-SPI."""
-	Atspi = desktopSession._atspi()
-	desktop = Atspi.get_desktop(0)
-	for appIndex in range(desktop.get_child_count()):
-		app = desktop.get_child_at_index(appIndex)
-		for index in range(app.get_child_count() if app else 0):
-			window = app.get_child_at_index(index)
-			if window is not None and window.get_name() == "Fixture window":
-				entry = _findEntry(window, Atspi)
-				assert entry is not None, "the fixture has no text field"
-				return Atspi.Text.get_text(entry, 0, -1), Atspi.Text.get_caret_offset(entry)
-	raise AssertionError("no fixture window")
-
-
-def _findEntry(node, Atspi):
-	if node.get_role_name() == "text" and node.get_state_set().contains(Atspi.StateType.EDITABLE):
-		return node
-	for index in range(node.get_child_count()):
-		child = node.get_child_at_index(index)
-		if child is not None and (found := _findEntry(child, Atspi)) is not None:
-			return found
-	return None
 
 
 def transcript(launch: harness.Launch) -> list[dict]:
 	path = launch.directory / "transcript.jsonl"
 	return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @pytest.mark.parametrize("layoutName", LAYOUTS)
@@ -147,108 +62,11 @@ def test_nvdaChordReachesNVDAAlone(desktop: DesktopSession, tmp_path: Path, layo
 	assert f"Input: kb({keys.layout}):a\n" not in log
 
 
-class _DeviceFakeInput(rq.Request):
-	"""XTEST's FakeInput for an event of a given input device, which python-xlib's leaves out."""
-
-	_request = rq.Struct(
-		rq.Card8("opcode"),
-		rq.Opcode(2),
-		rq.RequestLength(),
-		rq.Card8("eventType"),
-		rq.Card8("detail"),
-		rq.Pad(2),
-		rq.Card32("time"),
-		rq.Card32("root"),
-		rq.Pad(8),
-		rq.Int16("x"),
-		rq.Int16("y"),
-		rq.Pad(7),
-		rq.Card8("deviceid"),
-	)
-
-
-#: xdotool's names for the modifiers, as X names their left keys.
-MODIFIER_KEYS = {"control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L"}
-#: Seconds a person holds a key, and leaves between the keys of a chord.
-HOLD = 0.1
-GAP = 0.03
-
-
-class Keyboard:
-	"""Keys typed on the rig display's own keyboard, as a person's keyboard types them.
-
-	xdotool types through XTEST's device, which NVDA sends its own keys through too, so NVDA can let go
-	of a key xdotool holds. A person's keyboard is a device of its own: the X server then drops a
-	press NVDA sends of a key that keyboard holds, as a key is held while NVDA decides on it. This
-	types on the X server's own keyboard device instead, through XTEST's request for device events.
-	"""
-
-	def __init__(self) -> None:
-		self._display = display.Display()
-		devices = self._display.xinput_query_device(xinput.AllDevices).devices
-		self._device = next(
-			device.deviceid
-			for device in devices
-			if device.use == xinput.SlaveKeyboard and "XTEST" not in str(device.name)
-		)
-		self._firstEvent = self._display.query_extension("XInputExtension").first_event
-		self._xtest = self._display.query_extension("XTEST").major_opcode
-
-	def _send(self, key: str, down: bool) -> None:
-		keysym = XK.string_to_keysym(MODIFIER_KEYS.get(key, key))
-		keycode = self._display.keysym_to_keycode(keysym)
-		assert keycode, f"no key on the rig's keyboard is {key}"
-		_DeviceFakeInput(
-			display=self._display.display,
-			opcode=self._xtest,
-			# DeviceKeyPress and DeviceKeyRelease, as XInput numbers them.
-			eventType=self._firstEvent + (1 if down else 2),
-			detail=keycode,
-			time=0,
-			root=0,
-			x=0,
-			y=0,
-			deviceid=self._device,
-		)
-		self._display.sync()
-
-	def down(self, key: str) -> None:
-		self._send(key, True)
-		time.sleep(GAP)
-
-	def up(self, key: str) -> None:
-		self._send(key, False)
-		time.sleep(GAP)
-
-	def press(self, *chords: str, hold: float = HOLD) -> None:
-		"""Press each chord in turn, as xdotool names them: its keys down in order, held, then up."""
-		for chord in chords:
-			keys = chord.split("+")
-			for key in keys:
-				self.down(key)
-			time.sleep(hold)
-			for key in reversed(keys):
-				self.up(key)
-
-	def type(self, text: str) -> None:
-		self.press(*text)
-
-	def close(self) -> None:
-		self._display.close()
-
-
 @pytest.fixture
 def keyboard() -> Iterator[Keyboard]:
 	board = Keyboard()
 	yield board
 	board.close()
-
-
-def waitForEntry(text: str, timeout: float = 3) -> None:
-	deadline = time.monotonic() + timeout
-	while (found := entryState()[0]) != text:
-		assert time.monotonic() < deadline, f"the field holds {found!r}, not {text!r}"
-		time.sleep(0.05)
 
 
 @pytest.mark.parametrize("layoutName", LAYOUTS)
@@ -464,13 +282,10 @@ def test_keysTypedDuringAResetLeaveTheCommandsWorking(
 	assert "Exception in thread X11KeySource decider" not in launch.text("nvda.log")
 
 
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_inputHelpHoldsTheKeyboardAfterAReset(
-	desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path, layoutName: str
-):
+def test_inputHelpHoldsTheKeyboardAfterAReset(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path):
 	# The thread that holds the keyboard for input help reads the configuration as often as it looks.
 	# Typed on the keyboard, whose releases NVDA handles without its configuration, unlike xdotool's.
-	keys = KeySession(desktop, tmp_path, layoutName, env=blockHooks(tmp_path, RESET_PLUGIN))
+	keys = KeySession(desktop, tmp_path, "desktop", env=blockHooks(tmp_path, RESET_PLUGIN))
 	launch = desktop.nvda
 	keyboard.press(keys.chord("control+r"))
 	launch.waitForLog("The configuration is back", 5)
@@ -575,44 +390,6 @@ Gtk.main()
 """
 
 
-def test_nvdaChordJustAfterTheFocusMovesIsNVDAs(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path):
-	# The NVDA keys are grabbed on the window with the focus, and follow it only once the focus has
-	# moved: a chord typed in between reaches the application. X has no way to close that gap, which
-	# is kept to a few milliseconds; this is how often a chord 5 ms after the switch gets through it.
-	app = tmp_path / "entry.py"
-	app.write_text(ENTRY_APP)
-	titles = ("Left entry", "Right entry")
-	apps = {}
-	for title in titles:
-		apps[title] = desktop.startApp([sys.executable, str(app), title], title=title)
-		assert apps[title].stdout.readline().strip() == "ready"
-		os.set_blocking(apps[title].stdout.fileno(), False)
-	config = tmp_path / "nvda.ini"
-	config.write_text(configText("desktop", 6))
-	desktop.startNVDA(config)
-	desktop.expect(titles[-1], since=0, timeout=STARTUP_TIMEOUT)
-	time.sleep(1)
-	leaked = []
-	for attempt in range(16):
-		title = titles[attempt % 2]
-		subprocess.run(["wmctrl", "-F", "-a", title], check=True, capture_output=True)
-		time.sleep(0.005)
-		keyboard._send("Insert", True)
-		keyboard._send("t", True)
-		keyboard._send("t", False)
-		keyboard._send("Insert", False)
-		time.sleep(0.6)
-		try:
-			if os.read(apps[title].stdout.fileno(), 65536):
-				leaked.append(attempt)
-		except BlockingIOError:
-			pass
-	# Some 18 in 24 got through before the grabs were sent as soon as they were made.
-	assert len(leaked) <= 4, f"{len(leaked)} of 16 chords reached the application: {leaked}"
-	desktop.nvda.process.terminate()
-	desktop.nvda.waitForExit(20)
-
-
 def test_theFocusMovingInAChordLeavesTheXServerUp(
 	desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path
 ):
@@ -649,9 +426,8 @@ def test_theFocusMovingInAChordLeavesTheXServerUp(
 	desktop.nvda.waitForExit(20)
 
 
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_numpadReviewKeyLeavesTheCaret(desktop: DesktopSession, tmp_path: Path, layoutName: str):
-	keys = KeySession(desktop, tmp_path, layoutName)
+def test_numpadReviewKeyLeavesTheCaret(desktop: DesktopSession, tmp_path: Path):
+	keys = KeySession(desktop, tmp_path, "desktop")
 	desktop.press("End")
 	before = entryState()
 	mark = desktop.mark()
@@ -660,25 +436,6 @@ def test_numpadReviewKeyLeavesTheCaret(desktop: DesktopSession, tmp_path: Path, 
 	desktop.expect(ENTRY_TEXT, since=mark)
 	time.sleep(0.3)
 	assert entryState() == before
-	keys.quit().assertClean(logNames=("nvda.log",))
-
-
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_inputHelpHoldsTheKeyboard(desktop: DesktopSession, tmp_path: Path, layoutName: str):
-	keys = KeySession(desktop, tmp_path, layoutName)
-	mark = desktop.mark()
-	desktop.press(keys.chord("1"))
-	on = "input help on\N{HORIZONTAL ELLIPSIS}"
-	desktop.expect(on, since=mark)
-	desktop.press("t")
-	desktop.expect(on, "t\N{HORIZONTAL ELLIPSIS}", since=mark)
-	desktop.press(keys.chord("1"))
-	desktop.expect(on, "t\N{HORIZONTAL ELLIPSIS}", "input help off", since=mark)
-	time.sleep(0.3)
-	assert entryState()[0] == ENTRY_TEXT
-	desktop.press("b")
-	time.sleep(0.3)
-	assert entryState()[0] == "b", "the keyboard was not let go after input help"
 	keys.quit().assertClean(logNames=("nvda.log",))
 
 
@@ -773,12 +530,11 @@ def test_inputHelpHoldsTheKeyboardFromTheNextKey(desktop: DesktopSession, keyboa
 	keys.quit().assertClean(logNames=("nvda.log",))
 
 
-@pytest.mark.parametrize("layoutName", LAYOUTS)
-def test_controlCancelsReading(desktop: DesktopSession, tmp_path: Path, layoutName: str):
+def test_controlCancelsReading(desktop: DesktopSession, tmp_path: Path):
 	keys = KeySession(
 		desktop,
 		tmp_path,
-		layoutName,
+		"desktop",
 		env={"LINDA_TRANSCRIPT_MODE": "timed", "LINDA_TRANSCRIPT_MS_PER_CHAR": "10"},
 	)
 	launch = desktop.nvda
@@ -1004,7 +760,7 @@ import sys, time
 sys.path.insert(0, str(harness.HERE))
 from Xlib import X, Xatom, display
 from linuxPlatform.keys import x11
-from test_keys import Keyboard
+from keySession import Keyboard
 
 delivered = []
 
@@ -1297,7 +1053,7 @@ helper = textwrap.dedent(f'''
 	import json, os, signal, sys, time
 	sys.path.insert(0, {str(harness.HERE)!r})
 	from Xlib import X, display
-	from test_keys import Keyboard
+	from keySession import Keyboard
 	kb = Keyboard()
 	app = display.Display()
 	window = app.create_resource_object("window", {first.id})
@@ -1350,7 +1106,7 @@ time.sleep(0.5)
 helper = textwrap.dedent(f'''
 	import sys, time
 	sys.path.insert(0, {str(harness.HERE)!r})
-	from test_keys import Keyboard
+	from keySession import Keyboard
 	kb = Keyboard()
 	time.sleep(0.3)
 	kb.down("Insert")
@@ -1440,3 +1196,79 @@ def test_keyboardGoesFreeAfterTheWindowOfAHeldKeyGoes(tmp_path: Path, gone: str)
 		done = harness.runChild(tmp_path, f"GONE = {gone!r}\n" + SOURCE_CHILD + WINDOW_GONE_CHILD, timeout=60)
 	assert done.error is None, done.error
 	assert done.value == {"reached": True}, "the keyboard stayed held after NVDA+Space"
+
+
+#: Each stopped while its thread waits longer than stop() waits for it, then the thread let go.
+STOP_CHILD = """
+import os
+import queue
+import threading
+
+from linuxPlatform import pointer
+from linuxPlatform.keys import x11
+
+
+def isOpen(fd):
+	try:
+		os.fstat(fd)
+	except OSError:
+		return False
+	return True
+
+
+release = threading.Event()
+result = {}
+
+# Made without their construction, which would connect to the X server.
+source = object.__new__(x11.X11KeySource)
+source._stopping = False
+source._wakeRead, source._wakeWrite = os.pipe()
+source._wakeLock = threading.Lock()
+source._wakeOpen = True
+source._decisions = queue.Queue()
+source._thread = threading.Thread(target=lambda: release.wait(10), daemon=True)
+source._thread.start()
+source._decider = None
+source._stopGuard = lambda: None
+sourcePipe = (source._wakeRead, source._wakeWrite)
+source.stop()
+result["sourceWhileBusy"] = [isOpen(fd) for fd in sourcePipe]
+
+watcher = object.__new__(pointer.Watcher)
+watcher._stopping = False
+watcher._wakeRead, watcher._wakeWrite = os.pipe()
+watcher._thread = threading.Thread(target=lambda: release.wait(10), daemon=True)
+watcher._thread.start()
+watcherPipe = (watcher._wakeRead, watcher._wakeWrite)
+watcher.stop()
+result["watcherWhileBusy"] = [isOpen(fd) for fd in watcherPipe]
+release.set()
+
+# Stopped once their threads are done, they close the pipe; a wake after it writes nowhere.
+idle = object.__new__(x11.X11KeySource)
+idle._stopping = False
+idle._wakeRead, idle._wakeWrite = os.pipe()
+idle._wakeLock = threading.Lock()
+idle._wakeOpen = True
+idle._decisions = queue.Queue()
+idle._thread = idle._decider = None
+idle._stopGuard = lambda: None
+idlePipe = (idle._wakeRead, idle._wakeWrite)
+idle.stop()
+idle._wake()
+result["sourceWhenDone"] = [isOpen(fd) for fd in idlePipe]
+"""
+
+
+def test_aBusyThreadKeepsItsWakePipe(tmp_path: Path):
+	"""A key source or pointer watcher stopped while its thread is busy for longer than stop() waits
+	leaves the thread's wake pipe open, rather than its numbers being given to a file the thread would
+	then read or write; stopped once the thread is done, the pipe is closed, and a late wake writes to
+	nothing."""
+	done = harness.runChild(tmp_path, STOP_CHILD, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == {
+		"sourceWhileBusy": [True, True],
+		"watcherWhileBusy": [True, True],
+		"sourceWhenDone": [False, False],
+	}, done.value

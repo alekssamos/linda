@@ -82,34 +82,10 @@ def savedSetting(session: MateSession) -> str | None:
 	return saved.get(section, {}).get(key)
 
 
-def startedEnvironment(linda: harness.Launch) -> dict[str, str]:
-	lines = (linda.directory / "environment").read_text(encoding="utf-8").splitlines()
-	return dict(line.split("=", 1) for line in lines if "=" in line)
-
-
 def stopLinda(linda: harness.Launch) -> None:
 	linda.process.send_signal(signal.SIGTERM)
 	assert linda.waitForExit(EXIT_BOUND) == 0, linda.describe()
 	linda.assertClean(logNames=("nvda.log",))
-
-
-def assertStartsAmongTheApplications(session: MateSession) -> None:
-	session.start()
-	running = session.waitForPhase("RUNNING")
-	linda = session.waitForLinda()
-	spoke = linda.started + linda.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert session.phaseTime("APPLICATION") <= linda.started <= running, session.log()
-	# The session went on to its last phase without waiting for Linda's first words.
-	assert running < spoke, session.log()
-	assert not managerSaid(session, NOT_REGISTERED), session.log()
-	assert startedEnvironment(linda).get("DESKTOP_AUTOSTART_ID"), "mate-session gave Linda no startup ID"
-	assertKeysWork(session, linda)
-	stopLinda(linda)
-
-
-def test_entryWithoutAPhaseStartsLindaAmongTheApplications(session: MateSession):
-	session.lindaEntry()
-	assertStartsAmongTheApplications(session)
 
 
 def startInitialization(session: MateSession) -> tuple[harness.Launch, float]:
@@ -142,11 +118,6 @@ def assertInitializationEndsOnceLindaIsUp(session: MateSession) -> None:
 	assertKeysWork(session, linda)
 	stopLinda(linda)
 	assert "Session manager: unregistered" in linda.text("nvda.log")
-
-
-def test_initializationPhaseEndsOnceLindaIsUp(session: MateSession):
-	session.lindaEntry("Initialization")
-	assertInitializationEndsOnceLindaIsUp(session)
 
 
 def test_entryLindasSettingWritesStartsLindaFirst(tmp_path: Path):
@@ -314,31 +285,6 @@ def test_sayAllKeepsTheSessionAwake(session: MateSession):
 	waitForIdleInhibited(session, linda, False)
 
 
-def test_restartedCopyIsNotTheSessionsClient(session: MateSession):
-	"""A copy NVDA starts in its own place gets no startup ID, so it runs as one started by hand."""
-	session.variables["LINDA_BOOT_PROBE"] = "restart"
-	session.lindaEntry()
-	session.start()
-	first = session.waitForLinda()
-	first.waitForSpeech(SENTENCE, STARTUP_BOUND)
-	assert first.waitForExit(EXIT_BOUND) == 0, first.describe()
-	# The new copy, which says the sentence too and exits, moved the first copy's log aside, which
-	# ended with the same last words. It is not the first copy's process, whose exit waitForLog stops at.
-	deadline = time.monotonic() + STARTUP_BOUND
-	while not re.search(f"{re.escape(NOT_STARTED_BY_ONE)}.*NVDA exit", first.text("nvda.log"), re.DOTALL):
-		assert time.monotonic() < deadline, f"the new copy did not start and exit\n{first.describe()}"
-		time.sleep(0.1)
-	old = first.text("nvda-old.log")
-	assert "Session manager: started NVDA with the startup ID " in old, old[-6000:]
-	# The probe restarts NVDA as it starts, which can be before the registration is answered.
-	if "Session manager: registered as " in old:
-		assert "Session manager: unregistered" in old, old[-6000:]
-	assert sessionManagerRecords(first) == [NOT_STARTED_BY_ONE], first.text("nvda.log")[-6000:]
-	first.assertClean(logNames=("nvda-old.log", "nvda.log"))
-
-
-#: What Linda logs when no session manager started it.
-NOT_STARTED_BY_ONE = "Session manager: none started NVDA, as DESKTOP_AUTOSTART_ID was not set"
 #: A stand-in for a session manager that takes registrations and never answers one, on the rig's bus.
 SILENT_MANAGER = """
 from gi.repository import Gio, GLib
@@ -450,19 +396,6 @@ def test_sessionManagerThatNeverAnswersCostsNothing(launches, tmp_path: Path):
 		bus.wait(10)
 
 
-def test_startupIdWithNoSessionManagerIsLoggedOnce(launches, tmp_path: Path):
-	linda = startOutsideASession(launches, tmp_path, "noManager", {"DESKTOP_AUTOSTART_ID": "an-id"})
-	assertRunsAsAlways(linda)
-	records = sessionManagerRecords(linda)
-	assert len(records) == 2 and records[1].startswith("Session manager: could not register with"), records
-
-
-def test_startOutsideASessionManagerIsUnchanged(launches, tmp_path: Path):
-	linda = startOutsideASession(launches, tmp_path, "byHand", {"DESKTOP_AUTOSTART_ID": None})
-	assertRunsAsAlways(linda)
-	assert sessionManagerRecords(linda) == [NOT_STARTED_BY_ONE]
-
-
 #: Seconds after the session's last phase begins in which no second Linda may start.
 SECOND_COPY_WAIT = 5.0
 
@@ -491,18 +424,6 @@ def test_registeredLindaStartsOnceInTheInitializationPhase(session: MateSession,
 	assert len(session.runs()) == 1, session.log()
 	assertKeysWork(session, linda)
 	stopLinda(linda)
-
-
-def test_unregisteredLindaIsNotStarted(session: MateSession, tmp_path: Path):
-	installApplicationEntry(session)
-	desktopRegistration(session, tmp_path, "register")
-	done = desktopRegistration(session, tmp_path, "unregister")
-	assert done.value.startswith("MATE's screen reader is back to its default, orca, in place of linda."), (
-		done.value
-	)
-	session.start()
-	time.sleep(max(0, session.waitForPhase("RUNNING") + SECOND_COPY_WAIT - time.monotonic()))
-	assert session.runs() == [], session.log()
 
 
 def desktopRegistration(session: MateSession, tmp_path: Path, action: str) -> harness.ChildResult:

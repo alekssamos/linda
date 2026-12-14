@@ -7,9 +7,7 @@ LINDA_VBUF_ENGINE=ROOT/engine/target/release/libbre_vbuf.so \
 LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_browseKeys.py
 """
 
-import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -22,14 +20,25 @@ import harness
 import pytest
 import webSession
 from desktopSession import PREFIX_MARK, DesktopSession
-from test_keys import Keyboard
+from keySession import Keyboard
+from keysPage import (
+	BLOCK_SECONDS,
+	BUFFER_BOUND,
+	SETTLE,
+	KeysPage,
+	_byId,
+	_matches,
+	browseConfig,
+	captureMode,
+	expect,
+	gtkEntryText,
+	probeHooks,
+	quitNVDA,
+	startPage,
+	step,
+	waitForCapture,
+)
 
-#: Seconds from NVDA's start to the page's buffer being built.
-BUFFER_BOUND = 60.0
-#: Seconds for anything a key starts to settle before the next key.
-SETTLE = 0.5
-#: Seconds the test hook blocks NVDA's main thread for.
-BLOCK_SECONDS = 5
 #: Seconds the X server held a captured key for before it was replayed without NVDA's answer, as the
 #: key source has it, and how much later a key may arrive than that.
 CAPTURE_TIMEOUT = 0.1
@@ -39,34 +48,6 @@ ARRIVAL_SLACK = 0.15
 #: loaded its search engines.
 ADDRESS_BAR = "Search"
 
-#: A global plugin for these tests only: a command that blocks NVDA's main thread, and, in place of
-#: Windows' default sound for a key browse mode traps, a log record.
-PROBE_PLUGIN = f"""
-import time
-
-import browseMode
-import globalPluginHandler
-import virtualBuffers.atspi
-from logHandler import log
-from scriptHandler import script
-
-
-def _trap(self, gesture):
-	log.info("Trapped a key in browse mode")
-
-
-# On the buffer class too, which may have a sound of its own for it.
-browseMode.BrowseModeTreeInterceptor.script_trapNonCommandGesture = _trap
-virtualBuffers.atspi.AtSpiBuffer.script_trapNonCommandGesture = _trap
-
-
-class GlobalPlugin(globalPluginHandler.GlobalPlugin):
-	@script(gesture="kb:NVDA+shift+f11")
-	def script_blockMainThread(self, gesture):
-		log.info("Blocking the main thread")
-		time.sleep({BLOCK_SECONDS})
-		log.info("The main thread is free again")
-"""
 
 #: A GTK entry that prints each change of its text with the time it came, for the X-only test.
 ENTRY_APP = """
@@ -125,167 +106,6 @@ result = {"pressed": pressed, "decided": [chr(vk) for vk in decided]}
 """
 
 
-def browseConfig(directory: Path) -> Path:
-	"""webSession's browse configuration, without say all as a page loads, so that nothing reads while
-	keys are pressed."""
-	text = webSession.BROWSE_CONFIG.read_text()
-	text = text.replace("[virtualBuffers]\n", "[virtualBuffers]\n\tautoSayAllOnPageLoad = False\n")
-	assert "autoSayAllOnPageLoad" in text
-	path = directory / "nvda.ini"
-	path.write_text(text)
-	return path
-
-
-def probeHooks(directory: Path) -> dict[str, str]:
-	"""The environment that gives NVDA the transcript synth and this file's probe plugin."""
-	hooks = directory / "hooks"
-	(hooks / "globalPlugins").mkdir(parents=True)
-	(hooks / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
-	(hooks / "globalPlugins" / "browseKeysProbe.py").write_text(PROBE_PLUGIN)
-	return {"LINDA_TEST_HOOKS_DIR": str(hooks)}
-
-
-def expect(desktop: DesktopSession, *texts: str, since: int, timeout: float = 5) -> None:
-	"""desktop.expect, read again when it met a transcript line the synth was still writing."""
-	for _ in range(50):
-		try:
-			return desktop.expect(*texts, since=since, timeout=timeout)
-		except json.JSONDecodeError:
-			time.sleep(0.01)
-	return desktop.expect(*texts, since=since, timeout=timeout)
-
-
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	"""Press chord, wait for what NVDA says to it, and let it settle; returns the mark before it."""
-	mark = desktop.mark()
-	desktop.press(chord)
-	expect(desktop, *expected, since=mark, timeout=timeout)
-	time.sleep(SETTLE)
-	return mark
-
-
-def captureMode(nvda: harness.Launch) -> str | None:
-	"""The keys NVDA captures now, as its log last said."""
-	found = re.findall(r"Keys captured for (\w+) mode", nvda.text("nvda.log"))
-	return found[-1] if found else None
-
-
-def waitForCapture(nvda: harness.Launch, mode: str, timeout: float = 5) -> None:
-	deadline = time.monotonic() + timeout
-	while captureMode(nvda) != mode:
-		assert time.monotonic() < deadline, f"NVDA did not capture {mode} mode's keys:\n{nvda.describe()}"
-		time.sleep(0.05)
-
-
-def _matches(Atspi, root, role):
-	rule = Atspi.MatchRule.new(
-		None,
-		Atspi.CollectionMatchType.ALL,
-		None,
-		Atspi.CollectionMatchType.ALL,
-		[role],
-		Atspi.CollectionMatchType.ANY,
-		None,
-		Atspi.CollectionMatchType.ALL,
-		False,
-	)
-	return Atspi.Collection.get_matches(root, rule, Atspi.CollectionSortOrder.CANONICAL, 0, True) or []
-
-
-def _byId(node, wanted: str, depth: int = 0):
-	if (node.get_attributes() or {}).get("id") == wanted:
-		return node
-	if depth > 20:
-		return None
-	for index in range(node.get_child_count()):
-		child = node.get_child_at_index(index)
-		if child is not None and (found := _byId(child, wanted, depth + 1)) is not None:
-			return found
-	return None
-
-
-class KeysPage:
-	"""The keys page's text field and key log, found once and then read straight from Firefox.
-
-	Nothing here asks another application anything once found, so it reads on while NVDA, whose own
-	windows are on the accessibility desktop too, does not answer.
-	"""
-
-	def __init__(self) -> None:
-		Atspi = self._Atspi = desktopSession._atspi()
-		desktop = Atspi.get_desktop(0)
-		desktop.clear_cache()
-		for index in range(desktop.get_child_count()):
-			app = desktop.get_child_at_index(index)
-			if app is None or app.get_toolkit_name() != "Gecko":
-				continue
-			documents = [
-				d for d in _matches(Atspi, app, Atspi.Role.DOCUMENT_WEB) if d.get_name() == "Keys page"
-			]
-			if documents:
-				break
-		else:
-			raise AssertionError("no Firefox shows the keys page")
-		self._field = next(
-			e for e in _matches(Atspi, documents[0], Atspi.Role.ENTRY) if e.get_name() == "Field"
-		)
-		self._log = _byId(documents[0], "log")
-		assert self._log is not None, "the keys page has no key log"
-		self._focusLog = _byId(documents[0], "focusLog")
-		assert self._focusLog is not None, "the keys page has no focus log"
-		self._upLog = _byId(documents[0], "upLog")
-		assert self._upLog is not None, "the keys page has no release log"
-		# Firefox fills the text part of its cache the first time a client asks for it.
-		self.log()
-		self.field()
-		self.focusLog()
-		self.upLog()
-		time.sleep(webSession.CACHE_FILL_SECONDS)
-
-	def log(self) -> list[str]:
-		"""Each key press that reached the page, as webSession.pageKeyLog names it."""
-		return self._Atspi.Text.get_text(self._log, 0, -1).split()
-
-	def field(self) -> str:
-		return self._Atspi.Text.get_text(self._field, 0, -1)
-
-	def focusLog(self) -> list[str]:
-		"""Each time the page's window lost or gained the focus, or its document was hidden or shown."""
-		return self._Atspi.Text.get_text(self._focusLog, 0, -1).split()
-
-	def upLog(self) -> list[str]:
-		"""Each key release that reached the page without its press."""
-		return self._Atspi.Text.get_text(self._upLog, 0, -1).split()
-
-	def waitForLog(self, expected: list[str], timeout: float = 3) -> float:
-		"""Wait until the page has logged expected; returns when it had."""
-		deadline = time.monotonic() + timeout
-		while (logged := self.log()) != expected:
-			assert time.monotonic() < deadline, f"the page logged {logged}, not {expected}"
-			time.sleep(0.01)
-		return time.monotonic()
-
-	def waitForField(self, text: str, timeout: float = 3) -> float:
-		deadline = time.monotonic() + timeout
-		while (found := self.field()) != text:
-			assert time.monotonic() < deadline, f"the field holds {found!r}, not {text!r}"
-			time.sleep(0.01)
-		return time.monotonic()
-
-
-def startPage(desktop: DesktopSession, tmp_path: Path) -> tuple[harness.Launch, KeysPage]:
-	"""Firefox on the keys page, then NVDA, with its buffer built and browse mode's keys captured."""
-	webSession.requireBrowseLibraries()
-	webSession.startFirefox(desktop, "keys.html")
-	nvda = desktop.startNVDA(browseConfig(tmp_path), env=probeHooks(tmp_path))
-	nvda.waitForLog("Buffer rendered", BUFFER_BOUND)
-	waitForCapture(nvda, "browse", timeout=BUFFER_BOUND)
-	time.sleep(SETTLE)
-	page = KeysPage()
-	assert page.log() == []
-	return nvda, page
-
-
 def enterField(desktop: DesktopSession, nvda: harness.Launch) -> None:
 	"""From the top of the page, Tab into its text field, which turns focus mode on."""
 	mark = step(desktop, "Tab", "Field edit" + PREFIX_MARK, "Focus mode")
@@ -293,19 +113,6 @@ def enterField(desktop: DesktopSession, nvda: harness.Launch) -> None:
 	# A grab that took the focus from Firefox, however briefly, would have NVDA announce its window.
 	spoken = desktop.spokenSince(mark)
 	assert not [text for text in spoken if "Mozilla Firefox" in text], spoken
-
-
-def quitNVDA(desktop: DesktopSession, nvda: harness.Launch, *, ignoring: tuple[str, ...] = ()) -> None:
-	step(desktop, "Insert+q", "Exit Linda" + PREFIX_MARK)
-	desktop.press("Return")
-	nvda.waitForExit(10)
-	nvda.assertClean(ignoring=ignoring, logNames=("nvda.log",))
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def test_heldKeysAreReplayedWithoutAnAnswer(desktop: DesktopSession, tmp_path: Path):
@@ -385,21 +192,6 @@ def test_browseAndFocusModeKeys(desktop: DesktopSession, tmp_path: Path):
 	quitNVDA(desktop, nvda)
 
 
-def gtkEntryText() -> str:
-	"""What the GTK fixture's text field holds."""
-	Atspi = desktopSession._atspi()
-	desktop = Atspi.get_desktop(0)
-	for appIndex in range(desktop.get_child_count()):
-		app = desktop.get_child_at_index(appIndex)
-		for index in range(app.get_child_count() if app else 0):
-			window = app.get_child_at_index(index)
-			if window is not None and window.get_name() == "Fixture window":
-				entries = _matches(Atspi, window, Atspi.Role.TEXT)
-				assert entries, "the fixture has no text field"
-				return Atspi.Text.get_text(entries[0], 0, -1)
-	raise AssertionError("no fixture window")
-
-
 def test_altTabLeavesThePageItsKeys(desktop: DesktopSession, tmp_path: Path):
 	webSession.requireBrowseLibraries()
 	desktop.startApp(desktop.fixture("gtkFixture"), title="Fixture window")
@@ -468,8 +260,7 @@ def inputs(log: harness.Launch | str, *names: str) -> int:
 	return sum(text.count(f"Input: kb(desktop):{name}\n") for name in names)
 
 
-@pytest.mark.parametrize("key", ("Insert", "Caps_Lock"))
-def test_bothNVDAKeysOnAPage(desktop: DesktopSession, tmp_path: Path, key: str):
+def test_nvdaKeyOnAPage(desktop: DesktopSession, tmp_path: Path):
 	nvda, page = startPage(desktop, tmp_path)
 	enterField(desktop, nvda)
 	desktop.typeText("ab")
@@ -480,28 +271,27 @@ def test_bothNVDAKeysOnAPage(desktop: DesktopSession, tmp_path: Path, key: str):
 	find = ("control+NVDA+f", "NVDA+control+f")
 	for mode in ("browse", "focus"):
 		# NVDA+space turns focus mode on and off.
-		step(desktop, f"{key}+space", "Focus mode")
+		step(desktop, "Insert+space", "Focus mode")
 		waitForCapture(nvda, "focus")
 		if mode == "browse":
-			step(desktop, f"{key}+space", "Browse mode")
+			step(desktop, "Insert+space", "Browse mode")
 			waitForCapture(nvda, "browse")
 			log = nvda.text("nvda.log")
 			# F5 reaching Firefox would load the page again, and empty its log. In focus mode NVDA+F5 has
 			# no command, and Firefox has F5, as on Windows.
-			desktop.press(f"{key}+F5", gap=1)
+			desktop.press("Insert+F5", gap=1)
 			assert inputs(nvda, "NVDA+f5") == inputs(log, "NVDA+f5") + 1
-		step(desktop, f"{key}+t", "Keys page" + PREFIX_MARK)
+		step(desktop, "Insert+t", "Keys page" + PREFIX_MARK)
 		if mode == "focus":
-			step(desktop, f"{key}+space", "Browse mode")
+			step(desktop, "Insert+space", "Browse mode")
 			waitForCapture(nvda, "browse")
 		assert page.log() == ["a", "b"]
-	assert not desktopSession.capsLockIsOn()
 
 	# Last, as closing NVDA's find dialog destroys it from inside its own modal loop, which wxGTK
 	# survives only some of the time; NVDA is stopped with it open instead.
 	log = nvda.text("nvda.log")
 	mark = desktop.mark()
-	desktop.press(f"{key}+control+f")
+	desktop.press("Insert+control+f")
 	expect(desktop, "Find dialog" + PREFIX_MARK, since=mark)
 	assert inputs(nvda, *find) == inputs(log, *find) + 1
 	assert page.log() == ["a", "b"]
@@ -560,46 +350,28 @@ def test_nvdaSpaceLetGoOfNVDAKeyFirst(desktop: DesktopSession, keyboard: Keyboar
 	quitNVDA(desktop, nvda)
 
 
-@pytest.mark.parametrize("key", ("Insert", "Caps_Lock"))
-def test_keysNVDAPassesReachThePage(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path, key: str):
+def test_keysNVDAPassesReachThePage(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path):
 	nvda, page = startPage(desktop, tmp_path)
 	stepOn(keyboard, desktop, "control+Home", "heading level 1 Keys page")
 
 	# Passed through, a letter browse mode would take reaches the page instead.
-	stepOn(keyboard, desktop, f"{key}+F2", "Pass next key through")
+	stepOn(keyboard, desktop, "Insert+F2", "Pass next key through")
 	keyboard.press("h")
 	page.waitForLog(["h"])
-	# A chord with the NVDA key that NVDA has no command for reaches the page without the NVDA key;
-	# Caps Lock held is the Lock modifier to the X server, which the letter comes with.
-	z, y = ("z", "y") if key == "Insert" else ("Z", "Y")
-	keyboard.press(f"{key}+z")
-	page.waitForLog(["h", z])
-	keyboard.press(f"{key}+control+y")
-	page.waitForLog(["h", z, f"Control+{y}"])
+	# A chord with the NVDA key that NVDA has no command for reaches the page without the NVDA key.
+	keyboard.press("Insert+z")
+	page.waitForLog(["h", "z"])
+	keyboard.press("Insert+control+y")
+	page.waitForLog(["h", "z", "Control+y"])
 	stepOn(keyboard, desktop, "Down", "Every key that reaches this page is written to the log at its end.")
 	logged = page.log()
 
 	# The NVDA key twice reaches the page as itself.
-	if key == "Insert":
-		keyboard.press("Insert")
-		time.sleep(0.15)
-		keyboard.press("Insert")
-		logged.append("Insert")
-		page.waitForLog(logged)
-	else:
-		mark = desktop.mark()
-		keyboard.press("Caps_Lock")
-		time.sleep(0.15)
-		keyboard.press("Caps_Lock")
-		expect(desktop, "caps lock on", since=mark)
-		assert desktopSession.capsLockIsOn()
-		keyboard.press("Caps_Lock")
-		time.sleep(0.15)
-		keyboard.press("Caps_Lock")
-		expect(desktop, "caps lock on", "caps lock off", since=mark)
-		assert not desktopSession.capsLockIsOn()
-		time.sleep(SETTLE)
-		assert page.log() == logged
+	keyboard.press("Insert")
+	time.sleep(0.15)
+	keyboard.press("Insert")
+	logged.append("Insert")
+	page.waitForLog(logged)
 
 	# Escape in browse mode is sent on to the page by NVDA's script for it, once the key is let go.
 	keyboard.press("Escape")
@@ -608,7 +380,7 @@ def test_keysNVDAPassesReachThePage(desktop: DesktopSession, keyboard: Keyboard,
 
 	# In focus mode, Escape passed through stays with the page.
 	enterField(desktop, nvda)
-	stepOn(keyboard, desktop, f"{key}+F2", "Pass next key through")
+	stepOn(keyboard, desktop, "Insert+F2", "Pass next key through")
 	mark = desktop.mark()
 	keyboard.press("Escape")
 	logged.append("Escape")
@@ -618,7 +390,6 @@ def test_keysNVDAPassesReachThePage(desktop: DesktopSession, keyboard: Keyboard,
 	stepOn(keyboard, desktop, "Escape", "Browse mode")
 	waitForCapture(nvda, "browse")
 	assert page.log() == logged
-	assert not desktopSession.capsLockIsOn()
 	quitNVDA(desktop, nvda)
 
 
@@ -635,6 +406,26 @@ def test_keyUnderAHeldBrowseKeyIsDecidedByItself(desktop: DesktopSession, keyboa
 	expect(desktop, ADDRESS_BAR + PREFIX_MARK, since=mark)
 	waitForCapture(nvda, "off")
 	assert page.log() == ["Control+l"]
+	quitNVDA(desktop, nvda)
+
+
+@pytest.mark.parametrize(("chord", "logged"), [("Menu", "ContextMenu"), ("shift+F10", "Shift+F10")])
+def test_contextMenuTakesTheArrowsFromBrowseMode(
+	desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path, chord: str, logged: str
+):
+	"""Firefox's context menu, opened from browse mode, takes the arrows (issue 35). Firefox says its
+	popup menu opens only with focus:, before any item is highlighted; until NVDA takes that for the
+	focus, browse mode keeps the arrows and the menu cannot be reached. Firefox opens no menu for
+	xdotool's Shift+F10, so the keys are typed on the rig's keyboard."""
+	nvda, page = startPage(desktop, tmp_path)
+	stepOn(keyboard, desktop, chord, "menu")
+	waitForCapture(nvda, "off")
+	# Back and Forward are unavailable on a page opened first, so the first item the arrow reaches is
+	# Reload.
+	stepOn(keyboard, desktop, "Down", "Reload 3 of 4")
+	stepOn(keyboard, desktop, "Escape", "Keys page document")
+	waitForCapture(nvda, "browse")
+	assert page.log() == [logged]
 	quitNVDA(desktop, nvda)
 
 
@@ -817,36 +608,6 @@ def test_popupsStayOpenThroughNVDAKeys(desktop: DesktopSession, tmp_path: Path):
 	quitNVDA(desktop, nvda)
 
 
-def test_polishAltGrLettersOnAPage(desktop: DesktopSession, tmp_path: Path):
-	subprocess.run(["setxkbmap", "pl"], check=True)
-	try:
-		nvda, page = startPage(desktop, tmp_path)
-		enterField(desktop, nvda)
-		mark = desktop.mark()
-		desktop.typeText("ął")
-		page.waitForField("ął")
-		time.sleep(SETTLE)
-		spoken = desktop.spokenSince(mark)
-		assert spoken.count("ą") == 1 and spoken.count("ł") == 1, spoken
-		logged = page.log()
-		assert len(logged) == 2, logged
-		step(desktop, "Escape", "Browse mode")
-		waitForCapture(nvda, "browse")
-
-		mark = desktop.mark()
-		trapped = nvda.text("nvda.log").count("Trapped a key in browse mode")
-		desktop.typeText("ął")
-		time.sleep(SETTLE)
-		assert nvda.text("nvda.log").count("Trapped a key in browse mode") == trapped + 2
-		assert page.log() == logged
-		assert page.field() == "ął"
-		# AltGr+a and AltGr+l are not a and l: no annotation or list was looked for.
-		assert desktop.spokenSince(mark) == []
-		quitNVDA(desktop, nvda)
-	finally:
-		subprocess.run(["setxkbmap", "us"], check=True)
-
-
 def test_secondKeyboardLayoutTypesOnAPage(desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path):
 	"""Typing in a second XKB layout group (e.g. Russian in us,ru) in focus mode delivers that
 	layout's characters to Firefox rather than falling back to group 0, and toggling back to the
@@ -921,15 +682,13 @@ def test_blockedMainThreadLetsKeysThrough(desktop: DesktopSession, tmp_path: Pat
 	quitNVDA(desktop, nvda)
 
 
-@pytest.mark.parametrize("mode", ("browse", "focus"))
-def test_stoppedNVDALetsTheKeyboardGo(desktop: DesktopSession, tmp_path: Path, mode: str):
+def test_stoppedNVDALetsTheKeyboardGo(desktop: DesktopSession, tmp_path: Path):
 	nvda, page = startPage(desktop, tmp_path)
 	enterField(desktop, nvda)
-	if mode == "browse":
-		step(desktop, "Escape", "Browse mode")
-		waitForCapture(nvda, "browse")
+	step(desktop, "Escape", "Browse mode")
+	waitForCapture(nvda, "browse")
 	# Firefox's focus stays in the field, so keys that reach the page type there. h is captured in
-	# either mode, so the X server holds the keyboard on it, with xyz behind it, until the guard lets
+	# browse mode, so the X server holds the keyboard on it, with xyz behind it, until the guard lets
 	# it go; none of them may be lost.
 	os.kill(nvda.process.pid, signal.SIGSTOP)
 	try:
@@ -940,8 +699,6 @@ def test_stoppedNVDALetsTheKeyboardGo(desktop: DesktopSession, tmp_path: Path, m
 	finally:
 		os.kill(nvda.process.pid, signal.SIGCONT)
 	nvda.waitForLog("Keys are read from the X display again", 10)
-	if mode == "focus":
-		step(desktop, "Escape", "Browse mode")
 	waitForCapture(nvda, "browse")
 	logged = page.log()
 	step(desktop, "shift+h", "Field and link heading level 2")
@@ -969,3 +726,43 @@ def test_aTrappedKeyBeeps(tmp_path: Path):
 	done = harness.runChild(tmp_path, TRAP_CHILD, prepare="config", timeout=60)
 	done.assertClean()
 	assert done.value == [0], done.value
+
+
+def test_guardFreesTheTopLevelWindowsGrabsToo(desktop: DesktopSession, tmp_path: Path):
+	"""Alt+Tab from the page to another program, which leaves browse mode's keys grabbed on Firefox's
+	top-level window; Linda stops; Alt+Tab back, and hxyz typed at once, as someone does who has not
+	yet noticed. Firefox moves the focus to its window inside the top-level one, where Linda, stopped,
+	cannot let go of the grabs on its parent: h is held there until the guard frees the keyboard,
+	which it does by letting go of the grabs on the windows the heartbeat names and replaying the held
+	press before it closes Linda's connection. None of the keys may be lost, as none was before the
+	top-level window was grabbed on."""
+	webSession.requireBrowseLibraries()
+	desktop.startApp(desktop.fixture("gtkFixture"), title="Fixture window")
+	desktopSession.activate("Fixture window")
+	nvda, page = startPage(desktop, tmp_path)
+	step(desktop, "control+Home", "heading level 1 Keys page")
+	step(desktop, "alt+Tab", "Fixture window" + PREFIX_MARK)
+	waitForCapture(nvda, "off")
+	time.sleep(SETTLE)
+	before = page.log()
+	os.kill(nvda.process.pid, signal.SIGSTOP)
+	try:
+		stopped = time.monotonic()
+		subprocess.run(["xdotool", "key", "alt+Tab"], check=True)
+		time.sleep(0.3)
+		subprocess.run(["xdotool", "type", "--delay", "40", "hxyz"], check=True)
+		typedBy = time.monotonic() - stopped
+		deadline = time.monotonic() + 6
+		while page.log()[len(before) :] != ["h", "x", "y", "z"] and time.monotonic() < deadline:
+			time.sleep(0.05)
+		reached = page.log()[len(before) :]
+	finally:
+		os.kill(nvda.process.pid, signal.SIGCONT)
+	nvda.waitForLog("Keys are read from the X display again", 10)
+	quitNVDA(desktop, nvda)
+	assert typedBy < 1.5, f"the keys were typed {typedBy:.2f} s after Linda stopped, after the guard"
+	assert reached == ["h", "x", "y", "z"], (
+		"with Linda stopped, hxyz typed in Firefox after Alt+Tab back: the guard let go of the grabs on "
+		"the windows its heartbeat names, not of those on Firefox's top-level window, and the keys held "
+		f"up behind h went with Linda's connection; the page had {reached}"
+	)

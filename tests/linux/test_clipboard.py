@@ -1,6 +1,6 @@
 """The clipboard, shared with another program through X: NVDA+c reads what xclip put there, and what
-NVDA copies with the review cursor or from the About dialog is what xclip reads. Every key is pressed
-on the rig's display under marco.
+NVDA copies from the About dialog is what xclip reads. Every key is pressed on the rig's display under
+marco. test_atspiTerminal copies with the review cursor.
 
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_clipboard.py
 """
@@ -8,41 +8,20 @@ nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_clipboard
 import signal
 import subprocess
 import time
-from collections.abc import Iterator
-from pathlib import Path
 
 import desktopSession
 import harness
-import pytest
-from desktopSession import DesktopSession
+from desktopSession import XCLIP_BOUND, DesktopSession, readClipboard, step
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 #: Seconds from starting NVDA to its first words; a start under the rig takes about three.
 STARTUP_BOUND = 60.0
-#: Seconds xclip has to read the clipboard, or to take it.
-XCLIP_BOUND = 5.0
 #: Seconds from NVDA+c to speech when the clipboard's owner does not answer: NVDA waits one.
 HUNG_OWNER_BOUND = 2.0
 
 GTK = ("gtkFixture", "Fixture window")
 AT_START = ("Fixture window", "Press me button Does nothing Alt plus P")
 POLISH = "Zażółć gęślą jaźń"
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-def readClipboard() -> str:
-	"""The clipboard's text as another program reads it."""
-	return subprocess.run(
-		["xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING"],
-		capture_output=True,
-		check=True,
-		timeout=XCLIP_BOUND,
-	).stdout.decode("utf-8")
 
 
 def ownClipboard(text: str) -> subprocess.Popen:
@@ -65,13 +44,6 @@ def ownClipboard(text: str) -> subprocess.Popen:
 			pass
 		assert time.monotonic() < deadline, "xclip did not take the clipboard"
 		time.sleep(0.05)
-
-
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
 
 
 def test_clipboardIsSharedWithOtherPrograms(desktop: DesktopSession):
@@ -97,24 +69,6 @@ def test_clipboardIsSharedWithOtherPrograms(desktop: DesktopSession):
 		xclip.terminate()
 		xclip.wait()
 
-	# The review cursor's mark and copy, from the start of the Name field to its end.
-	for chord, expected in (
-		("Tab", "Enable sound check box…"),
-		("Tab", "Size grouping"),
-		("Tab", "Colour: combo box…"),
-		("Tab", "Name: edit Alt plus N selected Alice"),
-	):
-		step(desktop, chord, expected)
-	desktop.typeText("Źdźbło")
-	time.sleep(0.5)
-	step(desktop, "Home", "Ź")
-	step(desktop, "Insert+F9", "Start marked")
-	step(desktop, "End", "blank")
-	desktop.press("Insert+F10", "Insert+F10", gap=0.05)
-	desktop.expect("Copied to clipboard: Źdźbło", since=0)
-	assert readClipboard() == "Źdźbło"
-	step(desktop, "Insert+c", "Źdźbło")
-
 	# The About dialog's Copy version number.
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "h", "User Guide U 1 of …")
@@ -122,7 +76,7 @@ def test_clipboardIsSharedWithOtherPrograms(desktop: DesktopSession):
 	mark = step(desktop, "alt+c", "Copied to clipboard")
 	version = readClipboard()
 	assert version and " (" in version, version
-	step(desktop, "Escape", "Fixture window", "Name: edit…")
+	step(desktop, "Escape", *AT_START)
 	# NVDA's built-in speech dictionary puts spaces into words, as wherever a letter runs into a digit
 	# in the version's commit hash, so what is read is compared without spaces.
 	readMark = step(desktop, "Insert+c")

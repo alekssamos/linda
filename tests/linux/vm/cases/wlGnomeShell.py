@@ -2,9 +2,17 @@
 program, or with the window switcher on Alt+Tab the window, that each Tab selects and then the window
 Alt's release activates; Alt+F2 speaks the run dialog; polkit's authentication dialog, raised by
 pkexec, and the keyring's prompt, raised by secret-tool, are read, polkit's says when a password was
-wrong, and neither speaks a password typed into it through the helper, which is in neither Linda's
-log nor the helper's journal; the lock screen's prompt is read and silent alike, and the calendar the
-shell builds for it is not taken for a switcher. The overview and a notification are logged as heard.
+wrong, and neither speaks a password typed into it through the helper. The overview and a
+notification are logged as heard.
+
+Then the lock screen, as wl/lockScreen.py holds it: a D-Bus-activated proxy owns org.gnome.ScreenSaver
+and forwards org.gnome.Shell.ScreenShield, which gnome-shell owns as it draws the lock screen, and
+neither the shell nor Linda, both started by the user's systemd manager, is in the logind session, so
+Linda's lock monitor has to learn from logind that the shell's lock is its own session's. Linda says
+the session is locked, reads the shell's password field, speaks none of the password typed into it,
+and says the session is unlocked, while a page in browse mode below the lock keeps none of the keys;
+the calendar the shell builds for the lock screen is not taken for a switcher. No password is in
+Linda's log or the helper's journal.
 
 What the shell sent along the way is written to the log as each step ends, by a recorder that reads
 the accessibility bus and asks nothing of the programs; it records no text event, so nothing typed.
@@ -15,17 +23,8 @@ import shlex
 from typing import TYPE_CHECKING
 
 from ground import GROUND, KERNEL_ROUTE, LOG_HEADER, USER, WINDOW_TITLE
-from wl.lockScreen import (
-	LOCK_TIMEOUT,
-	LOCKED,
-	MARKER,
-	UNLOCKED,
-	activeSession,
-	assertPasswordAbsent,
-	passwordHeldIn,
-	passwordUnspoken,
-	typePassword,
-)
+from wl import lockScreen
+from wl.lockScreen import MARKER, assertPasswordAbsent, passwordHeldIn, passwordUnspoken, typePassword
 
 if TYPE_CHECKING:
 	from ground import FakeKeyboard, Ground, Mark
@@ -334,36 +333,6 @@ def keyring(ground: "Ground", keyboard: "FakeKeyboard", figures: dict) -> None:
 		figures["after the keyring's password"] = said(ground, mark)
 
 
-def lockPrompt(ground: "Ground", keyboard: "FakeKeyboard", figures: dict) -> None:
-	"""The shell's third prompt, which package LK's case holds to its own rules: here only what is said
-	of it with this package's app module, and that its password is not spoken either."""
-	with ground.subtest("the lock screen's prompt is read, and the password typed there is not spoken"):
-		mark = ground.mark()
-		offset = len(ground.lindaLog())
-		ground.shell(f"loginctl lock-session {activeSession(ground)}")
-		ground.waitForSpeech(LOCKED, mark, LOCK_TIMEOUT)
-		# A key that is no character brings the field up over the clock.
-		keyboard.tap("KEY_LEFTCTRL")
-		try:
-			saidIn(ground, mark, PROTECTED, LOCK_TIMEOUT)
-		finally:
-			ground.settle(1)
-			figures["the lock screen"] = said(ground, mark)
-			logEvents(ground, "for the lock screen", mark)
-			logLinda(ground, "for the lock screen", offset)
-		figures["typing at the lock screen"] = typedUnspoken(ground, keyboard, MARKER)
-		mark = ground.mark()
-		offset = len(ground.lindaLog())
-		keyboard.tap("KEY_ENTER")
-		ground.waitForSpeech(UNLOCKED, mark, LOCK_TIMEOUT)
-		ground.settle(2)
-		figures["unlocking"] = said(ground, mark)
-		logLinda(ground, "for the unlock", offset)
-		# The calendar's day buttons, which the shell selects as it builds the calendar, are no switcher.
-		days = [t for t in figures["the lock screen"] + figures["unlocking"] if t.strip().isdigit()]
-		assert not days, days
-
-
 def run(ground: "Ground") -> None:
 	facts = ground.focus("facts")
 	ground.machine.log(f"the shell: {facts}")
@@ -373,7 +342,7 @@ def run(ground: "Ground") -> None:
 	ground.openWindow()
 	ground.waitForHelper()
 	keyboard = ground.uhidKeyboard(UHID)
-	ground.startLinda()
+	ground.startLinda(lockScreen.LINDA_SETTINGS)
 	ground.waitForLindaLog(KERNEL_ROUTE, timeout=30)
 	startRecorder(ground)
 	ground.settle(2)
@@ -386,7 +355,14 @@ def run(ground: "Ground") -> None:
 		heardOnly(ground, keyboard, figures)
 		polkit(ground, keyboard, figures)
 		keyring(ground, keyboard, figures)
-		lockPrompt(ground, keyboard, figures)
+		# E9 found gnome-shell on the bus. A key that is no character brings the password field up over
+		# the clock without typing into it.
+		lock = lockScreen.run(ground, keyboard, raisePrompt=["KEY_LEFTCTRL"])
+		figures["the lock screen"] = lock
+		with ground.subtest("the calendar the shell builds for the lock screen is not taken for a switcher"):
+			# Its day buttons, which the shell selects as it builds the calendar.
+			days = [t for t in lock["the prompt"] + lock["on unlocking"] if t.strip().isdigit()]
+			assert not days, days
 		with ground.subtest("neither password is in Linda's log or the helper's journal"):
 			figures["the password's occurrences"] = assertPasswordAbsent(ground)
 			texts = {

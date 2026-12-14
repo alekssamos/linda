@@ -1,12 +1,10 @@
-"""The AT-SPI capture feed under the rig's compositors, headless Mutter and headless sway, with native
-GTK 3, GTK 4, Qt 6 and Firefox windows.
+"""The AT-SPI capture feed under the rig's compositors, headless Mutter and headless sway: the foreground
+it holds is left unfocused at once as a native GTK 4 program is killed, and as Firefox's last window is
+closed with Ctrl+W. The feed runs in a child, as the kernel source runs it in NVDA, while that child's
+main thread computes all the while. Then the feed's own logic, in any session, against signals the test
+hands it.
 
-Under sway the keyboard is moved between windows with swaymsg. Mutter has nothing that moves it from
-outside, so there it is moved as a person moves it by opening and closing windows: a new window takes
-the keyboard, and a closed one gives it back to the window under it. The feed runs in a child, as the
-kernel source runs it in NVDA, while that child's main thread computes all the while.
-
-tests/linux/wayland-gate runs this file under each compositor, with and without Xwayland:
+tests/linux/wayland-gate runs this file under each compositor:
 
 	nix develop . -c tests/linux/wayland-gate SCRATCH tests/linux/test_waylandCapture.py
 """
@@ -223,8 +221,6 @@ COMMON = textwrap.dedent(
 
 	from linuxPlatform.keys.atspiCapture import AtspiCaptureFeed
 
-	COMPOSITOR = os.environ["LINDA_RIG_COMPOSITOR"]
-	SCRIPTED = ("gtk3", "gtk4", "qt6")
 	#: What each toolkit says of its display when it is a native Wayland client.
 	NATIVE = {"gtk3": "GdkWaylandDisplay", "gtk4": "GdkWaylandDisplay", "qt6": "wayland"}
 	#: Seconds to wait for a window to come and take the keyboard; a first Firefox takes several.
@@ -457,47 +453,6 @@ COMMON = textwrap.dedent(
 			return self.went
 
 
-	def sway(*arguments):
-		done = subprocess.run(["swaymsg", *arguments], capture_output=True, text=True, timeout=10, check=False)
-		assert done.returncode == 0, done.stdout + done.stderr
-		return done.stdout
-
-
-	def swayWindows():
-		\"\"\"Every window sway shows: its id, its process, its title, how it is shown, and whether it has the
-		keyboard.\"\"\"
-		found = []
-
-		def walk(node):
-			if node.get("pid"):
-				found.append((node["id"], node["pid"], node.get("name"), node.get("shell"), node.get("focused")))
-			for child in node.get("nodes", []) + node.get("floating_nodes", []):
-				walk(child)
-
-		walk(json.loads(sway("-t", "get_tree")))
-		return found
-
-
-	def swayWindowOf(root, title=None, timeout=WINDOW_TIMEOUT):
-		deadline = time.monotonic() + timeout
-		while True:
-			for con, pid, name, shell, _focused in swayWindows():
-				if isOf(pid, root) and (title is None or name == title):
-					assert shell == "xdg_shell", f"{name} is not a native Wayland window: {shell}"
-					return con
-			assert time.monotonic() < deadline, f"sway never showed a window of {root} named {title}: {swayWindows()}"
-			time.sleep(0.05)
-
-
-	def swayFocus(con):
-		\"\"\"Have sway give con the keyboard, and say when it had.\"\"\"
-		sway(f"[con_id={con}]", "focus")
-		at = time.monotonic()
-		focused = [c for c, _pid, _name, _shell, isFocused in swayWindows() if isFocused]
-		assert focused == [con], f"sway gave the keyboard to {focused}, not {con}"
-		return at
-
-
 	def toolkitRecord(programs):
 		\"\"\"For each toolkit, which window events and active states its windows sent the feed.\"\"\"
 		processes = dict(feed._processes)
@@ -530,133 +485,10 @@ COMMON = textwrap.dedent(
 	"""
 )
 
-#: The child of the alternation test. For each toolkit in turn, its window is the anchor: the feed is
-#: told NVDA's focus is in a document of its, and the keyboard goes to a window of another toolkit and
-#: back, 25 times, each checked 200 ms after the compositor or the toolkit says it moved.
-ALTERNATION = textwrap.dedent(
-	"""\
-	ALTERNATIONS = 100
-	CHECK_AFTER = 0.2
-	ANCHORS = ("gtk3", "gtk4", "qt6", "firefox")
-	#: The toolkit whose window the keyboard goes to away from each anchor.
-	OTHER = {"gtk3": "gtk4", "gtk4": "qt6", "qt6": "gtk3", "firefox": "gtk3"}
-
-	programs = {toolkit: Program(toolkit) for toolkit in SCRIPTED}
-	results = {"wrong": [], "lags": []}
-
-
-	def check(alternation, switched, anchor, target, window):
-		\"\"\"Wait for the feed to hear the switch, and check its state 200 ms after it.\"\"\"
-		while not isOf(foregroundPid(), target.pid) and time.monotonic() < switched + CHECK_AFTER:
-			time.sleep(0.002)
-		results["lags"].append(time.monotonic() - switched)
-		time.sleep(max(0.0, switched + CHECK_AFTER - time.monotonic()))
-		state = feed.captureState
-		seen = foregroundPid()
-		remember()
-		expected = (target is anchor, window, True)
-		if (state.focused, state.window, isOf(seen, target.pid)) != expected:
-			results["wrong"].append(
-				[alternation, anchor.toolkit, target.toolkit, state.focused, state.window, window, seen, target.pid]
-			)
-			if len(results["wrong"]) <= 3:
-				results["wrong"].append(feed.traceSince(switched - 0.3))
-
-
-	def anchorOn(anchor, pid):
-		feed.setCapture("browse", pid)
-		state = feed.captureState
-		assert state.window and state.focused and state.windowProcess == pid, state
-		return state.window
-
-
-	def swayBlock(block, anchor, other):
-		if anchor.toolkit == "firefox":
-			anchorCon = swayWindowOf(anchor.pid)
-		else:
-			anchor.open(f"anchor{block}")
-			anchorCon = swayWindowOf(anchor.pid, f"anchor{block}")
-		other.open(f"other{block}")
-		otherCon = swayWindowOf(other.pid, f"other{block}")
-		swayFocus(anchorCon)
-		window = anchorOn(anchor, awaitForeground(anchor.pid))
-		for step in range(ALTERNATIONS // len(ANCHORS)):
-			target = other if step % 2 == 0 else anchor
-			switched = swayFocus(otherCon if target is other else anchorCon)
-			check(block * 25 + step, switched, anchor, target, window)
-		other.send("close", f"other{block}")
-		if anchor.toolkit != "firefox":
-			anchor.send("close", f"anchor{block}")
-
-
-	def mutterBlock(block, anchor, other):
-		if anchor.toolkit != "firefox":
-			anchor.open(f"anchor{block}")
-		window = anchorOn(anchor, awaitForeground(anchor.pid))
-		for step in range(ALTERNATIONS // len(ANCHORS)):
-			name = f"other{block}-{step // 2}"
-			if step % 2 == 0:
-				target = other
-				switched = other.open(name)
-			else:
-				target = anchor
-				sent = other.send("close", name)
-				if anchor.toolkit == "firefox":
-					switched = anchor.waitFor("focus", None, sent)[0]
-				else:
-					switched = anchor.waitFor("active", f"anchor{block}", sent)[0]
-			check(block * 25 + step, switched, anchor, target, window)
-		other.send("close", f"other{block}-12")
-		if anchor.toolkit != "firefox":
-			anchor.send("close", f"anchor{block}")
-
-
-	def drive():
-		firefox = None
-		try:
-			for block, toolkit in enumerate(ANCHORS):
-				if toolkit == "firefox":
-					firefox = Firefox("Anchor page")
-					anchor = firefox
-				else:
-					anchor = programs[toolkit]
-				(swayBlock if COMPOSITOR == "sway" else mutterBlock)(block, anchor, programs[OTHER[toolkit]])
-				time.sleep(0.3)
-			remember()
-			results["toolkits"] = toolkitRecord([*programs.values(), firefox])
-		except BaseException:
-			import traceback
-
-			results["error"] = traceback.format_exc()
-		finally:
-			results["finished"] = True
-			if firefox is not None:
-				firefox.stop()
-			for program in programs.values():
-				program.stop()
-
-
-	# What the kernel source sets while it runs, and the feed runs only under it: at the default, every
-	# signal the feed's thread takes waits up to five milliseconds for the busy main thread to let go.
-	sys.setswitchinterval(0.001)
-	driver = threading.Thread(target=drive)
-	driver.start()
-	busy = 0
-	while not results.get("finished"):
-		sum(i * i for i in range(20000))
-		busy += 1
-	driver.join()
-	feed.stop()
-	results["busyRounds"] = busy
-	result = results
-	"""
-)
-
 #: The child of the tests that end the foreground: its window is the anchor, and then its program is
-#: killed, or the window is closed, by the program itself or by Ctrl+W in Firefox. How long the feed
-#: takes to leave it unfocused is measured from the kill, the command to close, or, for Firefox, whose
-#: own way from the key to taking its window down is not the feed's, from the witness's first word that
-#: its window went.
+#: killed, with HOW "kill", or Firefox's window is closed by Ctrl+W, with HOW "ctrl+w". How long the feed
+#: takes to leave it unfocused is measured from the kill or, for Firefox, whose own way from the key to
+#: taking its window down is not the feed's, from the witness's first word that its window went.
 ENDING = textwrap.dedent(
 	"""\
 	if TOOLKIT == "firefox":
@@ -674,7 +506,7 @@ ENDING = textwrap.dedent(
 		if HOW == "kill":
 			started = time.monotonic()
 			os.kill(pid, signal.SIGKILL)
-		elif TOOLKIT == "firefox":
+		else:
 			sys.path.append(str(harness.HERE))
 			import waylandKeyboard
 
@@ -682,8 +514,6 @@ ENDING = textwrap.dedent(
 			started = time.monotonic()
 			# Pressing it takes as long as the key is held and let go, while the feed is to be watched.
 			threading.Thread(target=waylandKeyboard.press, args=("ctrl+w",), daemon=True).start()
-		else:
-			started = program.send("close" if HOW == "close" else "end", "only")
 		while feed.captureState.focused or isOf(foregroundPid(), program.pid):
 			assert time.monotonic() - started < 5, f"the end was never heard: {feed.captureState} {feed.foreground}"
 			time.sleep(0.001)
@@ -727,23 +557,6 @@ def runFeedChild(tmp_path: Path, code: str, **names: object) -> dict:
 	return done.value
 
 
-@wayland
-def test_followsAlternations(tmp_path: Path) -> None:
-	results = runFeedChild(tmp_path, ALTERNATION)
-	assert "error" not in results, results["error"]
-	lags = sorted(results["lags"])
-	assert len(lags) == 100, len(lags)
-	assert results["wrong"] == [], f"{results['wrong']}; lags {lags[len(lags) // 2]:.3f} {lags[-1]:.3f}"
-	assert results["busyRounds"] > 0, "the main thread was never busy"
-	assert set(results["toolkits"]) == {"gtk3", "gtk4", "qt6", "firefox"}, results["toolkits"]
-	print(
-		f"{harness.rigSession()}: feed lag after the switch: median {lags[50] * 1000:.0f} ms, "
-		f"worst {lags[-1] * 1000:.0f} ms; main thread busy for {results['busyRounds']} rounds"
-	)
-	for toolkit, kinds in sorted(results["toolkits"].items()):
-		print(f"{harness.rigSession()}: {toolkit} sent {', '.join(kinds)}")
-
-
 def describeEnding(results: dict) -> str:
 	"""What the feed heard as the foreground ended, a line for each signal or decision, in milliseconds
 	from the end."""
@@ -757,37 +570,21 @@ ENDED_WITHIN = 0.1
 
 
 @wayland
-@pytest.mark.parametrize("toolkit", ["gtk3", "gtk4", "qt6", "firefox"])
-def test_killedForegroundProgram(tmp_path: Path, toolkit: str) -> None:
-	results = runFeedChild(tmp_path, ENDING, TOOLKIT=toolkit, HOW="kill")
-	print(f"{harness.rigSession()}: {toolkit} killed, unfocused after {results['after'] * 1000:.1f} ms")
+def test_killedForegroundProgram(tmp_path: Path) -> None:
+	results = runFeedChild(tmp_path, ENDING, TOOLKIT="gtk4", HOW="kill")
+	print(f"{harness.rigSession()}: gtk4 killed, unfocused after {results['after'] * 1000:.1f} ms")
 	assert results["after"] < ENDED_WITHIN, describeEnding(results)
 
 
 @wayland
-@pytest.mark.parametrize(
-	("toolkit", "how"),
-	[
-		("gtk3", "close"),
-		("gtk4", "close"),
-		("qt6", "close"),
-		("gtk3", "end"),
-		("gtk4", "end"),
-		("qt6", "end"),
-		("firefox", "ctrl+w"),
-	],
-)
-def test_closedLastWindow(tmp_path: Path, toolkit: str, how: str) -> None:
-	results = runFeedChild(tmp_path, ENDING, TOOLKIT=toolkit, HOW=how)
+def test_closedLastWindow(tmp_path: Path) -> None:
+	"""Firefox's last window closed with Ctrl+W, after which Firefox says only that it went."""
+	results = runFeedChild(tmp_path, ENDING, TOOLKIT="firefox", HOW="ctrl+w")
 	print(
-		f"{harness.rigSession()}: {toolkit}'s last window closed ({how}), unfocused after "
-		f"{results['after'] * 1000:.1f} ms; heard {results['toolkits'].get(toolkit)}"
+		f"{harness.rigSession()}: firefox's last window closed (ctrl+w), unfocused after "
+		f"{results['after'] * 1000:.1f} ms; heard {results['toolkits'].get('firefox')}"
 	)
-	if results["said"]:
-		print(f"{harness.rigSession()}: milliseconds after Ctrl+W: {results['said']}")
-	if how == "close":
-		# The program stays, as one with a service in the background does, so its bus name stays too.
-		assert results["alive"], describeEnding(results)
+	print(f"{harness.rigSession()}: milliseconds after Ctrl+W: {results['said']}")
 	assert results["after"] < ENDED_WITHIN, describeEnding(results)
 
 

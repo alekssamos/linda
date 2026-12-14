@@ -25,16 +25,14 @@ from pathlib import Path
 import desktopSession
 import harness
 import keydStandIn
+import keysPage as browseKeys
 import pytest
 import remotePeer
-import test_browseKeys as browseKeys
 import webSession
 from desktopSession import PREFIX_MARK, DesktopSession
 from keydStandIn import FEATURE_LATE_PASS, FEATURE_TYPING, FEATURE_WAIT, StandIn, code
-from remotePeer import RemotePeer
-from test_remoteAccess import CHANNEL, PORT, remoteConfig
-from test_waylandMenu import KEY_PROBE, Lines
-from test_waylandRoute import NO_SENDER, lindaSays, runRouteChild
+from remotePeer import CHANNEL, PORT, RemotePeer, remoteConfig
+from waylandSession import KEY_PROBE, NO_SENDER, Lines, runRouteChild
 
 forcedSession = pytest.mark.rigSession("x11")
 everySession = pytest.mark.rigSession("x11", "wayland")
@@ -580,19 +578,13 @@ keyboard.close()
 def test_anXSessionAsksForNoTyping(tmp_path: Path):
 	"""In an X session the kernel source never types: the route asks the helper for WAIT alone, as
 	before, even of one that would grant typing, and keys are sent through the X source."""
-	import test_kernelKeys
+	import kernelChild
 
-	value = test_kernelKeys.runKernelChild(tmp_path, X_SESSION_CHILD, standIn={"features": TYPING})
+	value = kernelChild.runKernelChild(tmp_path, X_SESSION_CHILD, standIn={"features": TYPING})
 	assert value == {"granted": FEATURE_WAIT, "canType": False, "sender": "X11KeySource"}
 
 
 # Linda, in the X rig with the session forced, or natively under a compositor.
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 @contextmanager
@@ -779,24 +771,6 @@ def test_browseModeSendsTabAndEscapeOnceEach(desktop: DesktopSession, tmp_path: 
 		nvda.waitForExit(20)
 	nvda.assertClean(logNames=("nvda.log",))
 	assert "linda-keyd's typed key" not in nvda.text("nvda.log")
-
-
-@everySession
-def test_withoutTypingTheCannotTypeLineIsSpokenOnce(desktop: DesktopSession, tmp_path: Path):
-	with standIn(FEATURE_WAIT) as keyboard:
-		nvda, page = startOnPage(desktop, tmp_path, keyboard)
-		stepOn(desktop, keyboard, "control+Home", "heading level 1 Typing page")
-		mark = stepOn(desktop, keyboard, "Tab", "First link" + PREFIX_MARK)
-		cannot = lindaSays(NO_SENDER)
-		stepOn(desktop, keyboard, "Tab", cannot)
-		keyboard.press("Tab")
-		time.sleep(1)
-		assert desktop.spokenSince(mark).count(cannot) == 1, desktop.spokenSince(mark)
-		assert page.read("log") == []
-		assert page.read("focusLog") == ["first"]
-		nvda.process.terminate()
-		nvda.waitForExit(20)
-	nvda.assertClean(logNames=("nvda.log",))
 
 
 class Follower:

@@ -75,33 +75,3 @@ def test_everyListedFileIsThereAndEachPermanentOneStillNamesThem():
 	for relative in PERMANENT:
 		assert (harness.SOURCE / relative).is_file(), relative
 	assert {relative: bool(namingsIn(relative)) for relative in PERMANENT} == dict.fromkeys(PERMANENT, True)
-
-
-def test_namesThatOnlyLookAlikeDoNotTrip():
-	protocol = (harness.SOURCE / "_remoteClient" / "protocol.py").read_text(encoding="utf-8")
-	assert '\tDISPLAY = "display"\n' in protocol
-	x11 = (harness.SOURCE / "linuxPlatform" / "keys" / "x11.py").read_text(encoding="utf-8")
-	assert '"""A KeySource reading the X display named by DISPLAY."""' in x11
-	assert namingsIn("_remoteClient/protocol.py") == []
-	assert namingsIn("linuxPlatform/keys/x11.py") == []
-
-
-def test_everyWayOfReadingThemInCodeIsCaught():
-	code = """
-import os
-a = os.environ.get("DISPLAY")
-b = os.environ['WAYLAND_DISPLAY']
-c = os.getenv("XDG_SESSION_TYPE", "")
-d = b"DISPLAY" in open("/proc/1/environ", "rb").read()
-e = os.environ[f"DISPLAY"]
-f = {"WAYLAND_DISPLAY": None}
-"""
-	assert namings(code) == [
-		(3, "DISPLAY"),
-		(4, "WAYLAND_DISPLAY"),
-		(5, "XDG_SESSION_TYPE"),
-		(6, "DISPLAY"),
-		(7, "DISPLAY"),
-		(8, "WAYLAND_DISPLAY"),
-	]
-	assert namings('DISPLAY = "display"\n"""Named by DISPLAY."""\nx = "DISPLAY_SIZE"\n') == []

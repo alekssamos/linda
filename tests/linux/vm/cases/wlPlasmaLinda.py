@@ -10,6 +10,10 @@ and is brought forward again from behind another window; the emergency chord let
 linda and Enter in KRunner, the way back Linda says on Plasma, start a copy that has the keyboard;
 and nothing typed is in either copy's log or the helper's journal.
 
+Last, with that copy ended and the helper stopped, as the clipboard case's own guest had none, Linda's
+copy and paste beside a native GTK 3 program that has the keyboard, with Klipper taking each copy
+over: through ext_data_control_manager_v1, with no window of Linda's, as wl/clipboardCase.py holds it.
+
 Where Linda's window is not given the keyboard, the case asserts that Linda says how to reach it and
 writes the limitation down after "AT limitation".
 """
@@ -19,6 +23,7 @@ import shlex
 from typing import TYPE_CHECKING
 
 from ground import KERNEL_ROUTE, USER, VIRTUAL_KEYBOARD, WINDOW_TITLE, Mark, keyEvents
+from wl import clipboardCase
 from wl import lindaAcceptance as acceptance
 from wl.lindaAcceptance import (
 	APART,
@@ -641,9 +646,11 @@ def nothingLogged(ground: "Ground", keyboard: "FakeKeyboard", pid: int) -> None:
 			lines = acceptance.linesHoldingMarker(text)
 			ground.machine.log(f"{name}: {len(lines)} lines hold the marker whole, the first: {lines[:1]}")
 		acceptance.assertLogClean(ground, logs)
-		# ground.main holds nvda.log to a clean log; the first copy's is held to the same here.
-		errors = acceptance.logErrors(logs["nvda-old.log"])
-		assert not errors, f"the first copy's log holds {len(errors)} records at ERROR or above: {errors}"
+		# ground.main holds the last copy's log, the clipboard case's, to a clean log; these two are
+		# held to the same here.
+		for name, text in logs.items():
+			errors = acceptance.logErrors(text)
+			assert not errors, f"{name} holds {len(errors)} records at ERROR or above: {errors}"
 
 
 def run(ground: "Ground") -> None:
@@ -664,3 +671,5 @@ def run(ground: "Ground") -> None:
 	ground.machine.log("AT windows figures " + json.dumps({DESKTOP: figures}, sort_keys=True))
 	pid = emergency(ground, keyboard)
 	nothingLogged(ground, keyboard, pid)
+	ground.shell(f"systemctl stop {KEYD}")
+	clipboardCase.run(ground)

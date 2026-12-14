@@ -30,6 +30,7 @@ for name in (
 	"LINDA_CLDR_ANNOTATIONS_DIR",
 	"LINDA_LOUIS_LIB_DIR",
 	"LINDA_LOUIS_TABLES_DIR",
+	"LINDA_PRIVATE_MODULES_DIR",
 ):
 	path = Path(os.environ.get(name, ""))
 	if path.is_absolute() and path.exists():

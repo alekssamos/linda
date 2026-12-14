@@ -1,25 +1,18 @@
-"""Menus of a Java Swing program, walked with the keyboard through the Java ATK wrapper, as a JetBrains
-IDE's are (issue 13): Swing keeps the keyboard focus on the window's root pane while a menu is open, and
-the wrapper says which item is highlighted with a focus of its own.
+"""Java Swing programs read through the Java ATK wrapper, as a JetBrains IDE is. Menus walked with the
+keyboard (issue 13): Swing keeps the keyboard focus on the window's root pane while a menu is open, and
+the wrapper says which item is highlighted with a focus of its own. Backspace in a text area (issue 25):
+the wrapper's text-changed event for a deletion carries the text that follows it once it is made, not
+the text it removed, so NVDA said the character after the one deleted, or nothing at the end.
 
 LINDA_JAVA=/path/to/bin/java LINDA_JAVA_ATK_WRAPPER=/path/to/java-atk-wrapper \
 nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_javaMenus.py
 
-LINDA_JAVA names a JDK's java, which runs the fixture from its source, and LINDA_JAVA_ATK_WRAPPER the
+LINDA_JAVA names a JDK's java, which runs the fixtures from their source, and LINDA_JAVA_ATK_WRAPPER the
 wrapper's installation, with lib/libatk-wrapper.so and share/java/java-atk-wrapper.jar.
-
-The tests of IntelliJ IDEA itself run when LINDA_INTELLIJ_IDEA names nixpkgs' intellij-idea package, which
-is not free software and so not in the dev shell:
-
-NIXPKGS_ALLOW_UNFREE=1 nix build --impure -o /some/dir/idea nixpkgs#intellij-idea
-LINDA_INTELLIJ_IDEA=/some/dir/idea nix develop . -c tests/linux/rig --bind /some/dir python3 -m pytest ...
 """
 
 import os
-import re
-import subprocess
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import desktopSession
@@ -28,57 +21,43 @@ import pytest
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
-FIXTURE = harness.HERE / "fixtures" / "apps" / "javaMenus.java"
-TITLE = "Java menus"
+MENUS = harness.HERE / "fixtures" / "apps" / "javaMenus.java"
+MENUS_TITLE = "Java menus"
+EDITOR = harness.HERE / "fixtures" / "apps" / "javaEditor.java"
+EDITOR_TITLE = "Java editor"
 #: Seconds from starting NVDA to its first words; a start under the rig takes about three.
 STARTUP_BOUND = 60.0
-#: Seconds a JVM takes to show the fixture's window, which it compiles first.
+#: Seconds a JVM takes to show a fixture's window, which it compiles first.
 JAVA_START_BOUND = 60.0
 #: Seconds with nothing new spoken after which NVDA is taken to have finished speaking.
 QUIET = 0.8
 
-#: The project the IDE opens, a folder of one text file, and the IDE's window's name with it open.
-IDEA_PROJECT = "demo"
-IDEA_TITLE = "demo - IntelliJ IDEA"
-IDEA_FILE = "notes.txt"
-#: The start of what NVDA says for the editor of IDEA_FILE, as the transcript synth spells it.
-IDEA_EDITOR = "Editor for notes dot txt…"
-#: Seconds IntelliJ IDEA takes to show its window under the rig, about thirty when nothing else runs.
-IDEA_START_BOUND = 240.0
-#: Seconds a fresh IDE takes to index its runtime once its editor is up, during which it answered AT-SPI
-#: about a key in its editor too late for NVDA, which then said nothing of the key.
-IDEA_SETTLE = 40.0
-
 pytestmark = pytest.mark.needsVariable("LINDA_JAVA_ATK_WRAPPER")
-needsIdea = pytest.mark.needsVariable("LINDA_INTELLIJ_IDEA")
 
 
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-def _javaCommand(*args: str) -> list[str]:
+def _start(desktop: DesktopSession, fixture: Path, title: str, *args: str, focus: str) -> None:
+	"""Start a fixture through the wrapper, give it the keyboard, start NVDA and wait until it has said
+	the window and focus, the start of what it says for the focused control."""
 	wrapper = Path(os.environ["LINDA_JAVA_ATK_WRAPPER"])
-	return [
+	command = [
 		os.environ.get("LINDA_JAVA", "java"),
 		"-cp",
 		str(wrapper / "share" / "java" / "java-atk-wrapper.jar"),
 		f"-Djava.library.path={wrapper / 'lib'}",
 		"-Djavax.accessibility.assistive_technologies=org.GNOME.Accessibility.AtkWrapper",
-		str(FIXTURE),
+		str(fixture),
 		*args,
 	]
-
-
-def _start(desktop: DesktopSession, *args: str) -> None:
-	app = desktop.startApp(_javaCommand(*args), title=TITLE, timeout=JAVA_START_BOUND)
+	app = desktop.startApp(command, title=title, timeout=JAVA_START_BOUND)
 	assert app.stdout.readline() == "ready\n"
-	desktopSession.activate(TITLE)
+	desktopSession.activate(title)
 	desktop.startNVDA(SESSION_CONFIG)
-	desktop.expect(TITLE, "Press me button", since=0, timeout=STARTUP_BOUND)
+	desktop.expect(title, focus, since=0, timeout=STARTUP_BOUND)
 	_waitForQuiet(desktop)
+
+
+def _startMenus(desktop: DesktopSession, *args: str) -> None:
+	_start(desktop, MENUS, MENUS_TITLE, *args, focus="Press me button")
 
 
 def _waitForQuiet(desktop: DesktopSession, limit: float = 10) -> None:
@@ -96,87 +75,19 @@ def _waitForQuiet(desktop: DesktopSession, limit: float = 10) -> None:
 
 
 def _step(desktop: DesktopSession, key: str, *expected: str) -> None:
-	"""Press key; expected, and nothing more, is what NVDA says."""
+	"""Press key; expected, and nothing more, is what NVDA says. A character spelt ends in an empty speak
+	record, which is left out."""
 	mark = desktop.mark()
 	desktop.press(key)
 	if expected:
 		desktop.expect(*expected, since=mark)
 	_waitForQuiet(desktop)
-	assert desktop.spokenSince(mark) == list(expected), desktop.spokenSince(mark)
+	assert [s for s in desktop.spokenSince(mark) if s.strip()] == list(expected), desktop.spokenSince(mark)
 
 
-def startIdea(desktop: DesktopSession, directory: Path) -> None:
-	"""Start IntelliJ IDEA with its support for screen readers on, the wrapper loaded, every setting in
-	directory and its first run's tour left out, open IDEA_FILE in it and start NVDA on its editor.
-
-	The IDE's own runtime has no wrapper; the jar goes on its boot class path, which finds its library on
-	the boot library path."""
-	package = Path(os.environ["LINDA_INTELLIJ_IDEA"])
-	wrapper = Path(os.environ["LINDA_JAVA_ATK_WRAPPER"])
-	home = package / "intellij-idea"
-	settings = directory / "settings"
-	names = ("config", "system", "plugins", "log")
-	for name in names:
-		(settings / name).mkdir(parents=True)
-	properties = settings / "idea.properties"
-	properties.write_text(
-		"".join(f"idea.{name}.path={settings / name}\n" for name in names)
-		+ "ide.support.screenreaders.enabled=true\n"
-	)
-	options = settings / "idea.vmoptions"
-	options.write_text(
-		(home / "bin" / "idea64.vmoptions").read_text()
-		+ "\n-Djavax.accessibility.assistive_technologies=org.GNOME.Accessibility.AtkWrapper\n"
-		+ f"-Xbootclasspath/a:{wrapper / 'share' / 'java' / 'java-atk-wrapper.jar'}\n"
-		+ f"-Dsun.boot.library.path={home / 'jbr' / 'lib'}:{wrapper / 'lib'}\n"
-		+ "-Djb.consents.confirmation.enabled=false\n"
-		+ "-Djb.privacy.policy.text=<!--999.999-->\n"
-		+ "-Dide.experimental.ui.onboarding=false\n"
-		+ "-Didea.trust.all.projects=true\n"
-	)
-	project = directory / IDEA_PROJECT
-	project.mkdir()
-	(project / IDEA_FILE).write_text("hello world\n")
-	launch = [
-		"env",
-		f"IDEA_PROPERTIES={properties}",
-		f"IDEA_VM_OPTIONS={options}",
-		str(package / "bin" / "intellij-idea"),
-	]
-	# Its standard output goes to a file, not to startApp's pipe, which nothing reads and which would fill.
-	output = directory / "idea.stdout.txt"
-	desktop.startApp(
-		["sh", "-c", 'exec "$@" > "$0"', str(output), *launch, str(project)],
-		title=IDEA_TITLE,
-		timeout=IDEA_START_BOUND,
-	)
-	desktopSession.activate(IDEA_TITLE)
-	desktop.startNVDA(SESSION_CONFIG)
-	desktop.expect("Project structure tree tree view", since=0, timeout=STARTUP_BOUND)
-	time.sleep(IDEA_SETTLE)
+def _type(desktop: DesktopSession, text: str) -> None:
+	desktop.typeText(text)
 	_waitForQuiet(desktop)
-	# The file is opened once NVDA runs: NVDA starting with the editor already focused finds another
-	# object for it than the one its text changes come from, and says nothing of them.
-	mark = desktop.mark()
-	# A second start hands the file to the first and quits.
-	subprocess.run([*launch, str(project / IDEA_FILE)], stdout=subprocess.DEVNULL, check=True, timeout=120)
-	desktop.expect(IDEA_EDITOR, since=mark, timeout=IDEA_START_BOUND)
-	_waitForQuiet(desktop)
-
-
-def _says(desktop: DesktopSession, key: str, *expected: str) -> None:
-	"""Press key; NVDA says expected, in order, among what it says."""
-	mark = desktop.mark()
-	desktop.press(key)
-	desktop.expect(*expected, since=mark)
-	_waitForQuiet(desktop)
-
-
-def _back(popups: str) -> tuple[str, ...]:
-	"""What closing the popup menu says: the window again after a popup in a window of its own, whose
-	items are that window's, as after GTK's context menus, then the button. A menu bar's items are its
-	menu's in either kind."""
-	return (TITLE, "Press me button") if popups == "heavyweight" else ("Press me button",)
 
 
 def _closeClean(desktop: DesktopSession) -> None:
@@ -186,11 +97,10 @@ def _closeClean(desktop: DesktopSession) -> None:
 	nvda.assertClean(logNames=("nvda.log",))
 
 
-@pytest.mark.parametrize("popups", ["lightweight", "heavyweight"])
-def test_menuBar(desktop: DesktopSession, popups: str):
+def test_menuBar(desktop: DesktopSession):
 	"""F10 opens the File menu, which Swing opens with no item highlighted; the arrows go through its
 	items, into its submenu and out of it again, and across to the next menu, and Escape closes it."""
-	_start(desktop, popups)
+	_startMenus(desktop, "lightweight")
 	# Swing says a menu is checked while it is open, and that is read as it says it.
 	_step(desktop, "F10", "File checked sub Menu 1 of 2")
 	_step(desktop, "Down", "New 1 of 4")
@@ -210,32 +120,29 @@ def test_menuBar(desktop: DesktopSession, popups: str):
 	_closeClean(desktop)
 
 
-@pytest.mark.parametrize("popups", ["lightweight", "heavyweight"])
-def test_submenuOfPopupItems(desktop: DesktopSession, popups: str):
+def test_submenuOfPopupItems(desktop: DesktopSession):
 	"""A submenu whose items give its popup menu as their parent, as New in a JetBrains IDE's File menu
-	does (issue 13): Left closes it and says the submenu again, after the window when the items were in
-	a window of their own, and Escape, which closes every menu, says nothing of the submenu."""
-	_start(desktop, popups, "popupItems")
+	does (issue 13), its items in a window of their own: Left closes it and says the window and the
+	submenu again, and Escape, which closes every menu, says the window and the button, nothing of the
+	submenu."""
+	_startMenus(desktop, "heavyweight", "popupItems")
 	_step(desktop, "F10", "File checked sub Menu 1 of 2")
 	_step(desktop, "Down", "New 1 of 4")
 	_step(desktop, "Down", "Open 2 of 4")
 	_step(desktop, "Down", "Recent checked sub Menu 3 of 4")
 	_step(desktop, "Right", "First project 1 of 2")
 	_step(desktop, "Down", "Second project 2 of 2")
-	window = (TITLE,) if popups == "heavyweight" else ()
-	_step(desktop, "Left", *window, "Recent checked sub Menu 3 of 4")
+	_step(desktop, "Left", MENUS_TITLE, "Recent checked sub Menu 3 of 4")
 	_step(desktop, "Right", "First project 1 of 2")
-	_step(desktop, "Escape", *_back(popups))
+	_step(desktop, "Escape", MENUS_TITLE, "Press me button")
 	_closeClean(desktop)
 
 
-@pytest.mark.parametrize("popups", ["lightweight", "heavyweight"])
-@pytest.mark.parametrize("popupItems", [False, True], ids=["menuItems", "popupItems"])
-def test_popupMenu(desktop: DesktopSession, popups: str, popupItems: bool):
+def test_popupMenu(desktop: DesktopSession):
 	"""Shift+F10 opens the button's popup menu, which Swing opens with no item highlighted, and says
-	nothing of the root pane the keyboard focus goes to; the arrows go through its items, into its
-	submenu and back out again (issue 13)."""
-	_start(desktop, popups, *(["popupItems"] if popupItems else []))
+	nothing of the root pane the keyboard focus goes to; the arrows go through its items, whose parent is
+	the popup menu, into its submenu and back out again (issue 13)."""
+	_startMenus(desktop, "lightweight", "popupItems")
 	_step(desktop, "shift+F10")
 	_step(desktop, "Down", "Alpha 1 of 4")
 	_step(desktop, "Down", "Beta 2 of 4")
@@ -244,46 +151,39 @@ def test_popupMenu(desktop: DesktopSession, popups: str, popupItems: bool):
 	_step(desktop, "Left", "More checked sub Menu 3 of 4")
 	_step(desktop, "Down", "Gamma 4 of 4")
 	_step(desktop, "Up", "More checked sub Menu 3 of 4")
-	_step(desktop, "Escape", *_back(popups))
+	_step(desktop, "Escape", "Press me button")
 	_closeClean(desktop)
 
 
-@needsIdea
-def test_ideaMenus(desktop: DesktopSession, tmp_path: Path):
-	"""IntelliJ IDEA's File menu, its New submenu and the editor's context menu (issue 13): Left and
-	Escape close New's submenu and say New again, and the context menu's items and submenus are read."""
-	startIdea(desktop, tmp_path)
-	_says(desktop, "alt+f", "New sub Menu…")
-	_says(desktop, "Right", "Project... 1 of…")
-	_says(desktop, "Down", "Project from Existing Sources... 2 of…")
-	_says(desktop, "Left", "New sub Menu…")
-	_says(desktop, "Right", "Project... 1 of…")
-	_says(desktop, "Escape", "New sub Menu…")
-	_says(desktop, "Escape", IDEA_EDITOR)
-	# The menu opens under the pointer, which may highlight an item at once.
-	desktop.press("Menu")
-	_waitForQuiet(desktop)
-	mark = desktop.mark()
-	desktop.press("Down")
-	_waitForQuiet(desktop)
-	spoken = desktop.spokenSince(mark)
-	assert any(re.search(r" \d+ of \d+$", text) for text in spoken), spoken
-	submenuText = None
-	for _ in range(25):
-		if any(" sub Menu " in text for text in spoken):
-			submenuText = next(text for text in spoken if " sub Menu " in text)
-			break
-		mark = desktop.mark()
-		desktop.press("Down")
-		_waitForQuiet(desktop)
-		spoken = desktop.spokenSince(mark)
-	assert submenuText is not None, desktop.spokenSince(0)[-30:]
-	submenuName = submenuText.split(" sub Menu ")[0]
-	mark = desktop.mark()
-	desktop.press("Right")
-	_waitForQuiet(desktop)
-	subSpoken = desktop.spokenSince(mark)
-	assert any(re.search(r" \d+ of \d+$", text) for text in subSpoken), subSpoken
-	_says(desktop, "Left", f"{submenuName} sub Menu…")
-	_says(desktop, "Escape", IDEA_EDITOR)
+def test_backspaceSaysWhatItDeleted(desktop: DesktopSession):
+	"""Backspace in a text area says the character it deleted: at the end of the text, where there is none
+	after it; after typing over a selection, the character typed, not the one it replaced, as the wrapper
+	reports a change as the difference in length, so the replacement of one character by one reaches NVDA
+	as nothing, and that of three by one as a deletion of two; with text after the caret, not the
+	character after it; and at the start of a line, the line break it joined."""
+	_start(desktop, EDITOR, EDITOR_TITLE, focus="Notes…")
+	_type(desktop, "kot")
+	_step(desktop, "BackSpace", "t")
+	_step(desktop, "BackSpace", "o")
+
+	_type(desktop, "ot")
+	_step(desktop, "shift+Left", "t selected")
+	_type(desktop, "x")
+	_step(desktop, "BackSpace", "x")
+	_step(desktop, "BackSpace", "o")
+	_type(desktop, "abcd")
+	_step(desktop, "shift+Left", "d selected")
+	_step(desktop, "shift+Left", "c selected")
+	_step(desktop, "shift+Left", "b selected")
+	_type(desktop, "y")
+	_step(desktop, "BackSpace", "y")
+	_step(desktop, "BackSpace", "a")
+
+	_type(desktop, "ot")
+	_step(desktop, "Left", "t")
+	_step(desktop, "BackSpace", "o")
+	_step(desktop, "End", "blank")
+	_type(desktop, "\npies")
+	_step(desktop, "Home", "p")
+	_step(desktop, "BackSpace", "line feed")
 	_closeClean(desktop)

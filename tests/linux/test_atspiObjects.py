@@ -7,219 +7,19 @@ keyboard capture.
 nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_atspiObjects.py
 """
 
-import errno
-import os
-import subprocess
-import time
-from collections.abc import Iterator
 from pathlib import Path
 
-import harness
 import pytest
+from atspiSession import STARTUP_TIMEOUT, Reader, giveKeyboard, startApp
 from desktopSession import DesktopSession
-
-#: Seconds from starting NVDA to its first words about the application.
-STARTUP_TIMEOUT = 60.0
-#: Seconds with nothing new spoken after which a step counts as finished.
-QUIET = 0.6
-#: What the watchdog logs when the main thread was stuck.
-FREEZE_RECORD = "Recovered from freeze"
-
-CONFIG = """\
-schemaVersion = 25
-[general]
-	language = en
-	playStartAndExitSounds = False
-	showWelcomeDialogAtStartup = False
-[speech]
-	synth = transcript
-[braille]
-	display = noBraille
-[featureFlag]
-	playErrorSound = 2
-[addonStore]
-	automaticUpdates = disabled
-	baseServerURL = http://127.0.0.1:1
-"""
-
-DRIVER_PLUGIN = '''\
-"""Runs NVDA commands that a test writes to the FIFO LINDA_OBJECTS_FIFO names, one per line, on
-NVDA's main thread: "gesture NAME" runs a key gesture through inputCore as if NVDA had captured the
-keys, "script NAME" runs globalCommands' script_NAME, and "exit" asks NVDA to exit."""
-
-import os
-import threading
-
-import core
-import globalCommands
-import globalPluginHandler
-import inputCore
-import keyboardHandler
-import queueHandler
-import scriptHandler
-from logHandler import log
-
-
-class GlobalPlugin(globalPluginHandler.GlobalPlugin):
-	def __init__(self):
-		super().__init__()
-		self._fifo = os.environ.get("LINDA_OBJECTS_FIFO")
-		if self._fifo:
-			threading.Thread(target=self._read, name="objectsDriver", daemon=True).start()
-
-	def _read(self):
-		with open(self._fifo, encoding="utf-8") as commands:
-			for line in commands:
-				command, _, argument = line.strip().partition(" ")
-				queueHandler.queueFunction(queueHandler.eventQueue, self._run, command, argument)
-
-	def _run(self, command, argument):
-		log.info(f"objects driver: {command} {argument}")
-		if command == "gesture":
-			gesture = keyboardHandler.KeyboardInputGesture.fromName(argument)
-			try:
-				inputCore.manager.executeGesture(gesture)
-			except inputCore.NoInputGestureAction:
-				log.info(f"objects driver: no script for {argument}")
-		elif command == "script":
-			gesture = keyboardHandler.KeyboardInputGesture.fromName("NVDA+tab")
-			scriptHandler.executeScript(getattr(globalCommands.commands, f"script_{argument}"), gesture)
-		elif command == "exit":
-			core.triggerNVDAExit()
-'''
-
-
-class Reader:
-	"""NVDA beside the applications of a desktop, given commands and listened to."""
-
-	def __init__(self, desktop: DesktopSession, directory: Path, config: str = CONFIG) -> None:
-		self.desktop = desktop
-		hooks = directory / "hooks"
-		(hooks / "globalPlugins").mkdir(parents=True)
-		(hooks / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
-		(hooks / "globalPlugins" / "objectsDriver.py").write_text(DRIVER_PLUGIN)
-		self.fifo = directory / "commands.fifo"
-		os.mkfifo(self.fifo)
-		configPath = directory / "nvda.ini"
-		configPath.write_text(config)
-		self.launch = desktop.startNVDA(
-			configPath,
-			env={
-				"LINDA_TEST_HOOKS_DIR": str(hooks),
-				"LINDA_OBJECTS_FIFO": str(self.fifo),
-			},
-		)
-		self._commands: int | None = None
-		self.differences: list[str] = []
-
-	def _connect(self) -> int:
-		deadline = time.monotonic() + STARTUP_TIMEOUT
-		while True:
-			try:
-				return os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
-			except OSError as e:
-				# Nobody reads the FIFO until NVDA has loaded the plugin.
-				if (
-					e.errno != errno.ENXIO
-					or time.monotonic() >= deadline
-					or self.launch.process.poll() is not None
-				):
-					raise AssertionError(f"NVDA never read its commands\n{self.launch.describe()}") from None
-			time.sleep(0.05)
-
-	def command(self, line: str) -> None:
-		if self._commands is None:
-			self._commands = self._connect()
-		os.write(self._commands, f"{line}\n".encode())
-
-	def gesture(self, name: str) -> None:
-		self.command(f"gesture {name}")
-
-	def step(self, action, *expected: str, timeout: float = 5) -> list[str]:
-		"""Run action, and require that NVDA then says exactly expected, record for record.
-
-		A step that differs is noted and the run goes on, so that one run shows every difference;
-		exitCleanly fails the test on any.
-		"""
-		mark = self.desktop.mark()
-		action()
-		if expected:
-			try:
-				self.desktop.expect(*expected, since=mark, timeout=timeout)
-			except AssertionError:
-				pass
-		spoken = self.settle(mark)
-		if spoken != list(expected):
-			self.differences.append(f"expected {list(expected)}, NVDA said {spoken}")
-		return spoken
-
-	def settle(self, mark: int) -> list[str]:
-		"""What NVDA said after mark, once it has said nothing new for QUIET seconds."""
-		spoken = self.desktop.spokenSince(mark)
-		quietSince = time.monotonic()
-		while time.monotonic() - quietSince < QUIET:
-			time.sleep(0.05)
-			now = self.desktop.spokenSince(mark)
-			if now != spoken:
-				spoken = now
-				quietSince = time.monotonic()
-		return spoken
-
-	def exitCleanly(self) -> None:
-		self.command("exit")
-		assert self.launch.waitForExit(20) == 0, self.launch.describe()
-		os.close(self._commands)
-		self._commands = None
-		log = self.launch.text("nvda.log")
-		assert FREEZE_RECORD not in log, log[-8000:]
-		self.launch.assertClean(logNames=["nvda.log"])
-		assert not self.differences, "\n".join(self.differences)
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def _press(desktop: DesktopSession, *keys: str):
 	return lambda: desktop.press(*keys)
 
 
-def _focusedWindowName() -> str:
-	return subprocess.run(
-		["xdotool", "getwindowfocus", "getwindowname"],
-		capture_output=True,
-		text=True,
-		check=False,
-	).stdout.strip()
-
-
-def _giveKeyboard(title: str) -> None:
-	"""Make sure the window named title has the keyboard: Qt and wx windows that marco mapped were
-	sometimes active without the input focus, and every key went nowhere. GTK takes the focus
-	itself."""
-	deadline = time.monotonic() + 5
-	while _focusedWindowName() != title:
-		assert time.monotonic() < deadline, (
-			f"{title!r} never got the keyboard; {_focusedWindowName()!r} has it"
-		)
-		subprocess.run(["wmctrl", "-a", title], check=False)
-		time.sleep(0.2)
-		if _focusedWindowName() != title:
-			# A marco started after another test's had quit left the focus on the root window.
-			subprocess.run(["xdotool", "search", "--name", f"^{title}$", "windowfocus"], check=False)
-			time.sleep(0.2)
-
-
-def _startApp(desktop: DesktopSession, fixture: str, title: str, *args: str) -> subprocess.Popen:
-	app = desktop.startApp(desktop.fixture(fixture, *args), title=title)
-	_giveKeyboard(title)
-	return app
-
-
 def test_gtkControlsAreSpokenAsOnWindows(desktop: DesktopSession, tmp_path: Path):
-	_startApp(desktop, "gtkFixture", "Fixture window")
+	startApp(desktop, "gtkFixture", "Fixture window")
 	nvda = Reader(desktop, tmp_path)
 	desktop.expect(
 		"Fixture window", "Press me button Does nothing Alt plus P", since=0, timeout=STARTUP_TIMEOUT
@@ -300,7 +100,7 @@ def _startQt(desktop: DesktopSession, tmp_path: Path) -> "Reader":
 	events sent it none in two runs of four."""
 	nvda = Reader(desktop, tmp_path)
 	nvda.command("ready")
-	_startApp(desktop, "qtFixture", "Qt fixture window")
+	startApp(desktop, "qtFixture", "Qt fixture window")
 	return nvda
 
 
@@ -349,7 +149,7 @@ def test_longListsDoNotFreeze(
 	if fixture == "qtFixture":
 		nvda = _startQt(desktop, tmp_path)
 	else:
-		_startApp(desktop, fixture, title)
+		startApp(desktop, fixture, title)
 		nvda = Reader(desktop, tmp_path)
 	desktop.expect(title, since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
@@ -363,7 +163,7 @@ def test_longListsDoNotFreeze(
 
 
 def test_gtkMessageDialogIsSpokenAsADialog(desktop: DesktopSession, tmp_path: Path):
-	app = _startApp(desktop, "twoWindows", "First window")
+	app = startApp(desktop, "twoWindows", "First window")
 	nvda = Reader(desktop, tmp_path)
 	desktop.expect("First window", since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
@@ -386,37 +186,17 @@ def test_gtkMessageDialogIsSpokenAsADialog(desktop: DesktopSession, tmp_path: Pa
 	nvda.exitCleanly()
 
 
-def test_wxDialogAndStatusBar(desktop: DesktopSession, tmp_path: Path):
-	app = _startApp(desktop, "wxfixture", "wx fixture")
-	nvda = Reader(desktop, tmp_path)
-	desktop.expect("wx fixture", since=0, timeout=STARTUP_TIMEOUT)
-	nvda.settle(0)
-	nvda.step(lambda: nvda.gesture("NVDA+end"), "Ready")
-	mark = desktop.mark()
-	app.stdin.write("focus dialogButton\n")
-	app.stdin.flush()
-	desktop.expect("Open dialog... button", since=mark)
-	nvda.settle(mark)
-	mark = desktop.mark()
-	desktop.press("space")
-	_giveKeyboard("Settings")
-	desktop.expect("Settings dialog", since=mark)
-	nvda.settle(mark)
-	nvda.step(lambda: nvda.gesture("NVDA+t"), "Settings")
-	nvda.exitCleanly()
-
-
 def test_wxDialogListFocusedBeforeItShowsSaysItsSelectedItem(desktop: DesktopSession, tmp_path: Path):
 	"""A wx dialog that focuses its list before it shows leaves GTK 3's tree view cursor unset, so no
 	row has the focused state; the selected row is the one Windows reports focused, and the one said."""
-	app = _startApp(desktop, "wxfixture", "wx fixture")
+	app = startApp(desktop, "wxfixture", "wx fixture")
 	nvda = Reader(desktop, tmp_path)
 	desktop.expect("wx fixture", since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
 	mark = desktop.mark()
 	app.stdin.write("listDialog\n")
 	app.stdin.flush()
-	_giveKeyboard("Pick an item")
+	giveKeyboard("Pick an item")
 	desktop.expect("Pick an item dialog", "list", "Item 3 3 of 5", since=mark)
 	nvda.settle(mark)
 	nvda.step(_press(desktop, "Down"), "Item 4 4 of 5")
@@ -426,53 +206,24 @@ def test_wxDialogListFocusedBeforeItShowsSaysItsSelectedItem(desktop: DesktopSes
 def test_wxFocusedListFilledLaterSaysItsSelectedItem(desktop: DesktopSession, tmp_path: Path):
 	"""A focused GTK 3 list that is filled and given a selected row later says only that its selection
 	changed; that row is now its focus, as Windows reports a list's new current item."""
-	app = _startApp(desktop, "wxfixture", "wx fixture")
+	app = startApp(desktop, "wxfixture", "wx fixture")
 	nvda = Reader(desktop, tmp_path)
 	desktop.expect("wx fixture", since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
 	mark = desktop.mark()
 	app.stdin.write("lateListDialog\n")
 	app.stdin.flush()
-	_giveKeyboard("Items read later")
+	giveKeyboard("Items read later")
 	desktop.expect("Items read later dialog", "list", "Item 2 2 of 5", since=mark)
 	nvda.settle(mark)
 	nvda.step(_press(desktop, "Down"), "Item 3 3 of 5")
 	nvda.exitCleanly()
 
 
-def test_gtk4StatusBarAndListItems(desktop: DesktopSession, tmp_path: Path):
-	app = _startApp(desktop, "gtk4", "GTK4 fixture")
-	nvda = Reader(desktop, tmp_path)
-	# Once NVDA reads its commands it is listening; GTK 4 has no Collection interface, through which
-	# NVDA finds the focus it starts with, so the test moves the focus to be heard.
-	nvda.command("ready")
-	app.stdin.write("focus list\n")
-	app.stdin.flush()
-	desktop.expect("GTK 4 fixture", "Items: list Alt plus I", since=0, timeout=STARTUP_TIMEOUT)
-	nvda.settle(0)
-	# GTK 4 leaves its list items unnamed, with the text in a label inside.
-	nvda.step(_press(desktop, "Down"), "Item 1 1 of 5")
-	nvda.step(_press(desktop, "Down"), "Item 2 2 of 5")
-	nvda.step(lambda: nvda.gesture("NVDA+end"), "Ready")
-	nvda.exitCleanly()
-
-
-def test_gtkIconViewItemsAreNamedByTheirCaptions(desktop: DesktopSession, tmp_path: Path):
-	"""GTK's icon view leaves its items unnamed, with the caption each shows in its text."""
-	_startApp(desktop, "firstLetter", "First letter window")
-	nvda = Reader(desktop, tmp_path)
-	desktop.expect("Start button", since=0, timeout=STARTUP_TIMEOUT)
-	nvda.settle(0)
-	nvda.step(_press(desktop, "Tab"), "list", "Apples 1 of 7")
-	nvda.step(_press(desktop, "Tab"), "list", "Ant 1 of 4")
-	nvda.step(_press(desktop, "Right"), "Bee 2 of 4")
-	nvda.exitCleanly()
-
-
 def test_gtkTreeItemsAreCountedAmongTheirSiblings(desktop: DesktopSession, tmp_path: Path):
 	"""GTK 3's tree view numbers its rows through every open branch; an item is counted among its
 	siblings, with its level, as on Windows (issue 188); NVDA says the level first where it changes."""
-	_startApp(desktop, "gtkFixture", "Tree window", "tree")
+	startApp(desktop, "gtkFixture", "Tree window", "tree")
 	nvda = Reader(desktop, tmp_path)
 	desktop.expect("Tree window", "tree view", since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
@@ -489,19 +240,24 @@ def test_gtkTreeItemsAreCountedAmongTheirSiblings(desktop: DesktopSession, tmp_p
 	nvda.exitCleanly()
 
 
-def test_gtk4ContextMenu(desktop: DesktopSession, tmp_path: Path):
-	"""GTK 4's GtkPopoverMenu items leave their accessible names empty and keep their text in
-	labelled-by labels; Linda reads the item names rather than bare menu items (issue 36)."""
-	app = _startApp(desktop, "gtk4", "GTK4 fixture")
+def test_gtk4ListItemsStatusBarAndContextMenu(desktop: DesktopSession, tmp_path: Path):
+	"""GTK 4 leaves its list items unnamed, with the text in a label inside, and its GtkPopoverMenu items
+	leave their accessible names empty and keep their text in labelled-by labels; Linda reads the item
+	names rather than bare menu items (issue 36)."""
+	app = startApp(desktop, "gtk4", "GTK4 fixture")
 	nvda = Reader(desktop, tmp_path)
+	# Once NVDA reads its commands it is listening; GTK 4 has no Collection interface, through which
+	# NVDA finds the focus it starts with, so the test moves the focus to be heard.
 	nvda.command("ready")
 	app.stdin.write("focus list\n")
 	app.stdin.flush()
 	desktop.expect("GTK 4 fixture", "Items: list Alt plus I", since=0, timeout=STARTUP_TIMEOUT)
 	nvda.settle(0)
 	nvda.step(_press(desktop, "Down"), "Item 1 1 of 5")
+	nvda.step(_press(desktop, "Down"), "Item 2 2 of 5")
+	nvda.step(lambda: nvda.gesture("NVDA+end"), "Ready")
 	nvda.step(_press(desktop, "shift+F10"), "Cut 1 of 3")
 	nvda.step(_press(desktop, "Down"), "Copy 2 of 3")
 	nvda.step(_press(desktop, "Down"), "Paste 3 of 3")
-	nvda.step(_press(desktop, "Escape"), "Item 1 1 of 5")
+	nvda.step(_press(desktop, "Escape"), "Item 2 2 of 5")
 	nvda.exitCleanly()

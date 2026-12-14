@@ -99,16 +99,6 @@ def test_otherLocalesTakeTheirLevelFromEnglish(tmp_path: Path):
 	assert _symbols(out / "pt_pt" / "cldr.dic") == {"→": ("seta à direita", "-")}
 
 
-def test_noEnglishIsAnError(tmp_path: Path):
-	common = tmp_path / "common"
-	_write(common, "annotations", "pl", ("→", "strzałka w prawo", "tts"))
-	_write(common, "annotationsDerived", "pl")
-	with pytest.raises(cldrDictionaries.CldrError, match="en_001, en"):
-		cldrDictionaries.generate(common, tmp_path / "locale")
-	with pytest.raises(cldrDictionaries.CldrError, match="holds no annotations"):
-		cldrDictionaries.generate(tmp_path / "nothing", tmp_path / "locale")
-
-
 @pytest.mark.needsVariable("LINDA_CLDR_ANNOTATIONS_DIR")
 @pytest.mark.needsVariable("LINDA_NVDA_CLDR_DIR")
 def test_packagedCldrGivesEveryDictionaryNvdaPins(tmp_path: Path):

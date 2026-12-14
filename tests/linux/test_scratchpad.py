@@ -12,13 +12,11 @@ LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/l
 import os
 import stat
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import harness
-import pytest
-from desktopSession import DesktopSession
-from test_ownGui import (
+from desktopSession import DesktopSession, step
+from ownGuiSession import (
 	AT_START,
 	EXIT_BOUND,
 	STARTUP_BOUND,
@@ -26,7 +24,6 @@ from test_ownGui import (
 	savedConfig,
 	sessionConfig,
 	start,
-	step,
 	waitForLog,
 )
 
@@ -129,12 +126,6 @@ result = {
 	"cells": cells,
 }
 """
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def _installStubXdgOpen(binDir: Path, recordFile: Path) -> None:

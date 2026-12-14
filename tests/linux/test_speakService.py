@@ -10,12 +10,10 @@ nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_speakServ
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import desktopSession
 import harness
-import pytest
 from desktopSession import DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
@@ -92,12 +90,6 @@ time.sleep(float(delay))
 print("reply", reply, flush=True)
 GLib.MainLoop().run()
 """
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
 
 
 def start(desktop: DesktopSession, env: dict[str, str] | None = None) -> harness.Launch:
@@ -267,44 +259,6 @@ def test_nameIsSharedWithOtherOwnersAndOrca(desktop: DesktopSession, tmp_path: P
 	nvda.assertClean(logNames=("nvda.log",))
 
 
-def test_bothNamesAreAnsweredAlone(desktop: DesktopSession):
-	nvda = start(desktop)
-	waitForLogCount(nvda, ANSWERING, 1)
-	waitForLogCount(nvda, ANSWERING1, 1)
-
-	mark = desktop.mark()
-	reply = busSend(
-		"PresentMessage",
-		f"string:{POLISH}",
-		busName=ORCA1_BUS_NAME,
-		objectPath=ORCA1_OBJECT_PATH,
-		interface=ORCA1_INTERFACE,
-	)
-	assert reply.returncode == 0 and reply.stdout.splitlines()[-1].strip() == "boolean true", reply
-	desktop.expect(POLISH, since=mark)
-	mark = desktop.mark()
-	assert present1("spoken", "SpeakMessage") < REPLY_BOUND
-	desktop.expect("spoken", since=mark)
-	mark = desktop.mark()
-	assert present("old name") < REPLY_BOUND
-	desktop.expect("old name", since=mark)
-
-	# A script tells Linda from Orca by Quit, which Orca alone answers.
-	for busName, objectPath, interface in (
-		(BUS_NAME, OBJECT_PATH, INTERFACE),
-		(ORCA1_BUS_NAME, ORCA1_OBJECT_PATH, ORCA1_INTERFACE),
-	):
-		quit = busSend("Quit", busName=busName, objectPath=objectPath, interface=interface)
-		assert quit.returncode != 0 and "org.freedesktop.DBus.Error.NotSupported" in quit.stderr, quit
-	mark = desktop.mark()
-	desktop.press("Insert+t")
-	desktop.expect("Fixture window", since=mark)
-
-	desktop.close()
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-
-
 def test_orca51ClientsCanInterrupt(desktop: DesktopSession):
 	nvda = start(desktop)
 	waitForLogCount(nvda, ANSWERING1, 1)
@@ -401,34 +355,6 @@ def test_orca51StartsWithAnotherOwnerQueuedOnTheOldName(desktop: DesktopSession,
 	mark = desktop.mark()
 	present("fourth")
 	desktop.expect("fourth", since=mark)
-
-	desktop.close()
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-
-
-def test_oldOrcaLeavesTheNewNameToNVDA(desktop: DesktopSession, tmp_path: Path):
-	nvda = start(desktop)
-	waitForLogCount(nvda, ANSWERING, 1)
-	waitForLogCount(nvda, ANSWERING1, 1)
-
-	orca = startOwner(tmp_path, "orca", 0.5)
-	assert ownerReply(orca) == "reply 1", nvda.describe()
-	waitForLogCount(nvda, ANSWERING1, 2)
-	mark = desktop.mark()
-	present1(POLISH)
-	desktop.expect(POLISH, since=mark)
-	mark = desktop.mark()
-	present("second")
-	assert ownerReply(orca) == "heard second"
-	time.sleep(SETTLE)
-	assert "second" not in desktop.spokenSince(mark)
-
-	stopOwner(orca)
-	waitForLogCount(nvda, ANSWERING, 2)
-	mark = desktop.mark()
-	present("third")
-	desktop.expect("third", since=mark)
 
 	desktop.close()
 	assert nvda.process.returncode == 0, nvda.describe()

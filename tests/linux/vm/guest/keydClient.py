@@ -1,6 +1,6 @@
 """A client of linda-keyd for the tests, written from the helper's protocol as
 engine/crates/keyd/src/protocol.rs gives it, which a test script drives one step at a time: it can
-answer each key at once, late or never, stop its heartbeats, send rubbish, or die.
+pass or keep each key, type keys, or send rubbish.
 
 	keydClient.py serve NAME
 	keydClient.py call NAME JSON
@@ -16,20 +16,16 @@ A request is one JSON object, answered by one:
   sends HELLO; answers once WELCOME or GOODBYE has come, or after ten seconds, with what came.
 - {"op": "start"}, {"op": "stop"}: START and STOP.
 - {"op": "verdicts", "default": RULE, "keys": {KEY: RULE}}: how to answer a press that asks for a
-  verdict, for KEY by its evdev name or any other. A RULE is "pass", "keep", "never", or
-  {"after": SECONDS, "keep": BOOL} for an answer that late; with "wait": true it answers WAIT at
-  once first (connect with FEATURE_WAIT in "features"), and without "after" nothing more. At first
-  every press is passed at once.
-- {"op": "heartbeats", "on": BOOL}: sends a HEARTBEAT every interval WELCOME gave, or stops.
+  verdict, for KEY by its evdev name or any other, at once: RULE is "pass" or "keep". At first every
+  press is passed.
 - {"op": "type", "tag": N, "key": KEY, "down": BOOL, "mode": "decide" or "inject"}: sends TYPE, of
   KEY by its evdev name or of "code" instead, which the helper takes only once WELCOME has granted
   FEATURE_TYPING (connect with it in "features").
-- {"op": "latePass", "kept": SEQ, "before": SEQ}: sends LATE_PASS, with FEATURE_LATE_PASS granted.
 - {"op": "send", "hex": HEX}: sends those bytes as one message, rubbish or not.
 - {"op": "close"}: closes the connection.
-- {"op": "die"}: ends the process at once, without closing anything itself.
-- {"op": "state"}: answers whether it is connected, the WELCOME and the GOODBYE it had, and how many
-  heartbeats were echoed.
+- {"op": "state"}: answers whether it is connected, the WELCOME and the GOODBYE it had, and its pid.
+
+While connected it sends a HEARTBEAT every interval WELCOME gave.
 """
 
 import json
@@ -46,9 +42,7 @@ DIRECTORY = "/tmp/ground/keyd"
 SOCKET_PATH = "/run/linda-keyd/socket"
 MAX_MESSAGE = 256
 
-HELLO, START, STOP, VERDICT, HEARTBEAT, TYPE, LATE_PASS, SET_CONTROLLER = range(0x01, 0x09)
-VERDICT_WAIT = 2
-FEATURE_TYPING, FEATURE_WAIT, FEATURE_LATE_PASS, FEATURE_VIRTUAL_SEEN, FEATURE_CONTROLLER = 1, 2, 4, 8, 16
+HELLO, START, STOP, VERDICT, HEARTBEAT, TYPE = range(0x01, 0x07)
 TYPE_MODES = {"decide": 0, "inject": 1}
 (
 	WELCOME,
@@ -96,21 +90,11 @@ TYPED_OUTCOMES = {
 	7: "LOST",
 }
 VIRTUAL_STATUSES = {1: "SEEN", 2: "UNSEEN", 3: "OLD"}
-CONTROLLER_OFF, CONTROLLER_BUTTONS, CONTROLLER_BUTTONS_AND_STICKS = 0, 1, 2
-CONTROLLER_KIND_BUTTON, CONTROLLER_KIND_AXIS = 1, 2
 CONTROLLER_KINDS = {1: "BUTTON", 2: "AXIS"}
 
 
 def typeKey(tag: int, code: int, down: bool, mode: int) -> bytes:
 	return struct.pack("<BIHBB", TYPE, tag & 0xFFFFFFFF, code, int(down), mode)
-
-
-def latePass(kept: int, before: int) -> bytes:
-	return struct.pack("<BQQ", LATE_PASS, kept, before)
-
-
-def setController(mode: int, deadzone: int) -> bytes:
-	return struct.pack("<BBB", SET_CONTROLLER, mode, deadzone)
 
 
 def keyName(code: int) -> str:
@@ -192,11 +176,9 @@ class Client:
 		self.welcome: dict | None = None
 		self.goodbye: dict | None = None
 		self.answered = threading.Event()
-		self.defaultRule: object = "pass"
-		self.rules: dict[str, object] = {}
-		self.heartbeating = True
+		self.defaultRule = "pass"
+		self.rules: dict[str, str] = {}
 		self.counter = 0
-		self.echoes = 0
 		threading.Thread(target=self.heartbeat, daemon=True).start()
 
 	def record(self, direction: str, record: dict) -> None:
@@ -243,7 +225,6 @@ class Client:
 				break
 			record = {"t": time.monotonic(), **decode(message)}
 			if record["type"] == "HEARTBEAT_ECHO":
-				self.echoes += 1
 				continue
 			self.record("in", record)
 			if record["type"] == "WELCOME":
@@ -259,23 +240,7 @@ class Client:
 		self.answered.set()
 
 	def decide(self, key: dict) -> None:
-		rule = self.rules.get(key["key"], self.defaultRule)
-		if rule == "never":
-			return
-		if isinstance(rule, dict):
-			if rule.get("wait"):
-				self.send(
-					struct.pack("<BQB", VERDICT, key["seq"], VERDICT_WAIT),
-					{"type": "WAIT", "seq": key["seq"]},
-				)
-				if "after" not in rule:
-					return
-			keep = bool(rule.get("keep", False))
-			timer = threading.Timer(rule["after"], self.verdict, (key["seq"], keep))
-			timer.daemon = True
-			timer.start()
-			return
-		self.verdict(key["seq"], rule == "keep")
+		self.verdict(key["seq"], self.rules.get(key["key"], self.defaultRule) == "keep")
 
 	def verdict(self, seq: int, keep: bool) -> None:
 		self.send(struct.pack("<BQB", VERDICT, seq, int(keep)), {"type": "VERDICT", "seq": seq, "keep": keep})
@@ -284,7 +249,7 @@ class Client:
 		while True:
 			interval = (self.welcome or {}).get("heartbeatIntervalMs", 500) / 1000
 			time.sleep(interval)
-			if self.heartbeating and self.welcome is not None and self.sock is not None:
+			if self.welcome is not None and self.sock is not None:
 				self.counter += 1
 				self.send(struct.pack("<BI", HEARTBEAT, self.counter))
 
@@ -301,19 +266,12 @@ class Client:
 		elif op == "verdicts":
 			self.defaultRule = request.get("default", "pass")
 			self.rules = request.get("keys", {})
-		elif op == "heartbeats":
-			self.heartbeating = request["on"]
 		elif op == "type":
 			code = request["code"] if "code" in request else ecodes.ecodes[request["key"]]
 			mode = TYPE_MODES[request.get("mode", "decide")]
 			self.send(
 				typeKey(request["tag"], code, request["down"], mode),
 				{"type": "TYPE", "tag": request["tag"], "code": code, "down": request["down"], "mode": mode},
-			)
-		elif op == "latePass":
-			self.send(
-				latePass(request["kept"], request["before"]),
-				{"type": "LATE_PASS", "kept": request["kept"], "before": request["before"]},
 			)
 		elif op == "send":
 			self.send(bytes.fromhex(request["hex"]), {"type": "RAW", "hex": request["hex"]})
@@ -325,15 +283,12 @@ class Client:
 				# The reading thread's recv keeps the socket open past close(); shutdown ends it.
 				sock.shutdown(socket.SHUT_RDWR)
 				sock.close()
-		elif op == "die":
-			os._exit(9)
 		elif op != "state":
 			return {"error": f"unknown op {op!r}"}
 		return {
 			"connected": self.sock is not None,
 			"welcome": self.welcome,
 			"goodbye": self.goodbye,
-			"echoes": self.echoes,
 			"pid": os.getpid(),
 		}
 

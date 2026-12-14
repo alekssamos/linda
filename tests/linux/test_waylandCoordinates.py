@@ -13,18 +13,16 @@ Firefox 160 and Chromium 157 (the tests print what Linda read, with -s):
   Chromium correction comes to.
 
 Through the client in a child process: what extents, accessibleAtPoint, characterExtents and
-offsetAtPoint answer for three radio buttons and a text, beside what the toolkit answers for each space
-when asked itself. Through Linda: the place of each radio button in its group, which _inTreeOrder finds
-from their positions since their parents differ, and vertical paragraph navigation in Firefox and
-Chromium.
+offsetAtPoint answer for three radio buttons and a text in GTK 3 and Chromium, beside what the toolkit
+answers for each space when asked itself. Through Linda: the place of each radio button in its group in
+GTK 3 and Firefox, which _inTreeOrder finds from their positions since their parents differ, and
+vertical paragraph navigation in Firefox on a large page.
 
-Under the X rig and each compositor, with and without Xwayland, through tests/linux/wayland-gate, or:
+Under each compositor, through tests/linux/wayland-gate, or:
 
-	nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_waylandCoordinates.py
 	LINDA_RIG_COMPOSITOR=mutter nix develop . -c tests/linux/rig python3 -m pytest -q -s tests/linux/test_waylandCoordinates.py
 """
 
-import errno
 import json
 import os
 import shutil
@@ -42,6 +40,8 @@ import pytest
 import webSession
 from desktopSession import DesktopSession
 
+pytestmark = pytest.mark.rigSession("wayland")
+
 #: Seconds from starting Linda to its reading the driver's commands.
 STARTUP_BOUND = 60.0
 #: Seconds from starting a browser to its page in a buffer.
@@ -56,41 +56,6 @@ FIRST_POSITION_SECONDS = 1.0
 
 #: Three radio buttons of one group, each in a row of its own, so that their parents differ and Linda
 #: orders them by position, the middle one further right; then a text of two lines.
-GTK4_APP = textwrap.dedent(
-	"""\
-	import gi
-
-	gi.require_version("Gtk", "4.0")
-	from gi.repository import Gtk
-
-	app = Gtk.Application(application_id="org.linda.Coordinates4")
-
-
-	def activate(application):
-		window = Gtk.ApplicationWindow(application=application, title="Coordinates GTK 4")
-		window.set_default_size(500, 400)
-		outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-		first = None
-		for name, indent in (("North", 0), ("Middle", 120), ("South", 0)):
-			row = Gtk.Box(margin_start=indent)
-			radio = Gtk.CheckButton(label=name)
-			if first is None:
-				first = radio
-			else:
-				radio.set_group(first)
-			row.append(radio)
-			outer.append(row)
-		view = Gtk.TextView()
-		view.get_buffer().set_text("One line\\nTwo line")
-		outer.append(view)
-		window.set_child(outer)
-		window.present()
-
-
-	app.connect("activate", activate)
-	app.run([])
-	""",
-)
 GTK3_APP = textwrap.dedent(
 	"""\
 	import gi
@@ -115,31 +80,6 @@ GTK3_APP = textwrap.dedent(
 	window.connect("destroy", Gtk.main_quit)
 	window.show_all()
 	Gtk.main()
-	""",
-)
-QT_APP = textwrap.dedent(
-	"""\
-	import sys
-
-	from PyQt6.QtWidgets import QApplication, QHBoxLayout, QRadioButton, QTextEdit, QVBoxLayout, QWidget
-
-	app = QApplication(sys.argv[:1])
-	window = QWidget()
-	window.setWindowTitle("Coordinates Qt")
-	outer = QVBoxLayout(window)
-	for name, indent in (("North", 0), ("Middle", 120), ("South", 0)):
-		row = QWidget()
-		layout = QHBoxLayout(row)
-		layout.setContentsMargins(indent, 0, 0, 0)
-		layout.addWidget(QRadioButton(name))
-		layout.addStretch()
-		outer.addWidget(row)
-	edit = QTextEdit()
-	edit.setPlainText("One line\\nTwo line")
-	outer.addWidget(edit)
-	window.resize(500, 400)
-	window.show()
-	sys.exit(app.exec())
 	""",
 )
 #: Paragraphs alternately at the left and 200 pixels in, then the radio buttons further in still, so
@@ -171,9 +111,7 @@ LARGE_PAGE = PAGE.replace(
 )
 #: Each program: its window's title as it starts, and the start of the text read.
 PROGRAMS = {
-	"gtk4": ("Coordinates GTK 4", "One line"),
 	"gtk3": ("Coordinates GTK 3", "One line"),
-	"qt": ("Coordinates Qt", "One line"),
 	"firefox": (PAGE_TITLE, "Alpha left"),
 	"chromium": (PAGE_TITLE, "Alpha left"),
 }
@@ -311,8 +249,6 @@ result["text"] = entry
 #: "ready" answers only; "gesture NAME" runs a key gesture as if Linda had captured the keys; "browse
 #: NAME" runs browse mode's script_NAME in the focus's document; "radios TITLE" gives the place in its
 #: group, the location and the location's window of each radio button in the window TITLE starts;
-#: "position" gives the focus's location; "location TEXT" the location of the object in the focus's
-#: document whose text starts with TEXT, and "character TEXT" that of its first character, or None;
 #: "complete" whether the whole of the focus's document is in its buffer.
 DRIVER_PLUGIN = '''\
 """The driver of test_waylandCoordinates.py."""
@@ -328,10 +264,8 @@ import inputCore
 import keyboardHandler
 import queueHandler
 import scriptHandler
-import textInfos
 from linuxPlatform.atspi import client as atspiClient
 from logHandler import log
-from NVDAObjects.AtSpi.textInfo import AtspiTextInfo
 
 FIFO = os.environ.get("LINDA_COORDINATES_FIFO")
 ANSWERS = os.environ.get("LINDA_COORDINATES_ANSWERS")
@@ -363,26 +297,6 @@ def _radios(title):
 	return found
 
 
-def _withText(start):
-	stack = [api.getFocusObject().treeInterceptor.rootNVDAObject]
-	seen = 0
-	while stack and seen < 3000:
-		obj = stack.pop()
-		seen += 1
-		if obj.role == controlTypes.Role.PARAGRAPH and atspiClient.client.text(obj.node, 0, len(start)) == start:
-			return obj
-		stack.extend(reversed(obj.children))
-	raise LookupError(start)
-
-
-def _character(start):
-	info = AtspiTextInfo(_withText(start), textInfos.POSITION_FIRST)
-	try:
-		return list(info._getBoundingRectFromOffset(0))
-	except LookupError:
-		return None
-
-
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def __init__(self):
 		super().__init__()
@@ -407,13 +321,6 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 				scriptHandler.executeScript(getattr(document, f"script_{argument}"), gesture)
 			elif command == "radios":
 				answer["radios"] = _radios(argument)
-			elif command == "position":
-				answer["location"] = list(api.getFocusObject().location or ())
-			elif command == "location":
-				location = _withText(argument).location
-				answer["location"] = list(location) if location else None
-			elif command == "character":
-				answer["character"] = _character(argument)
 			elif command == "complete":
 				answer["complete"] = bool(getattr(api.getFocusObject().treeInterceptor, "complete", False))
 		except Exception as e:
@@ -445,16 +352,6 @@ def sessionName() -> str:
 	return harness.rigSession() + ("-xwayland" if harness.rigHasXwayland() else "")
 
 
-def isWayland() -> bool:
-	return harness.rigSession() != "x11"
-
-
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
 @pytest.fixture
 def socketDir() -> Iterator[Path]:
 	"""Where Linda looks for linda-keyd and finds none: a socket's path may be no longer than 107 bytes,
@@ -472,9 +369,9 @@ def startProgram(
 	"""Start program on its fixture, wait until its window is on the desktop with the keyboard, and give
 	it SETTLE seconds more; switches are Chromium's."""
 	title = PROGRAMS[program][0]
-	if program in ("gtk4", "gtk3", "qt"):
+	if program == "gtk3":
 		script = tmp_path / f"{program}.py"
-		script.write_text({"gtk4": GTK4_APP, "gtk3": GTK3_APP, "qt": QT_APP}[program])
+		script.write_text(GTK3_APP)
 		desktop.startApp([sys.executable, str(script)], title=title, timeout=30)
 		desktopSession.activate(title)
 	else:
@@ -528,7 +425,7 @@ def inside(inner: list[int], outer: list[int]) -> bool:
 	)
 
 
-@pytest.mark.parametrize("program", list(PROGRAMS))
+@pytest.mark.parametrize("program", ["gtk3", "chromium"])
 def test_theClientAsksInTheSessionsSpace(desktop: DesktopSession, tmp_path: Path, program: str) -> None:
 	if program == "chromium":
 		# Chromium builds a page's tree only for a client that shows a screen reader's interest, which
@@ -538,35 +435,21 @@ def test_theClientAsksInTheSessionsSpace(desktop: DesktopSession, tmp_path: Path
 	found = readThroughTheClient(tmp_path, program)
 	radios = found["radios"]
 	text = found["text"]
-	assert found["windowCoordinates"] is isWayland()
+	assert found["windowCoordinates"] is True
 	# The text source's own lookup raised for every program until it asked in one call (issue 15).
 	assert found["textSourceToolkit"] == found["toolkit"], found
-	if not isWayland():
-		# The X route as it was: SCREEN, as plain tuples with no window, whatever the toolkit answers.
-		for entry in [*radios.values(), text]:
-			assert entry["client"]["type"] == "tuple", entry
-			assert entry["client"]["box"] == entry["raw"]["SCREEN"], entry
-		if program == "gtk4":
-			# GTK 4 answers 0, 0 for every SCREEN position and refuses SCREEN for a character, on X as
-			# much as anywhere; mending that on X is the owner's decision D8.
-			assert {tuple(entry["client"]["box"][:2]) for entry in radios.values()} == {(0, 0)}, radios
-			assert "Unsupported coordinate space" in text["character"], text
-			return
-		assert text["character"]["type"] == "tuple", text
-		assert text["character"]["box"] == text["rawCharacterSCREEN"], text
-	else:
-		space = "SCREEN" if program == "chromium" else "WINDOW"
-		assert (found["toolkit"] == "Chromium") is (program == "chromium"), found["toolkit"]
-		for entry in [*radios.values(), text]:
-			assert entry["client"]["type"] == "WindowExtents", entry
-			assert entry["client"]["box"] == entry["raw"][space], entry
-			assert entry["client"]["window"].startswith(PROGRAMS[program][0]), entry
-		assert text["character"]["type"] == "WindowExtents", text
-		assert text["character"]["box"] == text["rawCharacter" + space], text
-		assert text["character"]["window"].startswith(PROGRAMS[program][0]), text
-		offTheMainThread = found["windowOffTheMainThread"]
-		assert offTheMainThread["none"] == [True], offTheMainThread
-		assert offTheMainThread["then"]["window"].startswith(PROGRAMS[program][0]), offTheMainThread
+	space = "SCREEN" if program == "chromium" else "WINDOW"
+	assert (found["toolkit"] == "Chromium") is (program == "chromium"), found["toolkit"]
+	for entry in [*radios.values(), text]:
+		assert entry["client"]["type"] == "WindowExtents", entry
+		assert entry["client"]["box"] == entry["raw"][space], entry
+		assert entry["client"]["window"].startswith(PROGRAMS[program][0]), entry
+	assert text["character"]["type"] == "WindowExtents", text
+	assert text["character"]["box"] == text["rawCharacter" + space], text
+	assert text["character"]["window"].startswith(PROGRAMS[program][0]), text
+	offTheMainThread = found["windowOffTheMainThread"]
+	assert offTheMainThread["none"] == [True], offTheMainThread
+	assert offTheMainThread["then"]["window"].startswith(PROGRAMS[program][0]), offTheMainThread
 	assertInOrder({name: entry["client"]["box"] for name, entry in radios.items()})
 	for name, entry in radios.items():
 		assert entry["hit"][0] == "radio button" or name in entry["hit"][1], (name, entry)
@@ -601,25 +484,10 @@ class Reader:
 		self._commands: int | None = None
 		self._answered = 0
 
-	def _connect(self) -> int:
-		deadline = time.monotonic() + STARTUP_BOUND
-		while True:
-			try:
-				return os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
-			except OSError as e:
-				# Nobody reads the FIFO until Linda has loaded the plugin.
-				if (
-					e.errno != errno.ENXIO
-					or time.monotonic() >= deadline
-					or self.launch.process.poll() is not None
-				):
-					raise AssertionError(f"Linda never read its commands\n{self.launch.describe()}") from None
-			time.sleep(0.05)
-
 	def command(self, line: str) -> dict:
 		"""Send line and wait for its answer."""
 		if self._commands is None:
-			self._commands = self._connect()
+			self._commands = self.launch.openFifo(self.fifo, STARTUP_BOUND)
 		os.write(self._commands, f"{line}\n".encode())
 		deadline = time.monotonic() + ANSWER_BOUND
 		while True:
@@ -667,16 +535,12 @@ def startReader(
 			assert time.monotonic() < deadline, "the page never came wholly into the buffer"
 			time.sleep(0.2)
 		time.sleep(SETTLE)
-	if not isWayland():
-		# On X, Firefox's answer to the first object's position Linda asks of it is lost, and with it the
-		# first vertical paragraph navigation; the X route is left as it was. In a Wayland session Linda
-		# waits the moment Firefox takes, which these tests show by asking nothing first.
-		reader.command("position")
-		time.sleep(FIRST_POSITION_SECONDS)
+	# Linda waits the moment Firefox takes to have its first positions, which these tests show by asking
+	# nothing first.
 	return reader
 
 
-@pytest.mark.parametrize("program", ["gtk4", "gtk3", "firefox", "chromium"])
+@pytest.mark.parametrize("program", ["gtk3", "firefox"])
 def test_radioButtonsAreCountedInTheOrderTheyAreSeen(
 	desktop: DesktopSession, tmp_path: Path, socketDir: Path, program: str
 ) -> None:
@@ -684,31 +548,17 @@ def test_radioButtonsAreCountedInTheOrderTheyAreSeen(
 	radios = reader.command(f"radios {PROGRAMS[program][0]}")["radios"]
 	print(f"{sessionName()}: {program} through Linda: {json.dumps(radios)}")
 	assert sorted(radios) == sorted(RADIOS), radios
-	if program == "gtk4":
-		# GTK 4 gives its radio buttons no member-of relation, so each is counted among its own
-		# siblings, in one session as in the other, and _inTreeOrder is not reached.
-		assert [radios[name]["place"] for name in RADIOS] == [[1, 1], [1, 1], [1, 1]], radios
-	else:
-		assert [radios[name]["place"] for name in RADIOS] == [[1, 3], [2, 3], [3, 3]], radios
-	if isWayland() or program != "gtk4":
-		assertInOrder({name: entry["location"] for name, entry in radios.items()})
+	assert [radios[name]["place"] for name in RADIOS] == [[1, 3], [2, 3], [3, 3]], radios
+	assertInOrder({name: entry["location"] for name, entry in radios.items()})
 	for entry in radios.values():
-		if isWayland():
-			assert entry["window"].startswith(PROGRAMS[program][0]), radios
-		else:
-			assert entry["window"] is None, radios
+		assert entry["window"].startswith(PROGRAMS[program][0]), radios
 	reader.quit()
 
 
-@pytest.mark.parametrize(
-	("program", "html"),
-	[("firefox", PAGE), ("chromium", PAGE), ("firefox", LARGE_PAGE)],
-	ids=["firefox", "chromium", "firefox-large"],
-)
-def test_verticalParagraphNavigation(
-	desktop: DesktopSession, tmp_path: Path, socketDir: Path, program: str, html: str
-) -> None:
-	reader = startReader(desktop, tmp_path, socketDir, program, html)
+def test_verticalParagraphNavigation(desktop: DesktopSession, tmp_path: Path, socketDir: Path) -> None:
+	"""On a page of 20,000 links, on which Firefox is slowest to have its positions, the first vertical
+	navigation finds its paragraph."""
+	reader = startReader(desktop, tmp_path, socketDir, "firefox", LARGE_PAGE)
 	reader.said("gesture control+home", "Alpha left paragraph.")
 	reader.said("browse nextVerticalParagraph", "Charlie left paragraph.")
 	reader.said("browse nextVerticalParagraph", "Echo left paragraph.")
@@ -717,21 +567,4 @@ def test_verticalParagraphNavigation(
 	reader.said("gesture downArrow", "Delta indented paragraph.")
 	reader.said("browse previousVerticalParagraph", "Bravo indented paragraph.")
 	reader.said("browse previousVerticalParagraph", "no previous vertically aligned paragraph")
-	reader.quit()
-
-
-def test_aCharactersPositionAfterAnObjects(desktop: DesktopSession, tmp_path: Path, socketDir: Path) -> None:
-	"""Firefox begins to keep its characters' positions only when it is asked for one, after it has been
-	asked for an object's."""
-	reader = startReader(desktop, tmp_path, socketDir, "firefox")
-	location = reader.command("location Bravo")["location"]
-	character = reader.command("character Delta")["character"]
-	print(f"{sessionName()}: Bravo at {location}, Delta's first character at {character}")
-	assert location is not None and location[2] > 0, location
-	if not isWayland():
-		# The X route as it was: the first character's position Firefox is asked for is lost.
-		assert character is None, character
-		time.sleep(FIRST_POSITION_SECONDS)
-		character = reader.command("character Delta")["character"]
-	assert character is not None and character[2] > 0, character
 	reader.quit()

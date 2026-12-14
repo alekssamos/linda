@@ -1,5 +1,9 @@
 option('program', type: 'boolean', value: true,
   description: 'Install the program; false builds and installs only the three native libraries and the key capture helper')
+option('python', type: 'string', value: '',
+  description: 'The Python 3.13 interpreter, by name or path, that the build probes and the installed linda command runs; empty takes python3 from PATH')
+option('private_modules', type: 'string', value: '',
+  description: 'A directory of Python modules installed for Linda alone, such as a wxPython 4.3.2 where the distribution\'s is older; Linda puts it ahead of the interpreter\'s site-packages, and configure\'s checks look there too')
 option('prebuilt_libraries', type: 'string', value: '',
   description: 'Prebuilt libnvdaVbuf.so, libpwsink.so and libbre_vbuf.so, installed instead of building them')
 option('prebuilt_helpers', type: 'string', value: '',
@@ -22,6 +26,8 @@ option('espeak_data', type: 'string', value: '',
   description: 'The espeak-ng-data directory of that library; empty looks for the system library\'s own')
 option('openevv_driver', type: 'string', value: '',
   description: 'openevv\'s NVDA driver directory, as nix/openevv-driver.nix lays it out; empty leaves openevv out')
+option('prebuilt_docs', type: 'string', value: '',
+  description: 'The documentation as tools/build-artifacts writes it, installed instead of building it, so that lxml and the Markdown extensions it is built with are not needed; empty takes user_docs-built from the source tree, which a release tarball made by meson dist carries, and builds it where there is none. doc_languages does not apply to it')
 option('doc_languages', type: 'string', value: 'all',
   description: 'The languages to build the user guide, commands quick reference and change log in, separated by commas, or all; the interface falls back to English, which is always worth keeping')
 option('wine_bridge', type: 'boolean', value: false,

@@ -1,30 +1,35 @@
-"""Experiment E13: a browser whose accessibility bus is reached through xdg-dbus-proxy, as Flatpak runs
-one, on the Wayland route. Its name on the bus is the proxy's connection, so the process the bus records
-for it is the proxy's, not the browser's. The capture feed and NVDA's own objects both take a program's
-process from the bus's record, so they must name the same one, and browse mode's letters must then be
-Linda's in the page.
+"""A Flatpak browser on the Wayland route: Firefox with its accessibility bus reached through
+xdg-dbus-proxy, both in a Flatpak app's scope. Its name on the bus is the proxy's connection, so the
+process the bus records for it is the proxy's. The capture feed and NVDA's own objects must both find
+Firefox itself behind the proxy and name the same process, and browse mode's letters must then be
+Linda's in the page. test_processIdentity holds a proxy that no Flatpak scope holds.
 
-Under Mutter and sway, each with and without Xwayland, through tests/linux/wayland-gate SCRATCH, or one
-of them:
+Under Mutter and sway, through tests/linux/wayland-gate SCRATCH, or one of them:
 
 	LINDA_RIG_COMPOSITOR=sway nix develop . -c tests/linux/rig python3 -m pytest -q -s tests/linux/test_waylandProxyApp.py
 """
 
 import json
-import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import chromiumSession
 import harness
+import keysPage as browseKeys
 import pytest
-import test_browseKeys as browseKeys
 import webSession
-from keydStandIn import code
-from test_sandboxedBrowser import sandboxed
-from test_waylandBrowse import USABLE_WALK, lettersKept, processNamed, sessionName, waitForTheWholePage
-from test_waylandKeys import MARKER, WaylandLinda, socketDir, waylandLinda  # noqa: F401
+from containerSandbox import sandboxed
+from waylandSession import (
+	USABLE_WALK,
+	WaylandLinda,
+	lettersKept,
+	processNamed,
+	sessionName,
+	socketDir,  # noqa: F401
+	waitForTheWholePage,
+	waylandLinda,
+)
 
 pytestmark = pytest.mark.rigSession("wayland")
 
@@ -153,43 +158,29 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 """
 
 
-def startProxiedBrowser(
-	session: WaylandLinda, program: str, inScope: bool = False
-) -> webSession.FirefoxProcess:
-	"""The browser on the usable page as a Wayland client, its accessibility bus reached only through
-	xdg-dbus-proxy with Flatpak's filter; with inScope, it and the proxy in a Flatpak app's scope, as
-	FLATPAK_SCOPE has it."""
+def startProxiedBrowser(session: WaylandLinda) -> webSession.FirefoxProcess:
+	"""Firefox on the usable page as a Wayland client, its accessibility bus reached only through
+	xdg-dbus-proxy with Flatpak's filter."""
 	desktop = session.desktop
-	profile = desktop.directory / f"{program}{len(desktop._apps)}"
+	profile = desktop.directory / f"firefox{len(desktop._apps)}"
 	profile.mkdir()
-	title = webSession._pageTitle("usable.html")
-	if program == "chromium":
-		command = [
-			"chromium",
-			f"--user-data-dir={profile}",
-			*chromiumSession.CHROMIUM_SWITCHES,
-			*chromiumSession.WAYLAND_SWITCHES,
-			webSession.pageURL("usable.html"),
-		]
-		window = f"{title}{chromiumSession.CHROMIUM_TITLE_SUFFIX}"
-	else:
-		(profile / "user.js").write_text(webSession.USER_JS.read_text())
-		command = [
-			"env",
-			"-u",
-			"DISPLAY",
-			"-u",
-			"XAUTHORITY",
-			"MOZ_ENABLE_WAYLAND=1",
-			"MOZ_CRASHREPORTER_DISABLE=1",
-			"firefox",
-			"--no-remote",
-			"--new-instance",
-			"--profile",
-			str(profile),
-			webSession.pageURL("usable.html"),
-		]
-		window = f"{title} — Mozilla Firefox"
+	(profile / "user.js").write_text(webSession.USER_JS.read_text())
+	command = [
+		"env",
+		"-u",
+		"DISPLAY",
+		"-u",
+		"XAUTHORITY",
+		"MOZ_ENABLE_WAYLAND=1",
+		"MOZ_CRASHREPORTER_DISABLE=1",
+		"firefox",
+		"--no-remote",
+		"--new-instance",
+		"--profile",
+		str(profile),
+		webSession.pageURL("usable.html"),
+	]
+	window = f"{webSession._pageTitle('usable.html')} — Mozilla Firefox"
 	# Its own runtime directory too, as Flatpak gives, would hide the compositor's socket in it.
 	return chromiumSession._start(
 		desktop,
@@ -212,52 +203,7 @@ def session(tmp_path: Path, socketDir: Path) -> Iterator[WaylandLinda]:  # noqa:
 		yield found
 
 
-@pytest.mark.parametrize("program", ["chromium", "firefox"])
-def test_aProxiedBrowsersProcessIsTheSameToTheFeedAndToNVDA(
-	session: WaylandLinda, tmp_path: Path, program: str
-):
-	probe = tmp_path / "identity.jsonl"
-	chromiumSession.clearAccessibilityStatus()
-	nvda = session.start(
-		browseKeys.browseConfig(tmp_path),
-		plugins={"browseKeysProbe": browseKeys.PROBE_PLUGIN, "identityProbe": IDENTITY_PROBE},
-		env={"LINDA_IDENTITY_PROBE": str(probe)},
-	)
-	startProxiedBrowser(session, program)
-	nvda.waitForLog("Buffer rendered", browseKeys.BUFFER_BOUND)
-	browseKeys.waitForCapture(nvda, "browse", timeout=browseKeys.BUFFER_BOUND)
-	deadline = time.monotonic() + AGREE_BOUND
-	while not (agreed := [r for r in identities(probe) if r["mode"] == "browse" and r["focused"]]):
-		assert time.monotonic() < deadline, identities(probe)[-5:]
-		time.sleep(0.2)
-	record = agreed[-1]
-	proxies = processNamed("xdg-dbus-proxy")
-	print(f"{sessionName()}: E13, {program}: {record}; xdg-dbus-proxy processes {proxies}")
-	assert record["feed"] == record["focus"] == record["appModule"], record
-	assert record["windowProcess"] == record["processID"] == record["feed"], record
-	# Both have the proxy's process, which the bus records for the browser's connection.
-	assert record["feed"] in proxies, (record, proxies)
-	waitForTheWholePage(session, USABLE_WALK[0])
-	lettersKept(session, USABLE_WALK)
-	lettersKept(session, (USABLE_WALK[0], ("e", "Your name edit")))
-	session.step("Return", "Focus mode")
-	browseKeys.waitForCapture(nvda, "focus")
-	passed = session.passedMark()
-	session.desktop.typeText(MARKER)
-	time.sleep(browseKeys.SETTLE)
-	assert session.pressesPassed(passed) == [code(letter) for letter in MARKER]
-	session.step("Escape", "Browse mode")
-	session.quit()
-	assert os.path.getsize(probe) > 0
-	assert harness.nvdaLogErrorRecords(nvda.text("nvda.log")) == []
-
-
-@pytest.mark.parametrize(
-	("program", "appID"), [("chromium", "org.chromium.Chromium"), ("firefox", "org.mozilla.firefox")]
-)
-def test_aFlatpakBrowsersOwnProcessIsTheSameToTheFeedAndToNVDA(
-	session: WaylandLinda, tmp_path: Path, program: str, appID: str
-):
+def test_aFlatpakBrowsersOwnProcessIsTheSameToTheFeedAndToNVDA(session: WaylandLinda, tmp_path: Path):
 	# As Flatpak runs it: its proxy in its app's scope, behind which NVDA and the feed both find the
 	# browser itself, and browse mode's letters are Linda's in the page.
 	probe = tmp_path / "identity.jsonl"
@@ -272,10 +218,10 @@ def test_aFlatpakBrowsersOwnProcessIsTheSameToTheFeedAndToNVDA(
 		env={
 			"LINDA_IDENTITY_PROBE": str(probe),
 			"LINDA_TEST_FLATPAK_ROOT": str(tmp_path / "cgroup"),
-			"LINDA_TEST_FLATPAK_APP": appID,
+			"LINDA_TEST_FLATPAK_APP": "org.mozilla.firefox",
 		},
 	)
-	startProxiedBrowser(session, program)
+	startProxiedBrowser(session)
 	nvda.waitForLog("Buffer rendered", browseKeys.BUFFER_BOUND)
 	browseKeys.waitForCapture(nvda, "browse", timeout=browseKeys.BUFFER_BOUND)
 	deadline = time.monotonic() + AGREE_BOUND
@@ -284,7 +230,7 @@ def test_aFlatpakBrowsersOwnProcessIsTheSameToTheFeedAndToNVDA(
 		time.sleep(0.2)
 	record = agreed[-1]
 	proxies = processNamed("xdg-dbus-proxy")
-	print(f"{sessionName()}: Flatpak scope, {program}: {record}; xdg-dbus-proxy processes {proxies}")
+	print(f"{sessionName()}: Flatpak scope, firefox: {record}; xdg-dbus-proxy processes {proxies}")
 	assert record["feed"] == record["focus"] == record["appModule"], record
 	assert record["windowProcess"] == record["processID"] == record["feed"], record
 	assert record["feed"] not in proxies, (record, proxies)

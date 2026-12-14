@@ -1,6 +1,6 @@
 """Linda's acceptance in a Wayland guest with the real helper: what the cases wlGnomeLinda and
-wlGnomeOrca check of a Linda started in the session as a user starts it, with linda-keyd holding a
-uhid keyboard, and the experiments that ride on the same boot (E4, E5, E8 and E11).
+wlPlasmaLinda check of a Linda started in the session as a user starts it, with linda-keyd holding a
+uhid keyboard, and experiment E8, which rides on the same boot.
 
 A Wayland guest has no layer that sees every key. That a key Linda keeps reaches nobody is shown by
 three records all lacking it: the test window's, the evdev recorder's of "Linda virtual keyboard",
@@ -14,7 +14,6 @@ environment:
 
 	lindaAcceptance.py xsockets PID
 	lindaAcceptance.py pointer-keyboard NAME
-	lindaAcceptance.py layouts
 	lindaAcceptance.py listen OUT
 
 xsockets runs as root and prints, as JSON, the Unix sockets of process PID and its descendants and
@@ -23,11 +22,9 @@ not), with the processes that do hold X connections counted by name for the log.
 runs as root and makes, through uhid, a keyboard whose one HID application also carries relative
 axes and buttons, as a keyboard with a pointing stick has, which the helper leaves alone as a
 pointer; it is then served as guest/fakeKeyboard.py serves its own, so Ground's FakeKeyboard drives
-it. layouts runs in the session and prints, as JSON, what Linda's own GNOME layout feed reads from
-the desktop's settings, the keymap those names compile to, and the keymap the compositor gives its
-clients, by tests/linux/waylandKeymapDump.py, with every key whose symbols differ. listen runs in the
-session and writes each window:activate and window:deactivate it hears on a connection of its own to
-OUT, one JSON object a line, stamped as it was handed the event, on the guest's CLOCK_MONOTONIC.
+it. listen runs in the session and writes each window:activate and window:deactivate it hears on a
+connection of its own to OUT, one JSON object a line, stamped as it was handed the event, on the
+guest's CLOCK_MONOTONIC.
 """
 
 import importlib.util
@@ -35,11 +32,9 @@ import json
 import os
 import re
 import shlex
-import statistics
 import subprocess
 import sys
 import time
-import types
 from types import ModuleType
 from typing import TYPE_CHECKING
 
@@ -228,22 +223,6 @@ def gestureName(ground: "Ground", keyboard: "FakeKeyboard", *chord: str) -> list
 	return name
 
 
-def layouts(ground: "Ground") -> dict:
-	"""Experiment E5's two keymaps, as the guest half's layouts compares them."""
-	answer = ground.run([TOOL, "layouts"], timeout=60)
-	assert answer.returncode == 0, answer
-	return json.loads(answer.stdout)
-
-
-def logLayouts(ground: "Ground", when: str) -> dict:
-	found = layouts(ground)
-	ground.machine.log(
-		f"E5 {when}: the feed read {found['feed']}; the compositor's layouts {found['compositorLayouts']}; "
-		f"{found['compared']} keys compared, {len(found['differences'])} differ: {found['differences'][:20]}"
-	)
-	return found
-
-
 def pointerKeyboard(ground: "Ground", name: str) -> "FakeKeyboard":
 	"""A uhid keyboard that is also a pointer, which the helper leaves alone."""
 	ground.machine.succeed(
@@ -363,7 +342,7 @@ def linesHoldingMarker(text: str) -> list[str]:
 	return [line for line in text.splitlines() if MARKER in _letters(line)]
 
 
-# Experiment E4: window events against the keys that cause them.
+# Window events, by which wlPlasmaLinda times the activation of Linda's own windows.
 
 
 def windowEvents(ground: "Ground", since: float) -> list[dict]:
@@ -380,223 +359,13 @@ def startListening(ground: "Ground") -> None:
 	)
 
 
-def eventAfter(
-	ground: "Ground", since: float, type: str, title: str | None, timeout: float = 5
-) -> dict | None:
-	"""The first window event of type after since, from a window whose title starts with title, or from
-	any program's window but the shell's with title None; None when none comes within timeout."""
-	deadline = time.monotonic() + timeout
-	while True:
-		for event in windowEvents(ground, since):
-			if event.get("type") != type:
-				continue
-			if title is None and event.get("application") != "gnome-shell":
-				return event
-			if title is not None and event.get("title", "").startswith(title):
-				return event
-		if time.monotonic() >= deadline:
-			return None
-		time.sleep(0.1)
-
-
 def written(records: list[dict], key: str, value: int) -> float:
 	return next(r["t"] for r in records if r["key"] == key and r["value"] == value)
-
-
-def summary(delays: list[float | None]) -> dict:
-	heard = sorted(d for d in delays if d is not None)
-	if not heard:
-		return {"count": 0, "unheard": len(delays)}
-	return {
-		"count": len(heard),
-		"unheard": len(delays) - len(heard),
-		"median": round(statistics.median(heard), 3),
-		"most": round(heard[-1], 3),
-		"least": round(heard[0], 3),
-	}
 
 
 def activeTitle(ground: "Ground") -> str | None:
 	window = ground.activeWindow()
 	return window["title"] if window and not window.get("shell") else None
-
-
-def _after(event: dict | None, t: float) -> float | None:
-	return None if event is None else round(event["t"] - t, 3)
-
-
-def altTab(ground: "Ground", keyboard: "FakeKeyboard", key: str = "KEY_TAB") -> dict:
-	"""Alt with key, the switcher held up a moment: the old window's deactivate timed from key's press,
-	when the switcher takes the keyboard, and the new one's activate from Alt's release, when it
-	closes."""
-	before = activeTitle(ground)
-	steps = [
-		{"press": "KEY_LEFTALT"},
-		{"sleep": 0.05},
-		{"tap": key, "hold": 0.03},
-		{"sleep": 0.4},
-		{"release": "KEY_LEFTALT"},
-	]
-	keys = keyboard.run(*steps)
-	start, pressed, up = keys[0]["t"], written(keys, key, 1), written(keys, "KEY_LEFTALT", 0)
-	gone = eventAfter(ground, start, "window:deactivate", before)
-	came = eventAfter(ground, up, "window:activate", None)
-	ground.settle(1.0)
-	after = activeTitle(ground)
-	events = [e for e in windowEvents(ground, start) if "type" in e]
-	assert after is not None and after != before, (before, after, events)
-	return {
-		"from": before,
-		"to": after,
-		"deactivate": _after(gone, pressed),
-		"activate": _after(came, up),
-		"events": [[round(e["t"] - start, 3), e["type"], e["application"], e["title"]] for e in events],
-	}
-
-
-def awayAndBack(ground: "Ground", keyboard: "FakeKeyboard", away: list[dict], back: list[dict]) -> dict:
-	"""A shell surface that takes the keyboard, opened by away's keys and closed by back's: the window's
-	deactivate timed from away's last key event, and its activate from back's."""
-	window = activeTitle(ground)
-	opened = keyboard.run(*away)
-	gone = eventAfter(ground, opened[0]["t"], "window:deactivate", window)
-	ground.settle(1.0)
-	closed = keyboard.run(*back)
-	came = eventAfter(ground, closed[0]["t"], "window:activate", window)
-	ground.settle(1.0)
-	assert activeTitle(ground) == window, (window, activeTitle(ground))
-	return {
-		"window": window,
-		"deactivate": _after(gone, opened[-1]["t"]),
-		"activate": _after(came, closed[-1]["t"]),
-	}
-
-
-def overview(ground: "Ground", keyboard: "FakeKeyboard") -> dict:
-	tap = [{"tap": "KEY_LEFTMETA", "hold": 0.03}]
-	return awayAndBack(ground, keyboard, tap, tap)
-
-
-def runDialog(ground: "Ground", keyboard: "FakeKeyboard") -> dict:
-	return awayAndBack(
-		ground,
-		keyboard,
-		[{"press": "KEY_LEFTALT"}, {"sleep": 0.03}, {"press": "KEY_F2"}],
-		[{"release": "KEY_F2"}, {"release": "KEY_LEFTALT"}, {"sleep": 0.5}, {"tap": "KEY_ESC", "hold": 0.03}],
-	)
-
-
-GTK4_TITLE = "Ground window 4"
-PAGE = "/tmp/ground/page.html"
-PAGE_TITLE = "Ground page"
-PROFILE = "/tmp/ground/firefox"
-#: Alternations timed of each kind.
-SWITCHES = 6
-#: A fresh profile's preferences, as cases/lindaBrowseKeys.py gives Firefox: no first-run pages, no
-#: updates, no network.
-FIREFOX_PREFERENCES = {
-	"browser.shell.checkDefaultBrowser": False,
-	"browser.startup.homepage_override.mstone": "ignore",
-	"browser.aboutwelcome.enabled": False,
-	"trailhead.firstrun.didSeeAboutWelcome": True,
-	"datareporting.policy.dataSubmissionEnabled": False,
-	"toolkit.telemetry.reportingpolicy.firstRun": False,
-	"app.update.auto": False,
-	"app.normandy.enabled": False,
-	"network.dns.disabled": True,
-	"browser.sessionstore.resume_from_crash": False,
-}
-
-
-def startFirefox(ground: "Ground") -> str:
-	"""Firefox, native on Wayland, with a page long enough for say all to run a while; answers its
-	window's title once it is active."""
-	paragraphs = "".join(
-		f"<p>Paragraph {n} of the ground page, read aloud from the top.</p>" for n in range(300)
-	)
-	page = f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{PAGE_TITLE}</title></head><body>{paragraphs}</body></html>'
-	prefs = "\n".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});" for k, v in FIREFOX_PREFERENCES.items())
-	ground.shell(
-		f"install -d -o alice {PROFILE} && echo {shlex.quote(prefs)} > {PROFILE}/user.js && "
-		f"echo {shlex.quote(page)} > {PAGE} && chown alice {PROFILE}/user.js {PAGE}"
-	)
-	ground.start(
-		"firefox",
-		["firefox", "--new-instance", "--profile", PROFILE, f"file://{PAGE}"],
-		env={"MOZ_ENABLE_WAYLAND": "1"},
-	)
-	return ground.waitFor(
-		lambda: (title := activeTitle(ground)) and title.startswith(PAGE_TITLE) and title,
-		"Firefox's window to be active",
-		180,
-	)
-
-
-def sayAllThenAltTab(ground: "Ground", keyboard: "FakeKeyboard", firefox: str) -> dict:
-	if activeTitle(ground) != firefox:
-		ground.activate(firefox)
-	ground.settle(APART)
-	mark = ground.mark()
-	keyboard.chord("KEY_INSERT", "KEY_DOWN")
-	ground.waitFor(lambda: len(ground.speech(mark)) >= 3, "say all to be under way", 20)
-	switch = altTab(ground, keyboard)
-	switch["spokenBeforeTheSwitch"] = len(ground.speech(mark))
-	return switch
-
-
-def twoWindows(ground: "Ground", keyboard: "FakeKeyboard", firefox: str) -> list[dict]:
-	"""Two windows of one program, switched between with Alt and the key above Tab."""
-	if activeTitle(ground) != firefox:
-		ground.activate(firefox)
-	keyboard.chord("KEY_LEFTCTRL", "KEY_N")
-	ground.waitFor(lambda: (title := activeTitle(ground)) and title != firefox, "Firefox's second window", 30)
-	switches = [altTab(ground, keyboard, "KEY_GRAVE") for _ in range(4)]
-	second = next(s["from"] for s in switches if s["from"] != firefox)
-	if activeTitle(ground) != second:
-		altTab(ground, keyboard, "KEY_GRAVE")
-	keyboard.chord("KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_W")
-	ground.waitFor(lambda: activeTitle(ground) == firefox, "the second window to close", 15)
-	return switches
-
-
-def _kinds(figures: dict) -> dict:
-	return {
-		kind: {
-			"deactivate": summary([s["deactivate"] for s in samples]),
-			"activate": summary([s["activate"] for s in samples]),
-		}
-		for kind, samples in figures.items()
-	}
-
-
-def windowTimings(ground: "Ground", keyboard: "FakeKeyboard") -> dict:
-	"""Experiment E4 on the guest, with Linda running and holding the keyboard: when each toolkit and
-	the shell say a window was activated and deactivated, against the key that did it, heard on a
-	connection of the experiment's own."""
-	figures: dict[str, list[dict]] = {}
-	startListening(ground)
-	ground.openWindow(GTK4_TITLE, name="window4", gtk4=True)
-	with ground.subtest("E4: Alt+Tab between a GTK 3 and a GTK 4 window, Linda idle"):
-		ground.activate(WINDOW_TITLE)
-		figures["GTK Alt+Tab"] = [altTab(ground, keyboard) for _ in range(SWITCHES)]
-	with ground.subtest("E4: the overview and the run dialog over a GTK 3 window"):
-		figures["GTK 3 overview"] = [overview(ground, keyboard) for _ in range(3)]
-		figures["GTK 3 run dialog"] = [runDialog(ground, keyboard) for _ in range(3)]
-	with ground.subtest("E4: Firefox against Alt+Tab, the overview and the run dialog, idle and in say all"):
-		firefox = startFirefox(ground)
-		ground.settle(3)
-		figures["Firefox Alt+Tab"] = [altTab(ground, keyboard) for _ in range(SWITCHES)]
-		ground.activate(firefox)
-		figures["Firefox overview"] = [overview(ground, keyboard) for _ in range(3)]
-		figures["Firefox run dialog"] = [runDialog(ground, keyboard) for _ in range(3)]
-		figures["Alt+Tab from Firefox in say all"] = [
-			sayAllThenAltTab(ground, keyboard, firefox) for _ in range(3)
-		]
-		figures["two Firefox windows"] = twoWindows(ground, keyboard, firefox)
-	for job in ("firefox", "window4", "windowEvents"):
-		ground.session({"op": "signal", "name": job, "signal": "SIGTERM"})
-		ground.waitFor(lambda job=job: not ground.running(job), f"{job} to end", 30)
-	return {"summary": _kinds(figures), "samples": figures}
 
 
 # The guest half.
@@ -720,93 +489,6 @@ def servePointerKeyboard(name: str) -> None:
 	fake.serve(PointerKeyboard(name))
 
 
-def _feedSnapshot(source: str):
-	"""What Linda's GNOME feed reads, run from the package's own source with its log put aside."""
-
-	class Log:
-		def __getattr__(self, _name):
-			return lambda *_args, **_kwargs: None
-
-	import builtins
-
-	builtins._ = lambda text: text
-	sys.modules["logHandler"] = types.SimpleNamespace(log=Log())
-	for package, path in (
-		("linuxPlatform", f"{source}/linuxPlatform"),
-		("linuxPlatform.keys", f"{source}/linuxPlatform/keys"),
-	):
-		module = types.ModuleType(package)
-		module.__path__ = [path]
-		sys.modules[package] = module
-	desktopLayout = importlib.import_module("linuxPlatform.keys.desktopLayout")
-	feed = desktopLayout.GnomeLayoutFeed()
-	try:
-		return feed.start(lambda _snapshot: None)
-	finally:
-		feed.stop()
-
-
-def _rows(lines: list[str]) -> tuple[list[str], dict[tuple[int, int], list[str]]]:
-	names: list[str] = []
-	rows = {}
-	for line in lines:
-		fields = line.split("\t")
-		if fields[0] == "layouts":
-			names = fields[1:]
-		else:
-			rows[(int(fields[0]), int(fields[1]))] = fields[2:]
-	return names, rows
-
-
-def layoutsNow() -> dict:
-	from xkbcommon import xkb
-
-	source = os.environ["GROUND_LINDA_SOURCE"]
-	dump = _load("waylandKeymapDump", os.environ["GROUND_KEYMAP_DUMP"])
-	codes = dump.namedCodes(f"{source}/linuxPlatform/keys/keyMap.py")
-	snapshot = _feedSnapshot(source)
-	rules, model, layout, variant, options = snapshot.names
-	keymap = xkb.Context().keymap_new_from_names(
-		rules=rules or None,
-		model=model or None,
-		layout=layout or None,
-		variant=variant or None,
-		options=options or None,
-	)
-	feedNames, feedRows = _rows(dump.describe(keymap.get_as_string(), codes))
-	text = dump.readKeymap(5)
-	compositorNames, compositorRows = _rows(dump.describe(text, codes)) if text else ([], {})
-	# The feed compiles the active source alone, as group 0: it is held to the compositor's layout of
-	# the same name, whichever group the compositor gives it.
-	group = compositorNames.index(feedNames[0]) if feedNames and feedNames[0] in compositorNames else None
-	differences = []
-	compared = 0
-	if group is not None:
-		layoutsOf: dict[int, int] = {}
-		for code, layout in compositorRows:
-			layoutsOf[code] = max(layoutsOf.get(code, 0), layout + 1)
-		for (code, _layout), levels in sorted(feedRows.items()):
-			# A key with fewer layouts than the keymap has takes the group wrapped, as xkbcommon's
-			# default out-of-range rule does.
-			theirs = compositorRows.get((code, group % layoutsOf[code])) if code in layoutsOf else None
-			compared += 1
-			if theirs != levels:
-				differences.append([code, levels, theirs])
-	return {
-		"feed": {
-			"names": list(snapshot.names),
-			"group": snapshot.group,
-			"source": snapshot.source,
-			"inputMethod": snapshot.inputMethod,
-			"layoutName": feedNames[0] if feedNames else None,
-		},
-		"compositorLayouts": compositorNames,
-		"compositorGroup": group,
-		"compared": compared,
-		"differences": differences,
-	}
-
-
 def listen(out: str) -> None:
 	import gi
 
@@ -841,9 +523,7 @@ if __name__ == "__main__":
 		print(json.dumps(xsockets(int(sys.argv[2]))))
 	elif command == ["pointer-keyboard"] and len(sys.argv) == 3:
 		servePointerKeyboard(sys.argv[2])
-	elif command == ["layouts"] and len(sys.argv) == 2:
-		print(json.dumps(layoutsNow()))
 	elif command == ["listen"] and len(sys.argv) == 3:
 		listen(sys.argv[2])
 	else:
-		sys.exit("usage: lindaAcceptance.py xsockets PID | pointer-keyboard NAME | layouts | listen OUT")
+		sys.exit("usage: lindaAcceptance.py xsockets PID | pointer-keyboard NAME | listen OUT")

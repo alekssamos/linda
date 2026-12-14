@@ -2,7 +2,8 @@
 no Linda, as the keyd cases prove them in the X guest, so that Linda's own acceptance on a desktop
 stands on a helper seen to hold there: the grab, the virtual keyboard's settle, what the helper costs
 a key, the lock lights, keyboards that come and go, the emergency chord, a switch to a text console
-and back, the helper's own watchdog thread, and systemd's watchdog for a helper stopped outright.
+and back, the helper's own watchdog thread, systemd's watchdog for a helper stopped outright, and a
+client that dies with keys held down.
 
 The file has two halves. On the host, run(ground) runs it all as subtests of one boot, in an order in
 which each leaves the helper as the next expects, and answers the figures it measured by name. A
@@ -36,7 +37,6 @@ import shlex
 import statistics
 import sys
 import time
-from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 if __name__ != "__main__":
@@ -443,7 +443,7 @@ def grab(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figur
 		assert not client.keys(mark), client.keys(mark)
 
 
-# What the helper costs a key, as keydLatency measures it in the X guest.
+# What the helper costs a key against a real kernel, which no other case measures.
 
 
 def latency(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figures: dict) -> None:
@@ -504,29 +504,7 @@ def latency(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", fi
 		client.verdicts("pass")
 
 
-# The lock lights, as keydLocks proves them in the X guest, the compositor standing for the X server.
-
-#: The fault the lock subtests find on sway, which they assert against so that its going is seen.
-LIGHTS_GONE = (
-	"sway takes the lights off every keyboard as the helper's virtual keyboard is added and keeps its "
-	"locks, and the helper, which takes the locks from the lights it finds at its first grab, tells "
-	"the client they are off (results/E6-sway.md)"
-)
-#: The deeper fault under it, which telling the client the right locks would not end.
-NUM_DROPPED = (
-	"sway takes the virtual keyboard's own state, in which Num Lock was never on, for the seat's at the "
-	"first lock key passed through the helper, and so turns off the Num Lock the user had on"
-)
-#: The faults of the helper's that a desktop shows, by the guest's kind: each is the owner's to decide,
-#: and the subtest that finds it asserts the truth as an expected failure.
-LOCK_FAULTS = {"sway": (LIGHTS_GONE, NUM_DROPPED)}
-
-
-def faultOn(ground: "Ground", fault: str) -> AbstractContextManager:
-	"""An expected failure where this desktop shows fault, and an ordinary assertion elsewhere."""
-	if fault in LOCK_FAULTS.get(ground.guest["kind"], ()):
-		return ground.expectedFailure(fault)
-	return nullcontext()
+# The lock lights, as keydLocks proved them in the X guest, the compositor standing for the X server.
 
 
 def keypad(ground: "Ground") -> list[str]:
@@ -610,8 +588,7 @@ def locks(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figu
 		# The desktop keeps the user's locks as the helper takes the keyboards, so that what follows
 		# means something.
 		assert seen["atStart"]["locks"] == NUM, seen["atStart"]
-		with faultOn(ground, LIGHTS_GONE):
-			assert told[-1] == seen["atStart"]["locks"], seen["atStart"]
+		assert told[-1] == seen["atStart"]["locks"], seen["atStart"]
 
 	with ground.subtest("Caps Lock through the helper is locked, lit everywhere and told"):
 		mark = ground.mark()
@@ -634,8 +611,7 @@ def locks(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figu
 		assert seen["caps"]["letter"] == ["A"], seen["caps"]
 		assert told[-1] == seen["caps"]["locks"], seen["caps"]
 		assert seen["caps"]["uhidReports"][-1:] == [told[-1]], "the uhid keyboard was not sent its lights"
-		with faultOn(ground, NUM_DROPPED):
-			assert seen["caps"]["keypad"] == ["KP_1"], seen["caps"]
+		assert seen["caps"]["keypad"] == ["KP_1"], seen["caps"]
 
 	with ground.subtest("letting go leaves the keyboards with the console's lights"):
 		mark = ground.mark()
@@ -667,10 +643,8 @@ def locks(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figu
 		assert seen["newHelper"]["locks"] & CAPS, seen["newHelper"]
 		# Were the user's Num Lock lost across the restart, the desktop, the client and the lights would
 		# all agree on Caps Lock alone, and the check above would pass.
-		with faultOn(ground, NUM_DROPPED):
-			assert seen["newHelper"]["locks"] == NUM | CAPS, seen["newHelper"]
-		with faultOn(ground, LIGHTS_GONE):
-			assert told[-1] == seen["newHelper"]["locks"], seen["newHelper"]
+		assert seen["newHelper"]["locks"] == NUM | CAPS, seen["newHelper"]
+		assert told[-1] == seen["newHelper"]["locks"], seen["newHelper"]
 
 	with ground.subtest("let go again, the desktop lights the keyboards itself as a lock turns on"):
 		mark = ground.mark()
@@ -695,8 +669,7 @@ def locks(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", figu
 		keyboard.tap("KEY_CAPSLOCK")
 		ground.waitFor(lambda: not lights(ground, UHID) & CAPS, "Caps Lock's light off again")
 		assert letterA(ground, keyboard) == ["a"]
-		with faultOn(ground, NUM_DROPPED):
-			assert again["on"]["locks"] == NUM | CAPS, again
+		assert again["on"]["locks"] == NUM | CAPS, again
 
 
 # Keyboards that come and go, as keydHotplug proves them.
@@ -1182,6 +1155,45 @@ def stopped(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient", fi
 		assert appKeyvals(app) == ["w"], app
 
 
+# A client that dies with keys held down.
+
+
+def clientDies(ground: "Ground", keyboard: "FakeKeyboard", client: "KeydClient") -> None:
+	"""With the client capturing, as stopped leaves it; the client is gone after. A client that dies in
+	the middle of a chord, with Shift passed on and Insert kept, both held down: the helper lets go at
+	once, Shift is released on the virtual keyboard, Insert never reaches the desktop, and the keyboard
+	is the desktop's again with nothing stuck down."""
+	client.verdicts("pass", KEY_INSERT="keep")
+
+	with ground.subtest("the client dies holding Shift passed and Insert kept"):
+		mark = ground.mark()
+		keyboard.run({"press": "KEY_LEFTSHIFT"}, {"sleep": 0.05}, {"press": "KEY_INSERT"})
+		client.waitFor("VERDICT", mark, lambda r: r["keep"])
+		ground.waitForKeys("evdev", [("KEY_LEFTSHIFT", 1)], mark, device=VIRTUAL_KEYBOARD)
+		job = f"keyd-{client.name}"
+		ground.session({"op": "signal", "name": job, "signal": "SIGKILL"})
+		ground.waitFor(lambda: not ground.running(job), "the client to die")
+		ground.waitForKeys(
+			"evdev", [("KEY_LEFTSHIFT", 1), ("KEY_LEFTSHIFT", 0)], mark, device=VIRTUAL_KEYBOARD
+		)
+		ground.waitForHelperLog("the client, process", mark)
+		inserts = [
+			r
+			for r in ground.keys("evdev", mark, device=VIRTUAL_KEYBOARD) + ground.keys("app", mark)
+			if r["key"] == "KEY_INSERT"
+		]
+		assert not inserts, inserts
+
+	with ground.subtest("the keyboard is the desktop's again, with nothing down"):
+		mark = ground.mark()
+		keyboard.run({"release": "KEY_INSERT"}, {"release": "KEY_LEFTSHIFT"}, {"tap": "KEY_Q"})
+		# The releases reach the readers of the keyboard, the compositor among them, which never had
+		# the presses and passes no release of them to a program.
+		waitForKeyFrom(ground, "KEY_Q", mark, UHID)
+		app = ground.waitForKeys("app", typedKeys("KEY_Q"), mark)
+		assert appKeyvals(app) == ["q"], app
+
+
 def run(ground: "Ground") -> dict[str, object]:
 	"""Every subtest, in one boot, with no Linda; answers the figures measured, by subtest."""
 	figures: dict[str, object] = {}
@@ -1198,6 +1210,7 @@ def run(ground: "Ground") -> dict[str, object]:
 	console(ground, keyboard, client, figures)
 	watchdogThread(ground, keyboard, client, figures)
 	stopped(ground, keyboard, client, figures)
+	clientDies(ground, keyboard, client)
 	return figures
 
 

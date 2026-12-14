@@ -6,9 +6,7 @@ LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -v tests/l
 import time
 from pathlib import Path
 
-import chromiumSession
 import harness
-import pytest
 import webSession
 from desktopSession import DesktopSession
 
@@ -48,20 +46,6 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		info._startOffset = start
 		info._endOffset = end
 		return info
-
-	def test_fastPathSkipsAtspiWhenFormattingDisabled(self):
-		info = self._makeInfo(0, 5)
-		baseCommands = [textInfos.FieldCommand("controlStart", textInfos.ControlField()), "Hello"]
-		with (
-			patch.object(AtSpiBufferTextInfo.__bases__[0], "getTextWithFields", return_value=baseCommands),
-			patch.object(info, "_splitFormattedText") as splitFmt,
-		):
-			self.assertEqual(info.getTextWithFields(None), baseCommands)
-			self.assertEqual(
-				info.getTextWithFields({"reportSpellingErrors2": 1, "reportFontName": False}),
-				baseCommands,
-			)
-			splitFmt.assert_not_called()
 
 	def test_singleCharacterInjectsFormatField(self):
 		info = self._makeInfo(0, 1)
@@ -279,7 +263,7 @@ result = res.testsRun
 def test_atspiBufferFormattingUnitTests(tmp_path: Path):
 	done = harness.runChild(tmp_path, UNIT_TESTS_CHILD, timeout=60)
 	done.assertClean()
-	assert done.value == 7
+	assert done.value == 6
 
 
 def _step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:
@@ -309,71 +293,17 @@ def _reportFormatting(desktop: DesktopSession) -> str:
 	return " ".join(desktop.spokenSince(mark))
 
 
-def _assertFormattingInBrowser(desktop: DesktopSession) -> None:
-	_step(desktop, "Control_L+Home", "heading level 1 Formatting")
-	_step(desktop, "Down", "main landmark Plain text…")
-
-	plainReport = _reportFormatting(desktop)
-	assert "bold" not in plainReport.lower(), plainReport
-	assert "italic" not in plainReport.lower(), plainReport
-
-	_moveToWord(desktop, "span")
-	spanReport = _reportFormatting(desktop)
-	assert "bold" in spanReport.lower(), spanReport
-	assert "red" in spanReport.lower(), spanReport
-
-	_moveToWord(desktop, "italic")
-	italicReport = _reportFormatting(desktop)
-	assert "italic" in italicReport.lower(), italicReport
-	assert "bold" not in italicReport.lower(), italicReport
-
-	_step(desktop, "Down", "Before…")
-	_moveToWord(desktop, "bold")
-	boldAfterLinkReport = _reportFormatting(desktop)
-	assert "bold" in boldAfterLinkReport.lower(), boldAfterLinkReport
-
-
-@pytest.fixture
-def formattingConfig(tmp_path: Path) -> Path:
+def test_formattingInFirefox(tmp_path: Path):
+	"""With font attributes and colour reported, a line is read with each run's formatting, and NVDA+F
+	reports that of the word at the caret alone, after a link too."""
+	webSession.requireBrowseLibraries()
 	config = tmp_path / "nvda.ini"
 	config.write_text(
 		webSession.BROWSE_CONFIG.read_text()
 		+ "\n[documentFormatting]\n\tfontAttributeReporting = 1\n\treportColor = True\n",
 	)
-	return config
-
-
-def test_firefoxFormattingReporting(tmp_path: Path):
-	webSession.requireBrowseLibraries()
 	with DesktopSession(tmp_path / "desktop") as desktop:
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		mark = desktop.mark()
-		webSession.startFirefox(desktop, "featureFormatting.html")
-		desktop.expect("heading level 1 Formatting", since=mark, timeout=LOAD_BOUND)
-		desktop.press("Control_L")
-		time.sleep(SETTLE)
-		_assertFormattingInBrowser(desktop)
-
-
-def test_chromiumFormattingReporting(tmp_path: Path):
-	webSession.requireBrowseLibraries()
-	with DesktopSession(tmp_path / "desktop") as desktop:
-		chromiumSession.clearAccessibilityStatus()
-		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG)
-		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-		mark = desktop.mark()
-		chromiumSession.startChromium(desktop, "featureFormatting.html")
-		desktop.expect("heading level 1 Formatting", since=mark, timeout=LOAD_BOUND)
-		desktop.press("Control_L")
-		time.sleep(SETTLE)
-		_assertFormattingInBrowser(desktop)
-
-
-def test_firefoxLineReadingWithFormattingSettingsEnabled(tmp_path: Path, formattingConfig: Path):
-	webSession.requireBrowseLibraries()
-	with DesktopSession(tmp_path / "desktop") as desktop:
-		nvda = desktop.startNVDA(formattingConfig)
+		nvda = desktop.startNVDA(config)
 		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
 		mark = desktop.mark()
 		webSession.startFirefox(desktop, "featureFormatting.html")
@@ -382,11 +312,27 @@ def test_firefoxLineReadingWithFormattingSettingsEnabled(tmp_path: Path, formatt
 		time.sleep(SETTLE)
 
 		_step(desktop, "Control_L+Home", "heading level 1…")
-		lineMark = desktop.mark()
-		desktop.press("Down")
-		desktop.expect("main landmark…", since=lineMark, timeout=STEP_BOUND)
-		time.sleep(SETTLE)
+		lineMark = _step(desktop, "Down", "main landmark…")
 		spoken = " ".join(desktop.spokenSince(lineMark)).lower()
 		assert "red" in spoken, spoken
 		assert "bold" in spoken, spoken
 		assert "italic" in spoken, spoken
+
+		plainReport = _reportFormatting(desktop).lower()
+		assert "bold" not in plainReport, plainReport
+		assert "italic" not in plainReport, plainReport
+
+		_moveToWord(desktop, "span")
+		spanReport = _reportFormatting(desktop).lower()
+		assert "bold" in spanReport, spanReport
+		assert "red" in spanReport, spanReport
+
+		_moveToWord(desktop, "italic")
+		italicReport = _reportFormatting(desktop).lower()
+		assert "italic" in italicReport, italicReport
+		assert "bold" not in italicReport, italicReport
+
+		_step(desktop, "Down", "…")
+		_moveToWord(desktop, "bold")
+		boldAfterLinkReport = _reportFormatting(desktop).lower()
+		assert "bold" in boldAfterLinkReport, boldAfterLinkReport

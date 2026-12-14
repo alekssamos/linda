@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_wine_browse import (  # noqa: F401
+from wineRig import (  # noqa: F401
 	BROWSE_IA2_DEMO_C,
 	_browseSession,
 	_compileFixture,

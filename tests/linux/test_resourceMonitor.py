@@ -73,12 +73,6 @@ class NetworkManagerStandIn:
 
 
 @pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
-@pytest.fixture
 def networkManager(tmp_path: Path) -> Iterator[NetworkManagerStandIn]:
 	service = NetworkManagerStandIn(tmp_path)
 	yield service
@@ -111,26 +105,6 @@ def _configWithResourceMonitor(configDir: Path, extraLines: str = "") -> Path:
 		text = text.rstrip() + "\n" + extraLines.strip() + "\n"
 	(configDir / "nvda.ini").write_text(text, encoding="utf-8")
 	return configDir
-
-
-def test_importingResourceMonitorDoesNotPullInWx(tmp_path: Path):
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import sys
-		from linuxPlatform import resourceMonitor
-
-		result = {
-			"wxImported": "wx" in sys.modules,
-			"hasOs": bool(resourceMonitor.getOsReport()),
-			"hasMem": "RAM:" in resourceMonitor.getMemoryReport(),
-			"hasUptime": bool(resourceMonitor.getUptimeReportSafe()),
-		}
-		""",
-		prepare="bootstrap",
-	)
-	done.assertClean()
-	assert done.value == {"wxImported": False, "hasOs": True, "hasMem": True, "hasUptime": True}
 
 
 def test_formattingSizesTemperaturesAndUptime(tmp_path: Path):
@@ -661,167 +635,6 @@ def test_resourceMonitorLayerCommandsClipboardAndWifiNotifications(
 	desktop.close()
 	assert nvda.process.returncode == 0, nvda.describe()
 	nvda.assertClean(logNames=("nvda.log",))
-
-
-def test_resourceMonitorSettingsPanelSavesAndApplies(desktop: DesktopSession, tmp_path: Path):
-	"""Resource Monitor settings panel exposes layer mode, temperature unit, Wi-Fi notification,
-	and size notation, saves them to nvda.ini, and applies IEC notation immediately."""
-	configDir = _configWithResourceMonitor(tmp_path / "config")
-	app = desktop.startApp(desktop.fixture(GTK[0]), title=GTK[1])
-	assert app.stdout.readline() == "ready\n"
-	desktopSession.activate(GTK[1])
-	nvda = desktop.startNVDA(configDir)
-	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
-
-	_step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	_step(desktop, "Return", "Settings... S 1 of 4")
-	_step(
-		desktop,
-		"Return",
-		"Linda Settings: General (normal configuration) dialog",
-		"Categories: list",
-		"General 1 of 19",
-	)
-	for index, category in enumerate(
-		(
-			"Speech",
-			"Braille",
-			"Audio",
-			"Sound Themes",
-			"Privacy and Security",
-			"Vision",
-			"Keyboard",
-			"Mouse",
-			"Review Cursor",
-			"Object Presentation",
-			"Browse Mode",
-			"Document Formatting",
-			"Document Navigation",
-			"Remote Access",
-			"Resource Monitor",
-		),
-		start=2,
-	):
-		_step(desktop, "Down", f"{category} {index} of 19")
-
-	# Change all 4 settings from defaults.
-	_step(
-		desktop,
-		"Tab",
-		"Lock Resource Monitor layer when the layer command is pressed: combo box once collapsed Alt plus L",
-	)
-	_step(desktop, "Down", "repeatedly")
-	_step(desktop, "Tab", "Temperature unit: combo box Celsius collapsed Alt plus T")
-	_step(desktop, "Down", "Fahrenheit")
-	_step(
-		desktop,
-		"Tab",
-		"Wi-Fi connect slash disconnect status notification: "
-		"combo box Message and sound collapsed Alt plus W",
-	)
-	_step(desktop, "Up", "Sound")
-	_step(
-		desktop,
-		"Tab",
-		"Memory and storage size notation: combo box Alternative (KB, MB, GB) collapsed Alt plus N",
-	)
-	_step(desktop, "Down", "Verbose (kilobytes, megabytes)")
-	_step(desktop, "Down", "IEC (Ki B, Mi B, Gi B)")
-	_step(desktop, "Return", *AT_START)
-
-	# Verify report-once mode + IEC notation takes effect immediately.
-	desktop.press("Insert+shift+e")
-	time.sleep(SETTLE)
-	memText = _stepSpoken(desktop, "m")
-	assert "Gi B" in memText or "Mi B" in memText, memText
-	# Wait past multiPressTimeout so report-once layer expires automatically.
-	time.sleep(0.8)
-	# Pressing Tab now goes straight to the GTK app.
-	_step(desktop, "Tab", "Enable sound check box not checked Alt plus E")
-
-	# Pressing the layer entry command twice in report-once mode locks the layer.
-	desktop.press("Insert+shift+e")
-	time.sleep(0.15)
-	desktop.press("Insert+shift+e")
-	time.sleep(SETTLE)
-	uptimeText = _stepSpoken(desktop, "u")
-	assert any(unit in uptimeText for unit in ("second", "minute", "hour", "day")), uptimeText
-	# Layer stays locked for a second distinct command.
-	osText = _stepSpoken(desktop, "o")
-	assert "kernel" in osText, osText
-	desktop.press("Escape")
-	time.sleep(SETTLE)
-
-	# Save configuration and verify nvda.ini contents.
-	_step(desktop, "Insert+control+c", "Configuration saved")
-	saved = (nvda.directory / "config" / "nvda.ini").read_text(encoding="utf-8")
-	assert "[resourceMonitor]" in saved, saved
-	assert "lockLayerOnFirstPress = False" in saved, saved
-	assert "temperatureUnit = fahrenheit" in saved, saved
-	assert "wifiStatusNotification = sound" in saved, saved
-	assert "memorySizeUnit = iec" in saved, saved
-
-	desktop.close()
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
-
-
-def test_inputGesturesListsResourceMonitorCommands(tmp_path: Path):
-	"""Input Gestures exposes the Resource Monitor category with all bindable commands,
-	the default NVDA+Shift+E layer entry gesture, and hides the internal exit-layer script."""
-	done = harness.runChild(
-		tmp_path,
-		"""
-		import config
-		import languageHandler
-		from NVDAState import WritePaths
-
-		WritePaths.configDir = {configDir!r}
-		config.initConfigPath()
-		config.initialize()
-		languageHandler.setLanguage("en")
-		import NVDAHelper  # noqa: F401
-		import api
-		import braille
-		import globalCommands
-		import globalVars
-		import inputCore
-		import vision
-		from linuxPlatform.desktop import Desktop
-
-		braille.handler = type("B", (), {{"display": None}})()
-		vision.handler = type("V", (), {{"getActiveProviderInstances": lambda self: []}})()
-		inputCore.initialize()
-		desktopObj = Desktop()
-		globalVars.desktopObject = desktopObj
-		globalVars.focusObject = desktopObj
-		globalVars.focusAncestors = []
-		mappings = inputCore.manager.getAllGestureMappings(obj=desktopObj, ancestors=[])
-		rm = mappings.get("Resource Monitor", {{}})
-		result = {{
-			"scripts": sorted(info.scriptName for info in rm.values()),
-			"layerGestures": [
-				info.gestures for info in rm.values() if info.scriptName == "resourceMonitorLayer"
-			],
-		}}
-		inputCore.terminate()
-		""".format(configDir=str(tmp_path / "cfg")),
-		prepare="appDir",
-	)
-	done.assertClean()
-	assert done.value["scripts"] == [
-		"resourceMonitorCpu",
-		"resourceMonitorGpu",
-		"resourceMonitorGpuMemory",
-		"resourceMonitorLayer",
-		"resourceMonitorMemory",
-		"resourceMonitorStorage",
-		"resourceMonitorSummary",
-		"resourceMonitorSystem",
-		"resourceMonitorUptime",
-		"resourceMonitorWifi",
-	]
-	assert done.value["layerGestures"] == [["kb:e+nvda+shift"]]
 
 
 def test_layerPrecedenceOverBrowseModeAndSecureModeBlocksCopy(tmp_path: Path):

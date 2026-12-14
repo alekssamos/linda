@@ -1,0 +1,18 @@
+[package]
+name = "linda-mathcat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# MathCAT, the math reader NVDA uses, behind a C interface, which source/libmathcat_py.py loads with
+# ctypes in place of MathCATForPython's PyO3 module, which is built for one Python version.
+[lib]
+name = "linda_mathcat"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+# The release NVDA 2026.3.1 bundles. Its speech and braille rules are in the crate, under Rules,
+# which tools/cargo-libraries copies out for Meson to install.
+mathcat = "=0.7.2"

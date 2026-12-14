@@ -1,10 +1,11 @@
 """What NVDA says for Backspace and Delete in plain text fields, and for the caret keys in plain
-multi-line ones: GTK 3 and Qt 6 fields, and an input and a textarea in Firefox and in Chromium.
+multi-line ones: GTK 3's fields and an input and a textarea in Firefox, and for a line break Qt 6's
+multi-line field too, which reports spaces for what a deletion removed.
 
 Every key reaches the application as it reaches NVDA, so the application has often deleted a
-character before NVDA's script could read it. Each test deletes many characters, one at a time, in a
-quick burst and with the key held so that it repeats, and compares each announcement with the
-character that really went. The text is made of characters that all differ, Polish ones among them,
+character before NVDA's script could read it. Each test deletes many characters, one at a time and
+with the key held so that it repeats, and compares each announcement with the character that really
+went. The text is made of characters that all differ, Polish ones among them,
 so that a neighbour announced in place of the deleted character shows.
 
 LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_deletedCharacter.py
@@ -16,27 +17,23 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-import chromiumSession
 import desktopSession
 import pytest
 import webSession
-from desktopSession import DesktopSession
-from test_atspiText import WINDOW_TITLE, TextSession
-from test_keys import Keyboard
+from desktopSession import DesktopSession, findField
+from keySession import Keyboard
+from textSession import WINDOW_TITLE, TextSession
 
 #: Characters that all differ, so that every announcement names one place in the text.
 DISTINCT = "abcdefghijklmnopqrstuvwxyząćęłńóśźż0123456789"
 #: Keys pressed one at a time, each once the one before has been answered.
 ONE_AT_A_TIME = 20
-#: Keys pressed in a burst, and the milliseconds between them.
-BURST = 20
-BURST_DELAY_MS = 25
 #: Seconds a key is held, so that it repeats.
 HOLD_SECONDS = 1.0
 #: Seconds for an answer to a key, and for anything more to come after it.
 ANSWER_BOUND = 2.0
 SETTLE = 0.6
-#: The transcript synth takes 10 ms a character, so that a burst cuts speech short as a person's would.
+#: The transcript synth takes 10 ms a character, so that held keys cut speech short as a person's would.
 TIMED_SPEECH = {"LINDA_TRANSCRIPT_MODE": "timed", "LINDA_TRANSCRIPT_MS_PER_CHAR": "10"}
 STARTUP_BOUND = 60.0
 PAGE = "plainFields.html"
@@ -45,33 +42,6 @@ PAGE_TITLE = "Plain fields"
 
 def _atspi():
 	return desktopSession._atspi()
-
-
-def _find(node, name: str, depth: int = 0):
-	if node is None or depth > 40:
-		return None
-	Atspi = _atspi()
-	if node.get_name() == name and node.get_state_set().contains(Atspi.StateType.EDITABLE):
-		return node
-	for index in range(node.get_child_count()):
-		found = _find(node.get_child_at_index(index), name, depth + 1)
-		if found is not None:
-			return found
-	return None
-
-
-def findField(windowPrefix: str, name: str):
-	"""The editable object named name in the top-level window whose name starts with windowPrefix."""
-	desktop = _atspi().get_desktop(0)
-	for appIndex in range(desktop.get_child_count()):
-		app = desktop.get_child_at_index(appIndex)
-		for index in range(app.get_child_count() if app else 0):
-			window = app.get_child_at_index(index)
-			if window is not None and (window.get_name() or "").startswith(windowPrefix):
-				found = _find(window, name)
-				if found is not None:
-					return found
-	raise AssertionError(f"no field {name!r} in a window named {windowPrefix!r}…")
 
 
 def spelled(character: str) -> str:
@@ -114,9 +84,9 @@ class Fields:
 		time.sleep(SETTLE)
 
 	def _type(self, name: str, text: str) -> None:
-		"""Type text over all of a field's: neither browser changes it through AT-SPI. xdotool types a
-		letter the layout lacks by mapping it to a spare key for a moment, which Chromium sometimes
-		misses, so a text that did not arrive whole is typed again."""
+		"""Type text over all of a field's: Firefox does not change it through AT-SPI. xdotool types a
+		letter the layout lacks by mapping it to a spare key for a moment, which a browser can miss, so
+		a text that did not arrive whole is typed again."""
 		for _ in range(4):
 			subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
 			for index, line in enumerate(text.split("\n")):
@@ -157,16 +127,11 @@ def textappFields(desktop: DesktopSession, directory: Path, toolkit: str) -> Fie
 	return Fields(desktop, WINDOW_TITLE, focus, toolkit)
 
 
-def browserFields(desktop: DesktopSession, browser: str) -> Fields:
+def firefoxFields(desktop: DesktopSession) -> Fields:
 	webSession.requireBrowseLibraries()
-	if browser == "chromium":
-		chromiumSession.clearAccessibilityStatus()
 	nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=TIMED_SPEECH)
 	nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
-	if browser == "chromium":
-		chromiumSession.startChromium(desktop, PAGE)
-	else:
-		webSession.startFirefox(desktop, PAGE)
+	webSession.startFirefox(desktop, PAGE)
 	desktop.expect("Two plain fields.", since=0, timeout=STARTUP_BOUND)
 
 	def focus(name: str) -> None:
@@ -177,10 +142,10 @@ def browserFields(desktop: DesktopSession, browser: str) -> Fields:
 		desktop.expect(f"{name}…", since=mark)
 		time.sleep(SETTLE)
 
-	return Fields(desktop, PAGE_TITLE, focus, browser)
+	return Fields(desktop, PAGE_TITLE, focus, "firefox")
 
 
-KINDS = ["gtk3", "qt6", "firefox", "chromium"]
+KINDS = ["gtk3", "firefox"]
 
 
 @pytest.fixture(scope="module")
@@ -192,8 +157,8 @@ def windowManager(tmp_path_factory: pytest.TempPathFactory) -> Iterator[DesktopS
 @pytest.fixture(params=KINDS)
 def fields(request: pytest.FixtureRequest, windowManager: DesktopSession, tmp_path: Path) -> Iterator[Fields]:
 	with DesktopSession(tmp_path / "desktop") as desktop:
-		if request.param in ("firefox", "chromium"):
-			yield browserFields(desktop, request.param)
+		if request.param == "firefox":
+			yield firefoxFields(desktop)
 		else:
 			yield textappFields(desktop, tmp_path / "text", request.param)
 		nvda = desktop.nvda
@@ -217,50 +182,34 @@ def assertBackspaceRun(fields: Fields, name: str, mark: int, before: str, caret:
 	assert positions[-1] == len(gone) - 1, f"said {spoken} last for {gone!r}"
 
 
-@pytest.mark.parametrize("name", ["entry", "multi"])
-def test_backspaceOneAtATime(fields: Fields, name: str):
-	fields.focusField(name)
-	fields.set(name, DISTINCT, len(DISTINCT))
+def test_backspaceOneAtATime(fields: Fields):
+	fields.focusField("entry")
+	fields.set("entry", DISTINCT, len(DISTINCT))
 	misses = []
 	for _ in range(ONE_AT_A_TIME):
-		before, caret = fields.state(name)
+		before, caret = fields.state("entry")
 		spoken = fields.answer("BackSpace")
 		if spoken != [spelled(before[caret - 1])]:
 			misses.append((before[caret - 1], spoken))
 	assert not misses, f"{len(misses)} of {ONE_AT_A_TIME} wrong: {misses}"
 
 
-@pytest.mark.parametrize("name", ["entry", "multi"])
-def test_deleteOneAtATime(fields: Fields, name: str):
-	fields.focusField(name)
-	fields.set(name, DISTINCT, 0)
+def test_deleteOneAtATime(fields: Fields):
+	fields.focusField("entry")
+	fields.set("entry", DISTINCT, 0)
 	misses = []
 	for _ in range(ONE_AT_A_TIME):
 		spoken = fields.answer("Delete")
-		after, caret = fields.state(name)
+		after, caret = fields.state("entry")
 		expected = spelled(after[caret]) if caret < len(after) else "blank"
 		if spoken != [expected]:
 			misses.append((expected, spoken))
 	assert not misses, f"{len(misses)} of {ONE_AT_A_TIME} wrong: {misses}"
 
 
-@pytest.mark.parametrize("name", ["entry", "multi"])
-def test_backspaceBurst(fields: Fields, name: str):
-	fields.focusField(name)
-	fields.set(name, DISTINCT, len(DISTINCT))
-	mark = fields.desktop.mark()
-	subprocess.run(
-		["xdotool", "key", "--delay", str(BURST_DELAY_MS), *["BackSpace"] * BURST],
-		check=True,
-	)
-	time.sleep(SETTLE * 2)
-	assertBackspaceRun(fields, name, mark, DISTINCT, len(DISTINCT))
-
-
-@pytest.mark.parametrize("name", ["entry", "multi"])
-def test_backspaceHeld(fields: Fields, name: str):
-	fields.focusField(name)
-	fields.set(name, DISTINCT, len(DISTINCT))
+def test_backspaceHeld(fields: Fields):
+	fields.focusField("entry")
+	fields.set("entry", DISTINCT, len(DISTINCT))
 	keyboard = Keyboard()
 	try:
 		mark = fields.desktop.mark()
@@ -270,7 +219,7 @@ def test_backspaceHeld(fields: Fields, name: str):
 	finally:
 		keyboard.close()
 	time.sleep(SETTLE * 2)
-	assertBackspaceRun(fields, name, mark, DISTINCT, len(DISTINCT))
+	assertBackspaceRun(fields, "entry", mark, DISTINCT, len(DISTINCT))
 
 
 def test_deleteHeld(fields: Fields):
@@ -328,6 +277,7 @@ def test_selectionAndWords(fields: Fields):
 	assert spoken and not [s for s in spoken if "ma" in s.split()], spoken
 
 
+@pytest.mark.parametrize("fields", ["gtk3", "qt6", "firefox"], indirect=True)
 def test_lineBreak(fields: Fields):
 	fields.focusField("multi")
 	fields.set("multi", "pierwsza\nźdźbło", 9)

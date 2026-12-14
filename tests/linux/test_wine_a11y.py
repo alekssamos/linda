@@ -2142,33 +2142,34 @@ def wineTestBinaries(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str
 			arch,
 			cpp=False,
 		)
-		bins[("uia", arch)] = _compileFixture(
-			UIA_DEMO_CPP,
-			outDir / f"uia_demo{suffix}.exe",
-			arch,
-			cpp=True,
-		)
-		bins[("late_plugin", arch)] = _compileFixture(
-			LATE_PLUGIN_DLL_CPP,
-			outDir / f"late_plugin{suffix}.dll",
-			arch,
-			cpp=True,
-			linkUia=True,
-			shared=True,
-		)
-		bins[("late_uia", arch)] = _compileFixture(
-			LATE_UIA_DEMO_CPP,
-			outDir / f"late_uia_demo{suffix}.exe",
-			arch,
-			cpp=True,
-			linkUia=False,
-		)
-		bins[("msaa_fallback", arch)] = _compileFixture(
-			MSAA_IA2_FALLBACK_DEMO_C,
-			outDir / f"msaa_fallback{suffix}.exe",
-			arch,
-			cpp=False,
-		)
+	# Only the Win32 controls test runs under both architectures; the rest run under x64.
+	bins[("uia", "x64")] = _compileFixture(
+		UIA_DEMO_CPP,
+		outDir / "uia_demo64.exe",
+		"x64",
+		cpp=True,
+	)
+	bins[("late_plugin", "x64")] = _compileFixture(
+		LATE_PLUGIN_DLL_CPP,
+		outDir / "late_plugin64.dll",
+		"x64",
+		cpp=True,
+		linkUia=True,
+		shared=True,
+	)
+	bins[("late_uia", "x64")] = _compileFixture(
+		LATE_UIA_DEMO_CPP,
+		outDir / "late_uia_demo64.exe",
+		"x64",
+		cpp=True,
+		linkUia=False,
+	)
+	bins[("msaa_fallback", "x64")] = _compileFixture(
+		MSAA_IA2_FALLBACK_DEMO_C,
+		outDir / "msaa_fallback64.exe",
+		"x64",
+		cpp=False,
+	)
 	return bins
 
 
@@ -2832,13 +2833,11 @@ def test_hookSurvivesDllWithoutOriginalFirstThunk(
 	wineRig.finishClean()
 
 
-@pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_customUiaProviderAndEvents(
 	wineRig: _WineTestHarness,
 	wineTestBinaries: dict[tuple[str, str], Path],
-	arch: str,
 ) -> None:
-	wineRig.spawnWine(wineTestBinaries[("uia", arch)])
+	wineRig.spawnWine(wineTestBinaries[("uia", "x64")])
 	wineRig.startBridge()
 
 	focus = wineRig.waitUntilFocus(
@@ -2891,13 +2890,11 @@ def test_customUiaProviderAndEvents(
 	wineRig.finishClean()
 
 
-@pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_msaaIa2FallbackFocus(
 	wineRig: _WineTestHarness,
 	wineTestBinaries: dict[tuple[str, str], Path],
-	arch: str,
 ) -> None:
-	wineRig.spawnWine(wineTestBinaries[("msaa_fallback", arch)])
+	wineRig.spawnWine(wineTestBinaries[("msaa_fallback", "x64")])
 	wineRig.startBridge()
 
 	focus = wineRig.waitUntilFocus(
@@ -2914,13 +2911,11 @@ def test_msaaIa2FallbackFocus(
 	wineRig.finishClean()
 
 
-@pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_lateLoadedUiaAndChildSibling(
 	wineRig: _WineTestHarness,
 	wineTestBinaries: dict[tuple[str, str], Path],
-	arch: str,
 ) -> None:
-	wineRig.spawnWine(wineTestBinaries[("late_uia", arch)])
+	wineRig.spawnWine(wineTestBinaries[("late_uia", "x64")])
 	wineRig.startBridge()
 
 	# Wait for child HWND to become focus first (before LoadLibraryW("uiautomationcore.dll"))

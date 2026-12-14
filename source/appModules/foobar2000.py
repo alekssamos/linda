@@ -80,9 +80,10 @@ def _parseTimeStrToTimeDelta(timeStr: str) -> timedelta | None:
 	if outputFormat is None:
 		return None
 	try:
+		# The year is parsed only because Python 3.15 refuses a day of the month without one.
 		parsedTime = datetime.strptime(  # noqa: DTZ007
-			timeStr,
-			_timeOutputToParsingFormats[outputFormat],
+			f"2000 {timeStr}",
+			f"%Y {_timeOutputToParsingFormats[outputFormat]}",
 		)
 	except ValueError:
 		# Note if D > 31, strptime does not recognise that value for d.

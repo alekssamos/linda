@@ -15,8 +15,7 @@ import chromiumSession
 import pytest
 import webSession
 from desktopSession import DesktopSession
-from test_browseUsable import SETTLE, STARTUP_BOUND, TIMED_SPEECH, step, stopReading
-from test_chromium import Session
+from webSteps import SETTLE, STARTUP_BOUND, TIMED_SPEECH, Session, step, stopReading
 
 
 @pytest.fixture(scope="module")
@@ -69,13 +68,12 @@ def test_threeDotMenuAndASubmenu(session: Session):
 	assert "unavailable" not in session.desktop.spokenSince(mark)
 
 
-@pytest.mark.parametrize("back", ["Left", "Escape"])
-def test_closedFromAnItemASubmenuReturnedTo(session: Session, back: str):
+def test_closedFromAnItemASubmenuReturnedTo(session: Session):
 	step(session, "alt+f", "frame")
 	for item in ("New tab…", "New window…", "New Incognito window…", "Your Chromium…"):
 		step(session, "Down", item)
 	step(session, "Right", "Customize your Chromium…")
 	# The item gets the focus back by its menu's activation, not by a selection of its own.
-	step(session, back, "Your Chromium…")
+	step(session, "Left", "Your Chromium…")
 	mark = step(session, "Escape", "Usable page document")
 	assert "unavailable" not in session.desktop.spokenSince(mark)

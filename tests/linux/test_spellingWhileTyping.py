@@ -14,8 +14,7 @@ import desktopSession
 import harness
 import pytest
 import webSession
-from desktopSession import DesktopSession
-from test_deletedCharacter import findField
+from desktopSession import DesktopSession, findField
 
 PAGE = "spellingFields.html"
 PAGE_TITLE = "Spelling fields"

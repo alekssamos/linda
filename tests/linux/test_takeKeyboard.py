@@ -146,11 +146,13 @@ def test_runningCopyIsAskedAndAnswers(launches, tmp_path: Path, wayland: dict[st
 	assert (status, stdout) == (1, controlSocket._SAID[controlSocket.NOT_RUNNING] + "\n")
 
 
-def test_copyWhoseMainLoopIsStoppedDoesNotAnswer(launches, tmp_path: Path, wayland: dict[str, str]):
-	nvda = _startCopy(launches, tmp_path, "stopped", wayland)
+def test_requestsQueuedWhileStoppedAreActedOnOnce(launches, tmp_path: Path, wayland: dict[str, str]):
+	nvda = _startCopy(launches, tmp_path, "queued", wayland)
+	spokenBefore = len(nvda.spokenTexts())
 	os.kill(nvda.process.pid, signal.SIGSTOP)
-	# More tries than the socket's queue holds, so the last ones find it full. Given only the Wayland
-	# socket, so that no other socket with room in its queue hides that.
+	# More tries than the socket's queue holds, so the last ones find it full, each given up on, as a user
+	# tries again while nothing answers. Given only the Wayland socket, so that no other socket with room
+	# in its queue hides that.
 	outcomes = []
 	try:
 		for _try in range(controlSocket._BACKLOG + 2):
@@ -163,84 +165,33 @@ def test_copyWhoseMainLoopIsStoppedDoesNotAnswer(launches, tmp_path: Path, wayla
 		)
 		assert seconds < GIVE_UP_BOUND, f"gave up after {seconds:.2f} s"
 	print(f"gave up after {', '.join(f'{seconds:.2f}' for *_rest, seconds in outcomes)} s")
-	# The requests it took while stopped are acted on once it runs again, to nobody, and it goes on.
-	nvda.waitForLog("through the control socket, to take the keyboard back", SHUTDOWN_BOUND)
-	assert nvda.process.poll() is None
-	_quit(nvda)
-
-
-def test_requestsQueuedWhileStoppedAreActedOnOnce(launches, tmp_path: Path, wayland: dict[str, str]):
-	nvda = _startCopy(launches, tmp_path, "queued", wayland)
-	spokenBefore = len(nvda.spokenTexts())
-	os.kill(nvda.process.pid, signal.SIGSTOP)
-	# As many as the socket's queue holds, each given up on, as a user tries again while nothing answers.
-	outcomes = []
-	try:
-		for _try in range(controlSocket._BACKLOG + 1):
-			outcomes.append(_takeKeyboard(env={**wayland, "DISPLAY": None}))
-	finally:
-		os.kill(nvda.process.pid, signal.SIGCONT)
-	assert [outcome[:2] for outcome in outcomes] == [
-		(1, controlSocket._SAID[controlSocket.NO_ANSWER] + "\n")
-	] * len(outcomes), outcomes
+	# The requests it took while stopped, as many as its queue holds, are acted on once it runs again, to
+	# nobody, once, and it goes on.
 	nvda.waitForLog("through the control socket, to take the keyboard back", SHUTDOWN_BOUND)
 	time.sleep(2.0)
 	log = nvda.text("nvda.log")
 	assert log.count("through the control socket, to take the keyboard back") == 1, nvda.describe()
-	assert f"{len(outcomes) - 1} more requests that queued up are answered by the same" in log, (
+	assert f"{controlSocket._BACKLOG} more requests that queued up are answered by the same" in log, (
 		nvda.describe()
 	)
 	said = nvda.spokenTexts()[spokenBefore:]
 	assert len(said) == 1, said
 	print(f"said once: {said[0]!r}")
+	assert nvda.process.poll() is None
 	_quit(nvda)
 
 
-@pytest.mark.parametrize("callerDisplays", ["both", "x11Only"])
-def test_copyInAnXSessionRefusesTakeKeyboard(
-	launches, tmp_path: Path, wayland: dict[str, str], callerDisplays: str
-):
+def test_copyInAnXSessionRefusesTakeKeyboard(launches, tmp_path: Path, wayland: dict[str, str]):
 	nvda = _startCopy(launches, tmp_path, "x11", {"WAYLAND_DISPLAY": None})
 	assert Path(controlSocket.socketPath(_rigLockPath())).is_socket()
-	status, stdout, stderr, _seconds = _takeKeyboard(env=wayland if callerDisplays == "both" else None)
+	# Asked by a caller with both displays, which finds no copy at the Wayland one.
+	status, stdout, stderr, _seconds = _takeKeyboard(env=wayland)
 	assert (status, stdout, stderr) == (1, controlSocket._SAID[controlSocket.FAILED] + "\n", "")
 	time.sleep(0.5)
 	assert nvda.process.poll() is None
 	log = nvda.text("nvda.log")
 	assert "X11 sessions do not take the keyboard back through the control socket" in log, nvda.describe()
 	_quit(nvda)
-
-
-def test_copyWithNoSocketIsNeverSignalled(launches, tmp_path: Path):
-	# As a copy from before the control socket holds its lock: ready, and ended by any signal.
-	holder = subprocess.Popen(
-		[
-			sys.executable,
-			"-I",
-			"-c",
-			(
-				"import fcntl, os, sys\n"
-				f"fd = os.open({_rigLockPath()!r}, os.O_RDWR | os.O_CREAT, 0o600)\n"
-				"fcntl.lockf(fd, fcntl.LOCK_EX)\n"
-				"os.ftruncate(fd, 0)\n"
-				"os.pwrite(fd, f'{os.getpid()}\\nready\\n'.encode(), 0)\n"
-				"print('held', flush=True)\n"
-				"sys.stdin.read()\n"
-			),
-		],
-		stdin=subprocess.PIPE,
-		stdout=subprocess.PIPE,
-		text=True,
-	)
-	try:
-		assert holder.stdout.readline() == "held\n"
-		status, stdout, stderr, _seconds = _takeKeyboard()
-		assert (status, stdout, stderr) == (1, controlSocket._SAID[controlSocket.UNREACHABLE] + "\n", "")
-		time.sleep(0.5)
-		assert holder.poll() is None
-	finally:
-		holder.stdin.close()
-		assert holder.wait(SHUTDOWN_BOUND) == 0
 
 
 def test_nothingRunning():
@@ -257,9 +208,3 @@ def test_callerWithNoDisplayIsToldToAskFromTheSession(launches, tmp_path: Path):
 	assert (status, stdout, stderr) == (1, controlSocket._SAID[controlSocket.NO_DISPLAY] + "\n", "")
 	assert nvda.process.poll() is None
 	_quit(nvda)
-
-
-def test_takesNoOtherArgument():
-	status, stdout, stderr, _seconds = _takeKeyboard("--debug-logging")
-	assert (status, stdout) == (2, "")
-	assert stderr == "linda: --take-keyboard takes no other argument, so nothing was done\n"

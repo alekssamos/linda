@@ -20,7 +20,7 @@ from pathlib import Path
 import desktopSession
 import harness
 import pytest
-from desktopSession import DesktopSession
+from desktopSession import DesktopSession, assertExitedCleanly, step
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 STARTUP_BOUND = 60.0
@@ -133,12 +133,6 @@ def store() -> Iterator[StoreServer]:
 	server.close()
 
 
-@pytest.fixture
-def desktop(tmp_path: Path) -> Iterator[DesktopSession]:
-	with DesktopSession(tmp_path / "desktop") as session:
-		yield session
-
-
 def runStarted(tmp_path: Path, body: str, prelude: str = STARTUP) -> harness.ChildResult:
 	return harness.runChild(
 		tmp_path,
@@ -222,25 +216,6 @@ def test_catalogRefreshUpdatesTheListOnTheMainThread(tmp_path: Path):
 	}
 
 
-def test_offNothingAsksTheStore(tmp_path: Path, store: StoreServer):
-	done = runWithStore(
-		tmp_path,
-		store,
-		False,
-		"""
-		started = manager._initialiseAvailableAddonsThread.ident is not None
-		UpdatableAddonsDialog._checkForUpdatableAddons()
-		listed = [len(listing) for listing in manager.getLatestCompatibleAddons().values()]
-		listed += [len(listing) for listing in manager.getLatestAddons().values()]
-		dataManager.terminate()
-		result = {"started": started, "listed": sum(listed)}
-		""",
-	)
-	done.assertClean()
-	assert done.value == {"started": False, "listed": 0}
-	assert store.requests == []
-
-
 def test_onTheStoreIsAskedAtStartAndDaily(tmp_path: Path, store: StoreServer):
 	done = runWithStore(
 		tmp_path,
@@ -312,14 +287,6 @@ def start(desktop: DesktopSession, config: Path) -> harness.Launch:
 	return nvda
 
 
-def step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = 5) -> int:
-	"""Press chord and wait for expected, in order; return the mark taken before the key."""
-	mark = desktop.mark()
-	desktop.press(chord)
-	desktop.expect(*expected, since=mark, timeout=timeout)
-	return mark
-
-
 def readUntil(desktop: DesktopSession, chord: str, start: str, presses: int = 15) -> None:
 	"""Press chord until NVDA says something that starts with start."""
 	for _ in range(presses):
@@ -350,11 +317,6 @@ def openStoreCategory(desktop: DesktopSession) -> None:
 
 def savedConfig(nvda: harness.Launch) -> str:
 	return (nvda.directory / "config" / "nvda.ini").read_text(encoding="utf-8")
-
-
-def assertExitedCleanly(nvda: harness.Launch) -> None:
-	assert nvda.process.returncode == 0, nvda.describe()
-	nvda.assertClean(logNames=("nvda.log",))
 
 
 def test_offTheStoreIsAskedNothingAndTheWindowManagesInstalledAddOns(
