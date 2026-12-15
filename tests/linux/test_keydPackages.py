@@ -219,14 +219,12 @@ def packages() -> dict[str, Package]:
 
 @pytest.fixture(scope="module")
 def mesonInstalls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, tuple[int, bytes]]]:
-	"""What the Meson install with keyd_service lays down under each format's library directory, but the
-	three libraries, which stand in empty here as meson.build wants all four of prebuilt_libraries."""
+	"""Install the helper alone, without any screen reader libraries or data."""
 	harness.requireRig()
 	work = tmp_path_factory.mktemp("keydMeson")
 	prebuilt = work / "prebuilt"
 	prebuilt.mkdir()
-	for name in ("libnvdaVbuf.so", "libpwsink.so", "libbre_vbuf.so", HELPER):
-		(prebuilt / name).write_bytes(b"")
+	(prebuilt / HELPER).touch()
 	installs = {}
 	for format, (_, libDir) in FORMATS.items():
 		build, destDir = work / f"build-{format}", work / f"dest-{format}"
@@ -239,7 +237,7 @@ def mesonInstalls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[st
 				f"--libdir={libDir.removeprefix('/usr/')}",
 				"-Dprogram=false",
 				"-Dkeyd_service=true",
-				f"-Dprebuilt_libraries={prebuilt}",
+				f"-Dprebuilt_helpers={prebuilt}",
 			),
 			("install", "-C", str(build), "--destdir", str(destDir)),
 		]
@@ -251,7 +249,7 @@ def mesonInstalls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[st
 		installs[format] = {
 			"/" + str(p.relative_to(destDir)): (p.stat().st_mode & 0o7777, p.read_bytes())
 			for p in destDir.rglob("*")
-			if p.is_file() and not p.name.endswith(".so")
+			if p.is_file()
 		}
 	return installs
 

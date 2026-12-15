@@ -131,6 +131,7 @@ stdenv.mkDerivation {
       [
         ../meson.build
         ../meson.options
+        ../source/buildVersion.py
       ]
       ++ lib.optionals buildsLibraries librarySources
       ++ lib.optionals (!librariesOnly) programSources

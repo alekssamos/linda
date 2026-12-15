@@ -16,6 +16,7 @@ them. It speaks through eSpeak NG on the PipeWire fixture.
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -135,6 +136,13 @@ def installed(tmp_path_factory: pytest.TempPathFactory) -> Installed:
 	introspected = json.loads(meson("introspect", "--buildoptions", str(build)).stdout)
 	libDir = next(option["value"] for option in introspected if option["name"] == "libdir")
 	return Installed(build, destDir, f"{PREFIX}/{libDir}")
+
+
+def test_releaseArchiveVersion(installed: Installed):
+	"""Meson names the release tarball from the numeric version, including a zero minor component."""
+	version = runpy.run_path(str(ROOT / "source" / "buildVersion.py"))
+	project = json.loads(meson("introspect", "--projectinfo", str(installed.build)).stdout)
+	assert project["version"] == "{version_year}.{version_major}.{version_minor}".format_map(version)
 
 
 def test_installsTheLayoutAndNothingElse(installed: Installed):

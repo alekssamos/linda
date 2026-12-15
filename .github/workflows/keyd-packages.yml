@@ -71,6 +71,8 @@ jobs:
     needs: build
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
+    env:
+      HELPER: /usr/libexec/linda/linda-keyd
     # The Fedora package is meant to install on openSUSE too; until a run shows it does, a failure
     # there does not hold the others back.
     continue-on-error: ${{ matrix.image == 'opensuse/tumbleweed' }}
@@ -139,7 +141,7 @@ jobs:
       - name: Check the files, the user, the unit and the helper
         run: |
           set -eu
-          test -x /usr/libexec/linda/linda-keyd
+          test -x "$HELPER"
           for file in \
             /usr/lib/systemd/system/linda-keyd.service \
             /usr/lib/sysusers.d/linda-keyd.conf \
@@ -149,17 +151,17 @@ jobs:
           do
             test -f "$file"
           done
-          grep -qx "ExecStart=/usr/libexec/linda/linda-keyd" /usr/lib/systemd/system/linda-keyd.service
+          grep -Fxq "ExecStart=$HELPER" /usr/lib/systemd/system/linda-keyd.service
           getent passwd linda-keyd
           systemd-analyze verify /usr/lib/systemd/system/linda-keyd.service
-          /usr/libexec/linda/linda-keyd --version
+          "$HELPER" --version
       - name: Remove
         run: ${{ matrix.remove }}
       - name: Check that nothing is left
         run: |
           set -eu
           for file in \
-            /usr/libexec/linda/linda-keyd \
+            "$HELPER" \
             /usr/lib/systemd/system/linda-keyd.service \
             /usr/lib/sysusers.d/linda-keyd.conf \
             /usr/lib/modules-load.d/linda-keyd.conf \

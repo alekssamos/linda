@@ -7,7 +7,7 @@ option('private_modules', type: 'string', value: '',
 option('prebuilt_libraries', type: 'string', value: '',
   description: 'Prebuilt libnvdaVbuf.so, libpwsink.so and libbre_vbuf.so, installed instead of building them')
 option('prebuilt_helpers', type: 'string', value: '',
-  description: 'Directory holding prebuilt linda-keyd; defaults to prebuilt_libraries when using prebuilt native artifacts')
+  description: 'Directory holding prebuilt linda-keyd; alone with -Dprogram=false installs only the helper; defaults to prebuilt_libraries when using prebuilt native artifacts')
 option('keyd_service', type: 'boolean', value: false,
   description: 'Install the system service that runs the key capture helper: its systemd unit, its system user, the module load of uinput and its polkit action')
 option('cargo_vendor_dir', type: 'string', value: '',

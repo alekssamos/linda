@@ -323,8 +323,8 @@ When you update Linda, update the helper too, by running the same download and i
 Debian, Ubuntu and Fedora restart the service after the update; on Arch restart it yourself with `sudo systemctl restart linda-keyd`.
 Removing the package stops the service: `sudo apt remove linda-keyd`, `sudo dnf remove linda-keyd` or `sudo pacman -R linda-keyd`.
 
-On any other distribution or processor, openSUSE among them until its package has been tried, build linda-keyd from Linda's source with Meson and install it as your distribution's own packages would be.
-This has been built and installed by Linda's tests, but not yet on another distribution.
+For openSUSE Tumbleweed on x86-64, the [Build Service recipes](packaging/obs/README.md) include a linda-keyd RPM you can build yourself.
+On any distribution or processor without a package, build linda-keyd from Linda's source with Meson and install it as your distribution's own packages would be.
 
 The build needs git, Meson 1.4 or later, Ninja, pkg-config, a C++ compiler with C++20, Rust 1.89 or later with cargo, libclang, and PipeWire's development files, which are in your distribution's packages under those names or close to them. libclang is `libclang-dev` on Debian and Ubuntu, `clang-devel` on Fedora and `clang` on Arch.
 Where the distribution's own Rust is older than 1.89, as Debian 13's is, [rustup](https://rustup.rs) installs a newer one for your user.
@@ -578,7 +578,7 @@ Some integration tests need additional tools or a host that supports nested sand
 tests that take real keyboards run in the flake's virtual machines.
 
 The package itself is built by a Meson build, which a distribution can use too.
-`meson setup`, `meson compile` and `meson install` install the `linda` command, NVDA's Python tree under `share/linda`, the three native libraries under `lib/linda` and linda-keyd under `libexec/linda`, a desktop entry, the software centre's metadata, manual pages and the licence.
+`meson setup`, `meson compile` and `meson install` install the `linda` command, NVDA's Python tree under `share/linda`, the four native libraries under `lib/linda` and linda-keyd under `libexec/linda`, a desktop entry, the software centre's metadata, manual pages and the licence.
 With the option `keyd_service` it also installs what runs linda-keyd as a system service: its systemd unit, its system user, the loading of the uinput module and its polkit action.
 The build needs Python 3.13 or newer with the modules Linda imports, cargo, a C++ compiler, PipeWire, AT-SPI, ICU and liblouis with its Python bindings, and the Unicode CLDR's annotations, as Debian's unicode-cldr-core, Fedora's cldr-emoji-annotation or Arch's unicode-cldr installs them.
 Linda's tests are run on Python 3.13 and 3.14, and in part on 3.15, where PyQt6 does not build yet.
@@ -591,7 +591,7 @@ wxPython must be 4.3.2 or newer, the first whose lists GTK can read, and no dist
 A package can install it into a directory of its own and name that directory with the option `private_modules`; Linda puts it ahead of the interpreter's own modules, and `meson setup` checks the wxPython there.
 A release tarball made with `meson dist` carries the documentation already built, so that a build from it needs neither lxml nor the Markdown extensions the documentation is built with; the option `prebuilt_docs` names such documentation elsewhere.
 `meson.options` lists every option.
-There are no distribution packages yet.
+The [openSUSE Build Service recipes](packaging/obs/README.md) build native RPMs for Tumbleweed.
 
 The Linux platform layer lives in `source/linuxPlatform`, and `engine` holds the native components.
 

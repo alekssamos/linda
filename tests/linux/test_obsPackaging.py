@@ -1,0 +1,67 @@
+"""Inspect the offline sources made by packaging/obs/prepare.py, without fetching or installing them."""
+
+import hashlib
+import json
+import os
+import re
+import runpy
+import subprocess
+import tarfile
+import tomllib
+from pathlib import Path
+
+import harness
+import pytest
+
+ROOT = harness.ROOT
+SOURCES = "LINDA_OBS_SOURCES"
+pytestmark = pytest.mark.needsVariable(SOURCES)
+
+
+def test_privateModuleSourcesMatchTheLockAndSpec():
+	directory = Path(os.environ[SOURCES]) / "linda-python"
+	spec = (directory / "linda-python.spec").read_text(encoding="utf-8")
+	locked = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+	packages = {p["name"]: p for p in locked["package"]}
+	version = re.search(r"^Version:\s+(\S+)", spec, re.MULTILINE).group(1)
+	for name in ("wxpython", "detect-secrets"):
+		source = packages[name]["sdist"]
+		archive = directory / Path(source["url"]).name
+		assert archive.name in spec.replace("%{version}", version)
+		with archive.open("rb") as stream:
+			assert "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() == source["hash"]
+
+
+def test_sourceArchiveIncludesTheGuidesAndMatchesTheSpec():
+	directory = Path(os.environ[SOURCES]) / "linda"
+	fields = runpy.run_path(str(ROOT / "source" / "buildVersion.py"))
+	version = "{version_year}.{version_major}.{version_minor}".format_map(fields)
+	spec = (directory / "linda.spec").read_text(encoding="utf-8")
+	assert f"%define upstream_version {version}\n" in spec
+	assert re.search(r"^Version:\s+%\{upstream_version\}\+git\d{14}\.[0-9a-f]{7,}$", spec, re.MULTILINE)
+	with tarfile.open(directory / f"linda-{version}.tar.gz") as archive:
+		for language in ("en", "pl"):
+			assert archive.getmember(f"linda-{version}/user_docs-built/{language}/userGuide.html").size
+		assert (
+			archive.extractfile(f"linda-{version}/engine/Cargo.lock").read()
+			== (ROOT / "engine/Cargo.lock").read_bytes()
+		)
+
+
+def test_vendoredCratesMatchTheLock():
+	vendor = Path(os.environ[SOURCES]) / "linda/vendor.tar.zst"
+	lock = tomllib.loads((ROOT / "engine/Cargo.lock").read_text(encoding="utf-8"))
+	expected = {
+		f"vendor/{p['name']}-{p['version']}/.cargo-checksum.json": p["checksum"]
+		for p in lock["package"]
+		if "source" in p
+	}
+	with subprocess.Popen(["zstd", "-dc", vendor], stdout=subprocess.PIPE) as process:
+		with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+			found = {
+				entry.name: json.load(archive.extractfile(entry))["package"]
+				for entry in archive
+				if entry.name.endswith("/.cargo-checksum.json")
+			}
+		assert process.wait(timeout=10) == 0
+	assert found == expected

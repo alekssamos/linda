@@ -64,7 +64,7 @@ let
   };
 
   # Each format, with the library directory Meson takes by default on its distributions with prefix
-  # /usr. The helper itself goes under /usr/libexec, whatever that directory is.
+  # /usr, where the Meson build puts the helper.
   isAarch64 = pkgs.stdenv.hostPlatform.isAarch64;
   nfpmArch = if isAarch64 then "arm64" else "amd64";
   formats = {
@@ -78,13 +78,11 @@ let
     fileset = lib.fileset.unions [
       ../meson.build
       ../meson.options
+      ../source/buildVersion.py
       ../linux/keyd
     ];
   };
 
-  # meson.build installs the libraries with the helper from prebuilt_libraries and wants them and
-  # MathCAT's rules there; the libraries and the rules are empty stand-ins, taken out after the
-  # install.
   installed =
     libdir:
     pkgs.runCommand "linda-keyd-installed-${lib.replaceStrings [ "/" ] [ "-" ] libdir}"
@@ -92,17 +90,13 @@ let
         nativeBuildInputs = [
           pkgs.meson
           pkgs.ninja
+          pkgs.python3
         ];
       }
       ''
-        mkdir -p prebuilt/mathcatAssets/Rules
-        touch prebuilt/libnvdaVbuf.so prebuilt/libpwsink.so prebuilt/libbre_vbuf.so \
-          prebuilt/liblinda_mathcat.so
-        cp ${helper}/bin/linda-keyd prebuilt/
         meson setup build ${mesonSource} --prefix=/usr --libdir=${libdir} \
-          -Dprogram=false -Dkeyd_service=true -Dprebuilt_libraries=$PWD/prebuilt
+          -Dprogram=false -Dkeyd_service=true -Dprebuilt_helpers=${helper}/bin
         DESTDIR=$out meson install -C build --no-rebuild
-        rm -r $out/usr/${libdir}/linda/lib*.so $out/usr/${libdir}/linda/mathcatAssets
       '';
 
   package =
@@ -124,6 +118,7 @@ let
         LINDA_KEYD_ARCH=${nfpmArch} \
         LINDA_KEYD_VERSION=${version} \
         LINDA_KEYD_ROOT=${installed libdir} \
+        LINDA_KEYD_LIBDIR=/usr/${libdir} \
           nfpm package --config nfpm.yaml --packager ${format} --target $out/
       '';
 in

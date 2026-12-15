@@ -3,7 +3,13 @@
 # its locale folders hold dictionaries and gestures beside the catalogues, and its top-level modules
 # are called config, api and speech. Where the native pieces are is written into that tree, in
 # linuxPlatform/installPaths.py.
+# Use the same three release numbers as Nix, even in a Git checkout.
 project('linda',
+  version: run_command('python3', '-I', '-B', '-c', '''
+import runpy, sys
+fields = runpy.run_path(sys.argv[1])
+print('.'.join(str(fields['version_' + key]) for key in ('year', 'major', 'minor')))
+''', files('source/buildVersion.py'), check: true).stdout().strip(),
   meson_version: '>=1.4.0',
   license: 'GPL-2.0-or-later',
   default_options: ['buildtype=release', 'warning_level=1'],
@@ -62,7 +68,11 @@ endif
 # renderer; and the engine's key capture helper.
 prebuilt = get_option('prebuilt_libraries')
 native_targets = []
-if prebuilt != ''
+if not get_option('program') and prebuilt == '' and get_option('prebuilt_helpers') != ''
+  # Standalone keyd packages have no screen reader libraries or MathCAT rules.
+  install_data(get_option('prebuilt_helpers') / helper, install_dir: pkglibexecdir,
+    install_mode: 'rwxr-xr-x', install_tag: 'keyd')
+elif prebuilt != ''
   foreach name : libraries
     if not fs.is_file(prebuilt / name)
       error('-Dprebuilt_libraries names @0@, which holds no @1@'.format(prebuilt, name))
