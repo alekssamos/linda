@@ -295,6 +295,9 @@ static const GUID MY_IID_IAccessible2 =
 #ifndef IA2_ROLE_LANDMARK
 #define IA2_ROLE_LANDMARK 0x429
 #endif
+#ifndef NAVDIR_FIRSTCHILD
+#define NAVDIR_FIRSTCHILD 7
+#endif
 
 static HWND g_hwnd = NULL;
 static BOOL g_checked = FALSE;
@@ -554,7 +557,21 @@ static HRESULT STDMETHODCALLTYPE acc_loc(
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE acc_nav(void *This, long dir, VARIANT start, VARIANT *end) {
-	(void)This; (void)dir; (void)start; VariantInit(end); return S_FALSE;
+	DemoAcc *d = (DemoAcc *)This;
+	VariantInit(end);
+	if (dir != NAVDIR_FIRSTCHILD || start.vt != VT_I4) return S_FALSE;
+	DemoAcc *target = NULL;
+	if (start.lVal == CHILDID_SELF) {
+		if (d->child_count > 0) target = d->children[0];
+	} else if (start.lVal >= 1 && start.lVal <= d->child_count) {
+		DemoAcc *parentChild = d->children[start.lVal - 1];
+		if (parentChild->child_count > 0) target = parentChild->children[0];
+	}
+	if (!target) return S_FALSE;
+	target->lpVtbl->AddRef(target);
+	end->vt = VT_DISPATCH;
+	end->pdispVal = (IDispatch *)target;
+	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE acc_hittest(void *This, long x, long y, VARIANT *pv) {
 	(void)This; (void)x; (void)y; VariantInit(pv); pv->vt = VT_I4; pv->lVal = CHILDID_SELF; return S_OK;
@@ -714,6 +731,21 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(tbl, r0);
 	add_child(tbl, r1);
 
+	/* What Gecko exposes inside an HTML link: a link whose text child is ROLE_SYSTEM_TEXT with
+	   no IAccessibleText, accName the visible label, accValue the target URL, and only the
+	   read-only state. */
+	DemoAcc *linkWithText = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"Example Docs", NULL, L"jump", 1
+	);
+	DemoAcc *linkText = mk(
+		ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, STATE_SYSTEM_READONLY,
+		L"Example Docs", NULL, NULL, 0
+	);
+	wcsncpy(linkText->value, L"https://example.org/docs", 255);
+	linkText->value[255] = L'\0';
+	add_child(linkWithText, linkText);
+
 	add_child(doc, h1);
 	add_child(doc, main_sec);
 	add_child(doc, lnk);
@@ -722,6 +754,7 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(doc, chk);
 	add_child(doc, lst);
 	add_child(doc, tbl);
+	add_child(doc, linkWithText);
 	return doc;
 }
 

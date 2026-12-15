@@ -355,6 +355,13 @@ void walk_ia2_node(
 	if (role == NVDA_ROLE_LISTITEM && !(states & NVDA_STATE_SELECTABLE) && !(states & NVDA_STATE_FOCUSABLE)) {
 		states |= NVDA_STATE_READONLY;
 	}
+	/* Gecko exposes the text inside a link as a read-only, non-focusable ROLE_SYSTEM_TEXT
+	   child with no IAccessibleText, accName holding the label and accValue the target URL.
+	   It is static text, not an edit field: keep its label and do not write the URL as text. */
+	if (role == NVDA_ROLE_EDITABLETEXT && (states & NVDA_STATE_READONLY) &&
+		!(states & NVDA_STATE_EDITABLE) && !(states & NVDA_STATE_FOCUSABLE)) {
+		role = NVDA_ROLE_STATICTEXT;
+	}
 
 	int32_t level = 0;
 	if (!ia2_attribs[L"level"].empty()) {
