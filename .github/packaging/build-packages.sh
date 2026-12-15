@@ -41,8 +41,10 @@ python_release=20261124
 python_version=3.13.18
 python_sha256=86ed5fcc8f99d3d85dad7336af68e914d9ce3559dc760dd6cf1f2d06df6601d5
 # The liblouis the package carries: its library, its tables and its Python binding, all of a piece.
-louis_version=3.31.0
-louis_sha256=29286fe9edc9c7119941b0c847aa9587021f0e53f5623aa03ddfd5e285783af5
+# The release nixpkgs gives the Nix build, so braille reads each table's language through
+# louis.getTableInfo rather than falling back to the interface language for every table.
+louis_version=3.39.0
+louis_sha256=629fa8cb0dfd9ad457c5bf47a42f0953b673e62c8ad6b1d03ddc4e2bd20008f1
 # eSpeak NG and sonic at the revisions NVDA pins, the same ones nix/espeak-ng.nix fetches; a merge
 # that moves a pin there moves it here, and the hash holds the revision to its contents.
 espeak_rev=b97de3cf2ad32c1d48c6bd36dfbf57a9c587fedc
@@ -216,6 +218,11 @@ site_packages="$("$python" -c 'import sysconfig; print(sysconfig.get_paths()["pu
 mkdir -p "$site_packages/louis"
 sed "s|###LIBLOUIS_SONAME###|$louis_prefix/lib/$louis_soname|" \
 	"$work/liblouis-$louis_version/python/louis/__init__.py.in" >"$site_packages/louis/__init__.py"
+# The program reads each table's language through getTableInfo; a binding without it would take
+# the interface language for every table's, which this pin is there to avoid.
+LD_LIBRARY_PATH="$louis_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+	"$python" -c 'import louis; assert hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_freeTableInfo")' ||
+	fail "the louis binding lacks getTableInfo"
 
 step "ICU"
 # The program loads libicuuc and libicui18n by name from a directory it is told; a distribution's
