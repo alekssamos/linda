@@ -354,7 +354,6 @@ static bool fill_snapshot_from_cached(
 	}
 	VariantClear(&vrole);
 
-	bool ia2_editable = false;
 	if (pia2) {
 		LindaIAccessible2 *ia2 = (LindaIAccessible2 *)pia2;
 		long ia2_role = 0;
@@ -363,10 +362,7 @@ static bool fill_snapshot_from_cached(
 		}
 		long ia2_states = 0;
 		if (ia2->lpVtbl->get_states(ia2, &ia2_states) == S_OK) {
-			if (ia2_states & 0x00000040L) {
-				bridge_snapshot_add_state(snap, "EDITABLE");
-				ia2_editable = true;
-			}
+			if (ia2_states & 0x00000040L) bridge_snapshot_add_state(snap, "EDITABLE");
 			if (ia2_states & 0x00000800L) bridge_snapshot_add_state(snap, "MULTILINE");
 			if (ia2_states & 0x00000002L) bridge_snapshot_add_state(snap, "ACTIVE");
 		}
@@ -397,32 +393,17 @@ static bool fill_snapshot_from_cached(
 			SysFreeString(batt);
 		}
 	}
-	VARIANT vstate;
-	VariantInit(&vstate);
-	long msaa_state = 0;
-	bool have_msaa_state = false;
-	if (pacc->lpVtbl->get_accState(pacc, vchild, &vstate) == S_OK && vstate.vt == VT_I4) {
-		msaa_state = vstate.lVal;
-		have_msaa_state = true;
-	}
-	VariantClear(&vstate);
-
-	/* Gecko exposes the text inside a link as a read-only, non-focusable ROLE_SYSTEM_TEXT
-	   child with no IAccessibleText, accName holding the label and accValue the target URL.
-	   It is static text, not an edit field. */
-	if (msaa_role == ROLE_SYSTEM_TEXT && have_msaa_state &&
-		(msaa_state & STATE_SYSTEM_READONLY) && !(msaa_state & STATE_SYSTEM_FOCUSABLE) && !ia2_editable) {
-		snprintf(snap->role, sizeof(snap->role), "%s", "STATICTEXT");
-	} else {
-		snprintf(snap->role, sizeof(snap->role), "%s", map_msaa_role(msaa_role));
-	}
+	snprintf(snap->role, sizeof(snap->role), "%s", map_msaa_role(msaa_role));
 	if (!snap->live_politeness[0] && strcmp(snap->role, "ALERT") == 0) {
 		snprintf(snap->live_politeness, sizeof(snap->live_politeness), "%s", "assertive");
 	}
 
-	if (have_msaa_state) {
-		map_msaa_states(msaa_state, snap);
+	VARIANT vstate;
+	VariantInit(&vstate);
+	if (pacc->lpVtbl->get_accState(pacc, vchild, &vstate) == S_OK && vstate.vt == VT_I4) {
+		map_msaa_states(vstate.lVal, snap);
 	}
+	VariantClear(&vstate);
 
 	if (bridge_is_hwnd_password(hwnd)) {
 		snap->is_password = true;

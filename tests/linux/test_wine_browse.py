@@ -1289,7 +1289,7 @@ def test_wine_ia2_browse_mode_core(
 		info = rig.waitForBuffer()
 		assert info["className"] == "WineBuffer"
 		assert info["backend"] == "ia2"
-		# A link's read-only ROLE_SYSTEM_TEXT child reads its label, not its accValue href.
+		# A link and its ROLE_SYSTEM_TEXT child read their visible label, not their accValue href.
 		assert "Example Docs" in info["text"]
 		assert "https://example.org/docs" not in info["text"]
 

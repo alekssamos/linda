@@ -779,14 +779,6 @@ def test_ia2ObjectsOfOneWindowAreToldApart(
 			assert (link["name"], button["name"], check["name"]) == ("IA2 Link", "IA2 Button", "IA2 Agree")
 			assert len({link["id"], button["id"], check["id"]}) == 3, (link["id"], button["id"], check["id"])
 
-			# A Gecko link's read-only, non-focusable ROLE_SYSTEM_TEXT child is static text, not
-			# an edit field carrying the href as its value.
-			linkWithText = child(9)
-			linkText = sess.call(
-				"a11y.navigate", {"id": linkWithText["id"], "direction": "firstChild"}, timeout=10.0
-			)["snapshot"]
-			assert (linkText["name"], linkText["role"]) == ("Example Docs", "STATICTEXT")
-
 			# Each id goes on naming its own object, for reading and for acting on.
 			def byId(objectId: str) -> dict[str, Any]:
 				return sess.call("a11y.getObjectProps", {"id": objectId}, timeout=10.0)["snapshot"]
