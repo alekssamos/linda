@@ -696,6 +696,153 @@ result = {
 	assert v["childNode"] is True, v
 
 
+def test_calcInlineEditContainerDelegatesFocusToParagraph(tmp_path: Path):
+	"""#208: Calc F2 or direct typing focuses an unfocused Cell panel whose child paragraph is focused."""
+	code = (
+		PREAMBLE
+		+ """
+app = fake.add(ROOT_PATH, FakeInfo(role="application", name="soffice.bin"))
+frame = fake.add(
+	"/lo/calc_frame",
+	FakeInfo(role="frame", states={"active", "enabled", "sensitive", "showing", "visible"}, parent=app),
+)
+doc = fake.add(
+	"/lo/calc_doc",
+	FakeInfo(
+		role="document spreadsheet",
+		states={"enabled", "focusable", "showing", "visible"},
+		parent=frame,
+	),
+)
+sheet = fake.add(
+	"/lo/sheet",
+	FakeInfo(
+		role="table",
+		name="Sheet1",
+		states={"enabled", "focusable", "manages-descendants", "sensitive", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Selection", "Table"},
+		parent=doc,
+		tableSize=(100, 26),
+	),
+)
+cell = fake.add(
+	"/lo/cell/A1",
+	FakeInfo(
+		role="table cell",
+		name="A1",
+		states={"enabled", "focusable", "selectable", "sensitive", "showing", "visible"},
+		interfaces={"Accessible", "Component", "TableCell", "Text", "Value"},
+		parent=sheet,
+		cellPos=(0, 0),
+		cellTable=sheet,
+		text="hello",
+		caretOffset=-1,
+	),
+)
+fake.nodes[sheet].cells[(0, 0)] = cell
+panel = fake.add(
+	"/lo/cell/editPanel",
+	FakeInfo(
+		role="panel",
+		name="Cell A1",
+		states={"enabled", "sensitive", "showing", "visible"},
+		parent=doc,
+	),
+)
+para = fake.add(
+	"/lo/cell/editPara",
+	FakeInfo(
+		role="paragraph",
+		states={"active", "editable", "enabled", "focusable", "focused", "multi-line", "sensitive", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Text", "EditableText"},
+		parent=panel,
+		text="hello",
+		caretOffset=5,
+	),
+)
+textFrame = fake.add(
+	"/lo/cell/textFrame",
+	FakeInfo(role="text frame", states={"enabled", "sensitive", "showing", "visible"}, parent=doc),
+)
+frameChild = fake.add(
+	"/lo/cell/textFrame/p",
+	FakeInfo(
+		role="paragraph",
+		states={"editable", "enabled", "focusable", "focused", "sensitive", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Text", "EditableText"},
+		parent=textFrame,
+		text="tf",
+	),
+)
+editbar = fake.add(
+	"/lo/cell/editbar",
+	FakeInfo(role="editbar", states={"enabled", "sensitive", "showing", "visible"}, parent=doc),
+)
+barChild = fake.add(
+	"/lo/cell/editbar/p",
+	FakeInfo(
+		role="paragraph",
+		states={"editable", "enabled", "focusable", "focused", "sensitive", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Text", "EditableText"},
+		parent=editbar,
+		text="eb",
+	),
+)
+
+cellObj = AtSpi(node=cell)
+api.setFocusObject(cellObj)
+eventHandler.lastQueuedFocusObject = cellObj
+handler._setForeground(frame)
+
+queuedFocus = []
+origQueueEvent = eventHandler.queueEvent
+def recQueue(eventName, obj, **kw):
+	if eventName == "gainFocus":
+		queuedFocus.append(obj)
+		eventHandler.lastQueuedFocusObject = obj
+	origQueueEvent(eventName, obj, **kw)
+eventHandler.queueEvent = recQueue
+
+rawPanel = handler._rawFocusCandidate(("object:state-changed:focused", panel, 1, 0, None))
+rawTextFrame = handler._rawFocusCandidate(("object:state-changed:focused", textFrame, 1, 0, None))
+rawEditbar = handler._rawFocusCandidate(("object:state-changed:focused", editbar, 1, 0, None))
+rawBlur = handler._rawFocusCandidate(("object:state-changed:focused", panel, 0, 0, None))
+
+spoken.clear()
+with handler._queueLock:
+	handler._queue.clear()
+	handler._queue.append(("object:state-changed:focused", panel, 1, 0, None))
+handler.pumpAll()
+
+focusedObj = queuedFocus[-1] if queuedFocus else None
+
+fake.nodes[para].states.discard("focused")
+rawNoFocusedChild = handler._rawFocusCandidate(("object:state-changed:focused", panel, 1, 0, None))
+
+result = {
+	"rawPanel": rawPanel == para,
+	"rawTextFrame": rawTextFrame == frameChild,
+	"rawEditbar": rawEditbar == barChild,
+	"rawBlur": rawBlur is None,
+	"rawNoFocusedChild": rawNoFocusedChild is None,
+	"queuedPara": getattr(focusedObj, "node", None) == para,
+	"editableState": focusedObj is not None and State.EDITABLE in focusedObj.states,
+	"spoken": list(spoken),
+}
+"""
+	)
+	done = harness.runChild(tmp_path, code, timeout=30)
+	done.assertClean()
+	v = done.value
+	assert v["rawPanel"] is True, v
+	assert v["rawTextFrame"] is True, v
+	assert v["rawEditbar"] is True, v
+	assert v["rawBlur"] is True, v
+	assert v["rawNoFocusedChild"] is True, v
+	assert v["queuedPara"] is True, v
+	assert v["editableState"] is True, v
+
+
 def test_impressSlideElementsAndTextBoxes(tmp_path: Path):
 	"""#150: Tabbing between Impress slide shapes and text boxes focuses and reads contents."""
 	code = (

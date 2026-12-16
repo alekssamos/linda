@@ -715,6 +715,7 @@ class FakeCompositor:
 			connection, _address = self._listener.accept()
 		except OSError:
 			return
+		connection.settimeout(None)
 		self._connection = connection
 		data = b""
 		fds: list[int] = []
@@ -1158,3 +1159,35 @@ def test_dataControlWithoutASeatIsARefusal(
 			clipboard._DataControlRoute(wire, "ext_data_control_manager_v1", "ext_data_control")
 	finally:
 		wire.close()
+
+
+@pytest.mark.parametrize("route", ["dataControl", "window"])
+def test_idleConnectionSurvivesProcessSocketDefaultTimeout(
+	clipboardAlone: types.ModuleType, fakeCompositor: Callable[..., FakeCompositor], route: str
+) -> None:
+	# Regression test for core.py's socket.setdefaulttimeout(10) dropping idle Wayland wires.
+	clipboard = clipboardAlone
+	previousTimeout = socket.getdefaulttimeout()
+	chosen = None
+	try:
+		if route == "dataControl":
+			fake = fakeCompositor()
+			socket.setdefaulttimeout(0.05)
+			chosen = dataControlRoute(clipboard, fake)
+		else:
+			fake = fakeCompositor(dataControl=False, windows=True)
+			socket.setdefaulttimeout(0.05)
+			chosen = clipboard._WindowRoute(clipboard._Wire(fake.path))
+			clipboard._route = chosen
+		assert chosen.copy("Before idle") is True
+		time.sleep(0.15)
+		assert chosen.wire._socket.gettimeout() is None
+		assert chosen.wire.alive
+		assert chosen.read(1.0) == "Before idle"
+		assert chosen.copy("After idle") is True
+		assert chosen.read(1.0) == "After idle"
+		assert fake.errors == []
+	finally:
+		socket.setdefaulttimeout(previousTimeout)
+		if chosen is not None:
+			chosen.wire.close()

@@ -231,6 +231,15 @@ def test_linuxProcAndSysReadersWithSyntheticFiles(tmp_path: Path):
 	(amdDev / "mem_info_vram_total").write_text(str(16 * 1024**3) + "\n", encoding="utf-8")
 	(amdDev / "hwmon" / "hwmon1" / "temp1_label").write_text("edge\n", encoding="utf-8")
 	(amdDev / "hwmon" / "hwmon1" / "temp1_input").write_text("51000\n", encoding="utf-8")
+
+	# Intel GPUs must remain detectable without telemetry.
+	for card, driver in (("card2", "i915"), ("card3", "xe")):
+		intelDev = drmRoot / card / "device"
+		intelDev.mkdir(parents=True)
+		intelDriver = tmp_path / "drivers" / driver
+		intelDriver.mkdir(parents=True)
+		os.symlink(intelDriver, intelDev / "driver")
+
 	# Virtual connector directory and empty DRM card should be ignored.
 	(drmRoot / "card0-DP-1").mkdir(parents=True)
 	(drmRoot / "card1" / "device").mkdir(parents=True)
@@ -332,6 +341,22 @@ def test_linuxProcAndSysReadersWithSyntheticFiles(tmp_path: Path):
 			"/fake/nvidia-smi", runner=fakeNvidiaRun, secureCheck=lambda: True
 		)
 		gpus = gpu.collectGpuTelemetry([amdProvider, nvProvider])
+
+		intelGpus = [
+			item for item in amdProvider.collect()
+			if item.name == "Intel"
+		]
+		assert len(intelGpus) == 2
+		for item in intelGpus:
+			assert item.utilization is None
+			assert item.temperatureCelsius is None
+			assert item.memoryTotalBytes is None
+		assert gpu.formatGpuInfoReport(intelGpus) == (
+			"GPU 1 (Intel): usage and temperature unavailable. "
+			"GPU 2 (Intel): usage and temperature unavailable."
+		)
+		# Preserve the existing AMD and NVIDIA report expectations.
+		gpus = [item for item in gpus if item.name != "Intel"]
 		gpuReportC = gpu.formatGpuInfoReport(gpus, tempUnit="celsius")
 		gpuReportF = gpu.formatGpuInfoReport(gpus, tempUnit="fahrenheit")
 		gpuMemReport = gpu.formatGpuMemoryReport(gpus, sizeStyle="alternative")

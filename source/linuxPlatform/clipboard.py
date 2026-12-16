@@ -386,6 +386,8 @@ class _Wire:
 		except OSError:
 			self._socket.close()
 			raise
+		# core.py sets socket.setdefaulttimeout(10); keep the compositor wire blocking until events arrive.
+		self._socket.settimeout(None)
 		self.alive = True
 		self.condition = threading.Condition()
 		self._sendLock = threading.Lock()

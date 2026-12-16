@@ -148,6 +148,9 @@ _blurred: set[tuple[str, str]] = set()
 _ITEM_CONTAINERS = frozenset(
 	{"list", "list box", "page tab list", "tree", "tree table", "table", "layered pane"},
 )
+#: Inline editing containers whose focused state sits on an inner text child while focus events arrive
+#: on the container itself (such as LibreOffice Calc's Cell panel on F2 or direct typing).
+_INLINE_EDIT_CONTAINERS = frozenset({"text frame", "panel", "editbar"})
 #: Containers too big to search for their focused item, whose selected item stands for it: Caja's icon
 #: view holds an accessible for every file in the folder.
 _SELECTION_CONTAINERS = frozenset({"layered pane"})
@@ -1652,10 +1655,7 @@ def _rawFocusCandidate(event) -> Node | None:
 				or _focusedItemIn(anyData)
 				or anyData
 			)
-		if (
-			c.role(anyData) in ("text frame", "panel", "editbar")
-			and (focused := _focusedItemIn(anyData)) is not None
-		):
+		if c.role(anyData) in _INLINE_EDIT_CONTAINERS and (focused := _focusedItemIn(anyData)) is not None:
 			return focused
 		return anyData
 	states = c.states(source)
@@ -1669,6 +1669,10 @@ def _rawFocusCandidate(event) -> Node | None:
 		parent = c.parent(source) if "selected" in states else None
 		if parent is not None and c.role(parent) == "document presentation":
 			pass
+		elif role in _INLINE_EDIT_CONTAINERS and (eventType != "object:state-changed:focused" or _detail1):
+			# Inline cell editing (issue #208) can emit state-changed:focused on the outer panel/container
+			# with "focused" already on the child paragraph rather than on the container itself.
+			return _focusedItemIn(source)
 		elif role not in SELECTED_AS_FOCUS_ROLES:
 			return None
 		else:

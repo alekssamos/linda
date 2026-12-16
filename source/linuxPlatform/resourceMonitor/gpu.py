@@ -185,7 +185,12 @@ class DrmSysfsGpuProvider(BaseGpuProvider):
 		if vramTotal is not None and vramTotal <= 0:
 			vramUsed = None
 			vramTotal = None
-		if utilization is None and temperature is None and vramTotal is None:
+		if (
+			utilization is None
+			and temperature is None
+			and vramTotal is None
+			and driver not in _DRIVER_DISPLAY_NAMES
+		):
 			return None
 		productName = _readText(os.path.join(deviceDir, "product_name"))
 		name = productName or _DRIVER_DISPLAY_NAMES.get(driver or "")
@@ -314,6 +319,12 @@ def formatGpuInfoReport(items: Sequence[GpuTelemetry], tempUnit: str | None = No
 			# Translators: GPU temperature reading (example: temp 48 degrees Celsius).
 			metrics.append(tr("temp {temperature}").format(temperature=tempText))
 		if not metrics:
+			# Translators: GPU detected, but usage and temperature are unavailable.
+			parts.append(
+				tr("{label}: usage and temperature unavailable.").format(
+					label=_gpuLabel(index, item.name),
+				)
+			)
 			continue
 		parts.append(f"{_gpuLabel(index, item.name)}: {', '.join(metrics)}.")
 	if not parts:

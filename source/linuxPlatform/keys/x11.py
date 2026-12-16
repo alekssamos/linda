@@ -1845,6 +1845,12 @@ class X11KeySource:
 		as a release of a press it never had, which a video player acts on as Space goes up. A grab of the
 		same client takes the passive one's place, held as it was, and goes on until _onKeptRelease lets
 		go of it."""
+		if self._held:
+			# The whole keyboard is this source's already, as while Remote Access sends the keys to the
+			# other computer, and no key reaches an application. A grab of its own in place of the hold's
+			# would freeze the keyboard, as nothing answers it while it is held: the X server would keep
+			# every key typed meanwhile, and give them all to the application as the hold ends.
+			return
 		if self._keptHold is not None:
 			if held.device == self._keptHold:
 				self._keptKeys.add(held.keycode)
