@@ -599,7 +599,9 @@ void walk_ia2_node(
 			role == NVDA_ROLE_SLIDER || role == NVDA_ROLE_SPINBUTTON) {
 			attrs.push_back({L"alwaysReportName", L"true"});
 		}
-	} else if (!name.empty() && (role == NVDA_ROLE_BUTTON || role == NVDA_ROLE_LINK || role == NVDA_ROLE_GRAPHIC)) {
+	} else if (!name.empty() && role == NVDA_ROLE_GRAPHIC) {
+		/* A link or button is labelled by its content; carrying accName as its name too makes
+		   focus speech repeat the label. Only a graphic needs the name for the Elements list. */
 		attrs.push_back({L"name", name});
 	}
 
