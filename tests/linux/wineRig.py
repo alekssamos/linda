@@ -714,6 +714,23 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(tbl, r0);
 	add_child(tbl, r1);
 
+	/* What Gecko exposes inside a CHM link: the link and its ROLE_SYSTEM_TEXT text leaf carry
+	   the target URL as accValue (and IAccessibleText), while accName is the visible label.
+	   The leaf is LINKED and VISITED, not focusable or editable. */
+	DemoAcc *linkWithText = mk(
+		ROLE_SYSTEM_LINK, ROLE_SYSTEM_LINK, STATE_SYSTEM_LINKED | STATE_SYSTEM_FOCUSABLE,
+		L"Example Docs", NULL, L"jump", 1
+	);
+	wcsncpy(linkWithText->value, L"https://example.org/docs", 255);
+	linkWithText->value[255] = L'\0';
+	DemoAcc *linkText = mk(
+		ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TEXT, STATE_SYSTEM_LINKED | STATE_SYSTEM_TRAVERSED,
+		L"Example Docs", NULL, NULL, 0
+	);
+	wcsncpy(linkText->value, L"https://example.org/docs", 255);
+	linkText->value[255] = L'\0';
+	add_child(linkWithText, linkText);
+
 	add_child(doc, h1);
 	add_child(doc, main_sec);
 	add_child(doc, lnk);
@@ -722,6 +739,7 @@ static DemoAcc *build_ia2_tree(void) {
 	add_child(doc, chk);
 	add_child(doc, lst);
 	add_child(doc, tbl);
+	add_child(doc, linkWithText);
 	return doc;
 }
 

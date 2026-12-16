@@ -385,6 +385,18 @@ void walk_ia2_node(
 		SysFreeString(bs);
 	}
 
+	/* Gecko's MSAA bridge reports a hyperlink's target URL as the
+	   IAccessibleText of the link and of its text leaf, while accName holds
+	   the visible label. Prefer the label so browse mode reads the link text
+	   instead of the address; a link's URL is not something to speak as its
+	   value either. */
+	BrowseNode *anchor_parent = parent_id > 0 ? ctx.doc->find_node(parent_id) : nullptr;
+	bool is_link_text =
+		(role == NVDA_ROLE_LINK) || (anchor_parent && anchor_parent->role == NVDA_ROLE_LINK);
+	if (is_link_text && !name.empty()) {
+		value.clear();
+	}
+
 	std::string action_name;
 	if (ia2_action) {
 		long na = 0;
@@ -587,7 +599,9 @@ void walk_ia2_node(
 			role == NVDA_ROLE_SLIDER || role == NVDA_ROLE_SPINBUTTON) {
 			attrs.push_back({L"alwaysReportName", L"true"});
 		}
-	} else if (!name.empty() && (role == NVDA_ROLE_BUTTON || role == NVDA_ROLE_LINK || role == NVDA_ROLE_GRAPHIC)) {
+	} else if (!name.empty() && role == NVDA_ROLE_GRAPHIC) {
+		/* A link or button is labelled by its content; carrying accName as its name too makes
+		   focus speech repeat the label. Only a graphic needs the name for the Elements list. */
 		attrs.push_back({L"name", name});
 	}
 
@@ -659,6 +673,12 @@ void walk_ia2_node(
 			ia2_text_str.assign(bt, SysStringLen(bt));
 			SysFreeString(bt);
 		}
+	}
+	if (is_link_text && !name.empty()) {
+		/* Gecko's text leaf under a link often has no IAccessibleText at all; the visible
+		   label lives only in accName, and the URL that used to be here must not be read
+		   instead. The label is the text the leaf represents either way. */
+		ia2_text_str = name;
 	}
 
 	uint32_t before_units = ctx.stream->unit_count();
