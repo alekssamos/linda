@@ -352,6 +352,57 @@ def _waitOrStopWineserver(
 				pass
 
 
+def _usesBottlesFlatpak(prefix: Path, runner: WineRunner) -> bool:
+	root = Path.home() / ".var/app/com.usebottles.bottles/data/bottles"
+	return prefix.is_relative_to(root / "bottles") and Path(runner.wine).is_relative_to(root / "runners")
+
+
+def _runSetupCommand(
+	prefix: Path,
+	runner: WineRunner,
+	args: list[str],
+	*,
+	hadLiveServer: bool,
+	timeout: float,
+) -> None:
+	env = _runnerSubprocessEnv(prefix, runner)
+	sandboxed = _usesBottlesFlatpak(prefix, runner)
+	if sandboxed:
+		# Bottles runners depend on the Flatpak runtime's loader and libraries. Wait for
+		# registry writes in the same sandbox, where the runner's server socket lives.
+		# Never try to stop a server based on a host-side check of the private /tmp.
+		server = Path(runner.wine).with_name("wineserver")
+		command = [
+			"flatpak",
+			"run",
+			"--command=sh",
+			f"--env=WINEPREFIX={prefix}",
+			f"--env=WINELOADER={runner.wine}",
+			f"--env=WINESERVER={server}",
+			f"--env=WINEDLLOVERRIDES={env['WINEDLLOVERRIDES']}",
+			f"--env=WINEDEBUG={env['WINEDEBUG']}",
+			"com.usebottles.bottles",
+			"-c",
+			'"$WINELOADER" "$@" && "$WINESERVER" -w',
+			"linda-wine-setup",
+			*args,
+		]
+	else:
+		command = [runner.wine, *args]
+	subprocess.run(
+		command,
+		env=env,
+		stdin=subprocess.DEVNULL,
+		stdout=subprocess.DEVNULL,
+		stderr=subprocess.DEVNULL,
+		start_new_session=True,
+		timeout=timeout,
+		check=True,
+	)
+	if not sandboxed:
+		_waitOrStopWineserver(runner, env, hadLiveServer=hadLiveServer)
+
+
 def ensurePrefixInitialized(
 	prefix: Path,
 	runner: WineRunner,
@@ -368,18 +419,7 @@ def ensurePrefixInitialized(
 		return False
 
 	prefix.mkdir(parents=True, exist_ok=True)
-	env = _runnerSubprocessEnv(prefix, runner)
-	subprocess.run(
-		[runner.wine, "wineboot", "--init"],
-		env=env,
-		stdin=subprocess.DEVNULL,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.DEVNULL,
-		start_new_session=True,
-		timeout=90.0,
-		check=True,
-	)
-	_waitOrStopWineserver(runner, env, hadLiveServer=hadLiveServer, waitTimeout=15.0)
+	_runSetupCommand(prefix, runner, ["wineboot", "--init"], hadLiveServer=hadLiveServer, timeout=90.0)
 	return True
 
 
@@ -690,22 +730,22 @@ def _runRegedit(
 ) -> None:
 	import tempfile
 
-	fd, tmpReg = tempfile.mkstemp(prefix="linda-wine-", suffix=".reg", dir="/tmp")
+	# Flatpak's private /tmp cannot see the host's temporary files. Use the prefix's
+	# C: drive so the import also works in bottles without a Z: drive.
+	sandboxed = _usesBottlesFlatpak(prefix, runner)
+	directory = findCaseInsensitivePath(prefix, "drive_c") if sandboxed else Path("/tmp")
+	fd, tmpReg = tempfile.mkstemp(prefix="linda-wine-", suffix=".reg", dir=directory)
 	try:
 		with os.fdopen(fd, "w", encoding="ascii", newline="\r\n") as f:
 			f.write(regText)
-		env = _runnerSubprocessEnv(prefix, runner)
-		subprocess.run(
-			[runner.wine, "regedit", "/S", tmpReg],
-			env=env,
-			stdin=subprocess.DEVNULL,
-			stdout=subprocess.DEVNULL,
-			stderr=subprocess.DEVNULL,
-			start_new_session=True,
+		regPath = "C:\\" + Path(tmpReg).name if sandboxed else tmpReg
+		_runSetupCommand(
+			prefix,
+			runner,
+			["regedit", "/S", regPath],
+			hadLiveServer=hadLiveServer,
 			timeout=60.0,
-			check=True,
 		)
-		_waitOrStopWineserver(runner, env, hadLiveServer=hadLiveServer, waitTimeout=15.0)
 	finally:
 		try:
 			os.unlink(tmpReg)

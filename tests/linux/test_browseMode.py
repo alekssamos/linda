@@ -52,11 +52,14 @@ HOOK_COMMAND = "browseHook.txt"
 #: document event the engine saw. The command file holds one of:
 #: partial: mark the buffer as holding only the first part of its document;
 #: events NAME...: hand the buffer those document events.
+#: watchList/stopWatching: read the object at the caret on each browse mode move, as an add-on does.
 HOOK_PLUGIN = """
 import os
 
 import api
 import globalPluginHandler
+import textInfos
+import vision
 
 COMMAND = os.path.join(os.path.dirname(__file__), "browseHook.txt")
 
@@ -72,6 +75,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			buffer.complete = False
 		elif command == "events":
 			buffer.onEngineEvents(tuple(arguments), {})
+		elif command == "watchList":
+			vision.handler.extensionPoints.post_browseModeMove.register(self.onMove)
+		elif command == "stopWatching":
+			vision.handler.extensionPoints.post_browseModeMove.unregister(self.onMove)
+
+	def onMove(self, obj):
+		item = obj.makeTextInfo(textInfos.POSITION_CARET).NVDAObjectAtStart
+		with open(COMMAND + ".item", "w") as f:
+			f.write(item.name)
 
 	__gestures = {"kb:NVDA+control+shift+f9": "browseHook"}
 """
@@ -419,6 +431,31 @@ class TestOneSession:
 		time.sleep(SETTLE)
 		step(desktop, "control+Home", "We use cookies. link Cookie policy")
 		step(desktop, "b", "Reject button")
+
+	def test_focusedOptionAtCaretDuringListNavigation(self, session: Session, tmp_path: Path):
+		"""An add-on querying the caret on a focus move must not read the previous option (#213)."""
+		desktop = session.desktop
+		page = tmp_path / "listBox.html"
+		page.write_text(
+			"""<!doctype html><title>Bug tracker</title>
+<h1>Bug report</h1>
+<select size="3" aria-label="Component">
+<option selected>Audio</option><option>Display</option><option>Network</option>
+</select><p>End.</p>""",
+			encoding="utf-8",
+		)
+		openPage(session, page.as_uri(), "heading level 1 Bug report")
+		step(desktop, "control+Home", "heading level 1 Bug report")
+		step(desktop, "Tab", "Component list", "Focus mode")
+		item = desktop.directory / "browseHooks" / "globalPlugins" / (HOOK_COMMAND + ".item")
+		hook(desktop, "watchList")
+		try:
+			for chord, option in (("Down", "Display"), ("Down", "Network"), ("Up", "Display")):
+				step(desktop, chord, option + "…")
+				assert item.read_text() == option
+		finally:
+			hook(desktop, "stopWatching")
+		step(desktop, "Escape", "Browse mode")
 
 	def test_altGestureDoesNotOpenMenuBarOnAltRelease(self, session: Session):
 		desktop = session.desktop

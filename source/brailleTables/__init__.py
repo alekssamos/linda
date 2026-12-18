@@ -6,8 +6,11 @@
 """Manages information about available braille translation tables."""
 
 import collections  # noqa: I001
-from enum import Enum, StrEnum, auto
+import itertools
 import os
+import subprocess
+from collections.abc import Iterator
+from enum import Enum, StrEnum, auto
 from locale import strxfrm
 from typing import NamedTuple
 
@@ -19,6 +22,8 @@ import globalVars
 from linuxPlatform import installSettings
 from logHandler import log
 import languageHandler
+
+from . import __tables
 
 TABLES_DIR = installSettings.get("LINDA_LOUIS_TABLES_DIR") or ""
 """The directory in which liblouis braille tables are located."""
@@ -88,25 +93,70 @@ _outputTableForLangs: dict[str, str] = dict()  # noqa: C408
 """Maps languages to output L{BrailleTable.fileName}."""
 
 
-def getDefaultTableForCurLang(tableType: TableType) -> str:
-	"""Gets the file name of the braille table for the current NVDA language.
-	:param tableType: INPUT (back-translation) or OUTPUT (translation).
-	:return: A L{BrailleTable} fileName.
-	"""
+def _priority(table: __tables.Table):
+	# Prefer an uncontracted literary table. Avoid choosing another region's variant
+	# just because its file name comes first.
+	return (table.contracted, table.computer, bool(table.region), table.name != DEFAULT_TABLE, table.name)
+
+
+_builtins = {table.name: table for table in sorted(__tables.discover(TABLES_DIR), key=_priority)}
+_wrappers = {table.wrapped: table.name for table in _builtins.values() if table.wrapped}
+_loadable: dict[str, bool] = {}
+
+
+def _canLoad(table: BrailleTable) -> bool:
+	if table.source != TableSource.BUILTIN or table.fileName not in _builtins:
+		return True
+	if table.fileName not in _loadable:
+		_loadable[table.fileName] = __tables.canLoad(TABLES_DIR, table.fileName)
+	return _loadable[table.fileName]
+
+
+def _candidates(tableType: TableType) -> Iterator[str]:
 	match tableType:
-		case tableType.INPUT:
+		case TableType.INPUT:
 			langDict = _inputTableForLangs
-		case tableType.OUTPUT:
+		case TableType.OUTPUT:
 			langDict = _outputTableForLangs
 		case _:
 			raise ValueError(f"Unknown tableType: {tableType}")
 	lang = languageHandler.getLanguage()
-	table = langDict.get(lang)
-	if table is not None:
-		return table
-	if "_" in lang:
-		lang = lang.split("_")[0]
-	return langDict.get(lang, DEFAULT_TABLE)
+	base = lang.split("_")[0]
+	for key in (lang, base):
+		if key in langDict:
+			yield langDict[key]
+
+	lang, base = lang.lower(), base.lower()
+	for table in _builtins.values():
+		if lang in table.languages or (table.region == lang and base in table.languages):
+			yield table.name
+	if lang != base:
+		for table in _builtins.values():
+			if base in table.languages:
+				yield table.name
+	yield DEFAULT_TABLE
+	yield from _tables
+
+
+def getConfiguredTable(fileName: str, tableType: TableType) -> BrailleTable:
+	"""Use the saved preference if possible, otherwise select a usable table for this direction."""
+	for name in itertools.chain((fileName,), _candidates(tableType)):
+		if name == "auto":
+			continue
+		try:
+			table = getTable(name)
+		except LookupError:
+			continue
+		supported = table.input if tableType == TableType.INPUT else table.output
+		if supported:
+			return table
+	# Even an installation with no usable braille data must still start and provide speech.
+	return BrailleTable("", _("Unavailable"), output=False, input=False)
+
+
+def getDefaultTableForCurLang(tableType: TableType) -> str:
+	"""Get the automatic table for the current interface language and direction."""
+	return getConfiguredTable("auto", tableType).fileName
 
 
 def addTable(
@@ -156,16 +206,35 @@ def getTable(fileName: str) -> BrailleTable:
 	@raise LookupError: If there is no table registered with this file name.
 	"""
 	if fileName == "auto":
-		fileName = DEFAULT_TABLE
-	return _tables[fileName]
+		return getConfiguredTable("auto", TableType.OUTPUT)
+	if fileName not in _tables:
+		fileName = _wrappers.get(fileName, fileName)
+	table = _tables[fileName]
+	if not _canLoad(table):
+		raise KeyError(fileName)
+	return table
 
 
 def listTables() -> list[BrailleTable]:
 	"""List all registered braille tables.
 	@return: A list of braille tables.
 	"""
+	unchecked = [name for name in _builtins if name not in _loadable]
+	if unchecked:
+		try:
+			available = __tables.checkAll(TABLES_DIR, unchecked)
+		except (OSError, subprocess.SubprocessError, ValueError):
+			# Do not retry a crashed or timed-out compiler in the screen reader.
+			log.debugWarning("Could not check installed braille tables", exc_info=True)
+		else:
+			_loadable.update({name: name in available for name in unchecked})
 	return sorted(
-		_tables.values(),
+		(
+			table
+			for table in _tables.values()
+			if table.source != TableSource.BUILTIN
+			or _loadable.get(table.fileName, table.fileName not in _builtins)
+		),
 		key=lambda table: (table.source != TableSource.BUILTIN, strxfrm(table.displayName)),
 	)
 
@@ -211,9 +280,14 @@ RENAMED_TABLES = {
 }
 
 
-# Add the builtin tables at import time.
-
-from . import __tables as __tables
+for _table in _builtins.values():
+	addTable(
+		_table.name,
+		_table.label,
+		contracted=_table.contracted,
+		input=_table.direction != "forward",
+		output=_table.direction != "backward",
+	)
 
 # Add new first maps for the custom tables - provided in the scratchpad directory
 # and/or by addons.
@@ -234,6 +308,10 @@ def _loadTablesFromManifestSection(source: str, directory: str, tablesDict: dict
 
 
 def initialize():
+	# Install the configured resolver before the input handler tests its saved table.
+	import louisHelper
+
+	louisHelper.initialize()
 	if config.isAppX or globalVars.appArgs.disableAddons:
 		return
 	# The builtin tables were added at import time to the parent map.
@@ -281,6 +359,10 @@ def initialize():
 
 
 def terminate():
+	import louisHelper
+
+	louisHelper.terminate()
 	# Clear all the custom tables, preserving only the builtin ones.
 	_tablesDirs.clear()
 	_tables.clear()
+	_loadable.clear()

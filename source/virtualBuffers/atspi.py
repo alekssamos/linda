@@ -25,7 +25,7 @@ import treeInterceptorHandler
 import ui
 import winUser
 import XMLFormatting
-from controlTypes import IsCurrent, OutputReason, Role, State
+from controlTypes import DescriptionFrom, IsCurrent, OutputReason, Role, State
 from linuxPlatform import pointer, vbufEngine, vbufLib
 from linuxPlatform.atspi import accessibleFor, handler
 from linuxPlatform.atspi.client import AppHung, Node, NodeGone
@@ -265,6 +265,11 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			attrs["landmark"] = landmark
 		if roleText := attrs.get("roledescription"):
 			attrs["roleText"] = roleText
+		if descriptionFrom := attrs.get("description-from"):
+			try:
+				attrs["_description-from"] = DescriptionFrom(descriptionFrom)
+			except ValueError:
+				attrs["_description-from"] = DescriptionFrom.UNKNOWN
 		placeholder = self._getPlaceholderAttribute(
 			attrs,
 			"placeholder-text" if "placeholder-text" in attrs else "placeholder",
@@ -554,6 +559,12 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			result.append(textInfos.FieldCommand("formatChange", pendingFormatField))
 		return result
 
+	def _getNVDAObjectFromOffset(self, offset):
+		item = self.obj._focusedListItem
+		if item is not None and offset == item[0]:
+			return item[1]
+		return super()._getNVDAObjectFromOffset(offset)
+
 	def _getOffsetsFromNVDAObject(self, obj):
 		while True:
 			try:
@@ -609,6 +620,8 @@ class AtSpiBuffer(VirtualBuffer):
 		self._busy = False
 		#: Focused object that entered this buffer before its field arrived in VBufHandle.
 		self._unplacedFocus = None
+		#: Caret offset and live option during a focus-driven list box move.
+		self._focusedListItem: tuple[int, object] | None = None
 		#: (monotonic timestamp, dead Node) armed when activation hits a gone object so the following
 		#: resync batch can retry activating the replacement object at the caret once.
 		self._pendingActivateRetry: tuple[float, Node] | None = None
@@ -1131,7 +1144,19 @@ class AtSpiBuffer(VirtualBuffer):
 		if reason != OutputReason.FOCUS:
 			self._unplacedFocus = None
 			self._pendingActivateRetry = None
-		return super()._set_selection(info, reason=reason)
+		# A list box renders just its selected option. Firefox can focus the next one before the
+		# buffer changes, so asking for the object at the caret from a browse move callback would
+		# query the old option as it goes away (#213). Use the focus that caused this move.
+		previous = self._focusedListItem
+		self._focusedListItem = None
+		if reason == OutputReason.FOCUS and self.passThrough:
+			focus = api.getFocusObject()
+			if focus is not None and _localRole(focus) == Role.LISTITEM:
+				self._focusedListItem = (info._startOffset, focus)
+		try:
+			return super()._set_selection(info, reason=reason)
+		finally:
+			self._focusedListItem = previous
 
 	def event_gainFocus(self, obj, nextHandler):
 		self._unplacedFocus = None

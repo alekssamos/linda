@@ -2457,7 +2457,10 @@ The next option you will come to in this category is the braille output table co
 In this combo box, you will find braille tables for different languages, braille standards and grades.
 The chosen table will be used to translate text into braille to be presented on your braille display.
 You can move from braille table to braille table in the list by using the arrow keys.
-If you select "Automatic", the table will be selected according with NVDA's current language.
+Linda lists the tables that the installed Liblouis package can load for each direction.
+Restart Linda after installing new tables.
+If you select "Automatic", Linda chooses a table for the current interface language when available.
+If a saved table is unavailable, Linda uses the automatic choice and keeps the saved preference.
 
 ##### Input Table {#BrailleSettingsInputTable}
 
@@ -2896,6 +2899,14 @@ Lower values may allow audio to be cut-off more often, as a device may enter sta
 Setting the value too high may cause the battery of the sound output device to discharge faster, as it stays active for longer while no sound is being sent.
 
 You can set the time to zero in order to disable this feature.
+
+##### Let PipeWire remember volume and mute for Linda {#RememberPipeWireVolume}
+
+By default, Linda starts with its application volume at full level in the desktop mixer.
+Enable this option and restart Linda to let WirePlumber save and restore the mixer volume and mute state for Linda's streams.
+This requires stream volume restoration to be enabled in WirePlumber.
+If you mute Linda in the mixer, it can stay silent after a restart. Unmute it in the mixer to hear speech again.
+Linda still uses the output device selected in Audio settings.
 
 #### Privacy and Security {#PrivacyAndSecuritySettings}
 

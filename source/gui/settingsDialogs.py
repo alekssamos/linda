@@ -3446,6 +3446,11 @@ class AudioPanel(SettingsPanel):
 			initial=config.conf["audio"]["audioAwakeTime"],
 		)
 		self.bindHelpEvent("AudioAwakeTime", self.audioAwakeTimeEdit)
+		# Translators: An opt-in setting for restoring the desktop mixer's settings for Linda.
+		label = _("Let PipeWire remember volume and mute for Linda (requires restart)")
+		self.rememberPipeWireVolume = sHelper.addItem(wx.CheckBox(self, label=label))
+		self.rememberPipeWireVolume.SetValue(config.conf["audio"]["rememberPipeWireVolume"])
+		self.bindHelpEvent("RememberPipeWireVolume", self.rememberPipeWireVolume)
 
 	def onSave(self):
 		selectedOutputDevice = self._deviceIds[self.deviceList.GetSelection()]
@@ -3465,6 +3470,7 @@ class AudioPanel(SettingsPanel):
 		config.conf["audio"]["soundVolumeFollowsVoice"] = self.soundVolFollowCheckBox.IsChecked()
 		config.conf["audio"]["soundVolume"] = self.soundVolSlider.GetValue()
 		config.conf["audio"]["audioAwakeTime"] = self.audioAwakeTimeEdit.GetValue()
+		config.conf["audio"]["rememberPipeWireVolume"] = self.rememberPipeWireVolume.IsChecked()
 
 	def onPanelActivated(self):
 		self._onSoundVolChange(None)
@@ -4636,6 +4642,17 @@ class BrailleSettingsSubPanel(AutoSettingsMixin, SettingsPanel):
 	def getSettings(self) -> AutoSettings:
 		return self.driver
 
+	@staticmethod
+	def _selectTable(choice: wx.Choice, tables: list[brailleTables.BrailleTable], saved: str) -> int:
+		"""Show Automatic for unavailable tables. Preserve the preference until the user changes it."""
+		choice.Enable(bool(tables))
+		try:
+			selection = tables.index(brailleTables.getTable(saved)) + 1 if saved != "auto" else 0
+		except (LookupError, ValueError):
+			selection = 0
+		choice.SetSelection(selection)
+		return selection
+
 	def makeSettings(self, settingsSizer):
 		shouldDebugGui = gui._isDebug()
 		startTime = 0 if not shouldDebugGui else time.time()
@@ -4648,24 +4665,15 @@ class BrailleSettingsSubPanel(AutoSettingsMixin, SettingsPanel):
 		# Translators: The label for a setting in braille settings to select the output table (the braille table used to read braille text on the braille display).
 		outputsLabelText = _("&Output table:")
 		self.outTables = [table for table in tables if table.output]
-		self.outTableNames = [table.fileName for table in self.outTables]
-		outTableForCurLangIndex = self.outTableNames.index(
-			brailleTables.getDefaultTableForCurLang(brailleTables.TableType.OUTPUT),
-		)
-		self.outTableForCurLang = self.outTables[outTableForCurLangIndex]
+		self.outTableForCurLang = brailleTables.getConfiguredTable("auto", brailleTables.TableType.OUTPUT)
 		# Translators: An option in Braille settings to select a braille table automatically, according to the current language.
 		outTableChoices = [_("Automatic ({name})").format(name=self.outTableForCurLang.displayName)]
 		outTableChoices.extend([table.displayName for table in self.outTables])
 		self.outTableList = sHelper.addLabeledControl(outputsLabelText, wx.Choice, choices=outTableChoices)
 		self.bindHelpEvent("BrailleSettingsOutputTable", self.outTableList)
-		try:
-			if config.conf["braille"]["translationTable"] == "auto":
-				selection = 0
-			else:
-				selection = self.outTables.index(braille.handler.table) + 1
-			self.outTableList.SetSelection(selection)
-		except:  # noqa: E722
-			log.exception()
+		self._outTableSelection = self._selectTable(
+			self.outTableList, self.outTables, config.conf["braille"]["translationTable"]
+		)
 		if shouldDebugGui:
 			timePassed = time.time() - startTime
 			log.debug(
@@ -4675,24 +4683,15 @@ class BrailleSettingsSubPanel(AutoSettingsMixin, SettingsPanel):
 		# Translators: The label for a setting in braille settings to select the input table (the braille table used to type braille characters on a braille keyboard).
 		inputLabelText = _("&Input table:")
 		self.inTables = [table for table in tables if table.input]
-		self.inTableNames = [table.fileName for table in self.inTables]
-		inTableForCurLangIndex = self.inTableNames.index(
-			brailleTables.getDefaultTableForCurLang(brailleTables.TableType.INPUT),
-		)
-		self.inTableForCurLang = self.inTables[inTableForCurLangIndex]
+		self.inTableForCurLang = brailleTables.getConfiguredTable("auto", brailleTables.TableType.INPUT)
 		# Translators: An option in Braille settings to select a braille table automatically, according to the current language.
 		inTableChoices = [_("Automatic ({name})").format(name=self.inTableForCurLang.displayName)]
 		inTableChoices.extend([table.displayName for table in self.inTables])
 		self.inTableList = sHelper.addLabeledControl(inputLabelText, wx.Choice, choices=inTableChoices)
 		self.bindHelpEvent("BrailleSettingsInputTable", self.inTableList)
-		try:
-			if config.conf["braille"]["inputTable"] == "auto":
-				selection = 0
-			else:
-				selection = self.inTables.index(braille.input.handler.table) + 1
-			self.inTableList.SetSelection(selection)
-		except:  # noqa: E722
-			log.exception()
+		self._inTableSelection = self._selectTable(
+			self.inTableList, self.inTables, config.conf["braille"]["inputTable"]
+		)
 		if shouldDebugGui:
 			timePassed = time.time() - startTime
 			log.debug(
@@ -5041,16 +5040,22 @@ class BrailleSettingsSubPanel(AutoSettingsMixin, SettingsPanel):
 		config.conf["braille"]["useChineseWordSegmentation"] = (
 			self.useChineseWordSegmentationCheckBox.IsChecked()
 		)
-		if self.outTableList.GetSelection() > 0:
-			braille.handler.table = self.outTables[self.outTableList.GetSelection() - 1]
-		else:
-			braille.handler.table = self.outTableForCurLang
-			config.conf["braille"]["translationTable"] = "auto"
-		if self.inTableList.GetSelection():
-			braille.input.handler.table = self.inTables[self.inTableList.GetSelection() - 1]
-		else:
-			braille.input.handler.table = self.inTableForCurLang
-			config.conf["braille"]["inputTable"] = "auto"
+		selection = self.outTableList.GetSelection()
+		if selection != self._outTableSelection:
+			if selection > 0:
+				braille.handler.table = self.outTables[selection - 1]
+			elif self.outTables:
+				braille.handler.table = self.outTableForCurLang
+				config.conf["braille"]["translationTable"] = "auto"
+			self._outTableSelection = selection
+		selection = self.inTableList.GetSelection()
+		if selection != self._inTableSelection:
+			if selection > 0:
+				braille.input.handler.table = self.inTables[selection - 1]
+			elif self.inTables:
+				braille.input.handler.table = self.inTableForCurLang
+				config.conf["braille"]["inputTable"] = "auto"
+			self._inTableSelection = selection
 		mode = list(BrailleMode)[self.brailleModes.GetSelection()]
 		config.conf["braille"]["mode"] = mode.value
 		braille.handler.mainBuffer.clear()

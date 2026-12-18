@@ -61,6 +61,12 @@ pub extern "C" fn pwsink_init() -> c_int {
     }
 }
 
+/// Set once before opening any streams, including the output probe and pooled streams.
+#[unsafe(no_mangle)]
+pub extern "C" fn pwsink_set_restore_volume(enabled: c_int) {
+    engine::RESTORE_VOLUME.store(enabled != 0, Relaxed);
+}
+
 /// Disconnects from PipeWire and ends the library's thread, for a process that plays through
 /// another sink after all. The library is not started again: pwsink_init and pwsink_open fail with
 /// -ESHUTDOWN from then on, and a stream still open keeps time by the clock until it is closed.

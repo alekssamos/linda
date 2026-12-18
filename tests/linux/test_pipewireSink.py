@@ -420,6 +420,44 @@ EXPECTED_PROPERTIES = {
 }
 
 
+def test_rememberMixerVolumeAcrossRestarts(pipewire: PipewireFixture, tmp_path: Path):
+	"""WirePlumber can restore a mixer's change on the next launch, only when requested (#193)."""
+
+	def volume() -> float:
+		(node,) = ourNodes(pipewire)
+		assert node["info"]["props"]["state.restore-target"] is False
+		return float(pipewire.tool("wpctl", "get-volume", str(node["id"])).split()[1])
+
+	def adjust() -> float:
+		(node,) = ourNodes(pipewire)
+		pipewire.tool("wpctl", "set-volume", str(node["id"]), "0.5")
+		pipewire._waitFor(lambda: volume() == 0.5, "the mixer volume taking effect")
+		return volume()
+
+	def play(name: str, remember: bool) -> float:
+		with Steps(tmp_path / name, {"volume": adjust if name == "first" else volume}) as steps:
+			done = harness.runChild(
+				tmp_path,
+				f'import config\nconfig.conf["audio"]["rememberPipeWireVolume"] = {remember}\n'
+				+ PRELUDE
+				+ """
+stream = sink.openStream("", SPEECH, lambda: None)
+stream.write(tone(SPEECH, 0.6))
+stream.start()
+time.sleep(0.3)
+result = ask("volume")["value"]
+stream.close()
+""",
+				env={**pipewire.childEnv(), **steps.env()},
+			)
+			assertCleanThroughPipewire(done)
+			return done.value
+
+	assert play("first", True) == 0.5
+	assert play("restored", True) == 0.5
+	assert play("disabled", False) == 1.0
+
+
 def test_streamsCarryLindasPropertiesAndNeverForceTheQuantum(pipewire: PipewireFixture, tmp_path: Path):
 	"""The node is named as Linda's own, asks for a quantum of 512 without forcing it, and
 	plays to a configured device by target.object.

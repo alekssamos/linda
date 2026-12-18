@@ -94,6 +94,21 @@ When Linda runs on the host, it mirrors `wine-bridge.json` into `drive_c/Program
 - **Host-managed prefixes:** Automatic discovery reads the live `wineserver` and runner environment (`WINELOADER`, `WINESERVER`, `LD_LIBRARY_PATH`, `WINEPREFIX`), so Lutris, Heroic, Bottles, and custom Wine builds work automatically without launching a conflicting `wineserver` version.
 - **Explicit setup:** Pass `--wine-prefix` and `--wine-loader` to `linda --setup-wine`, or wrap the launcher command with `linda --wine-exec --wine-prefix <PREFIX> -- <COMMAND>`.
 
+### Bottles installed through Flatpak
+
+Close the Windows applications in the bottle before setup. Use the bottle and runner names from Bottles in place of `My Bottle` and `soda-11.0-10`.
+
+```sh
+data="$HOME/.var/app/com.usebottles.bottles/data/bottles"
+linda --setup-wine \
+  --wine-prefix "$data/bottles/My Bottle" \
+  --wine-loader "$data/runners/soda-11.0-10/bin/wine"
+```
+
+With both paths in these directories, Linda runs the selected Wine loader and its matching wineserver inside the Bottles Flatpak. You do not need a separate system Wine installation. Linda mirrors its bridge information into the bottle's `C:\ProgramData\Linda` directory without changing Flatpak permissions.
+
+Start the application again from Bottles. To remove the setup, use the same paths with `--unsetup-wine`.
+
 ## Environment Variables
 
 - `LINDA_WINE_DIR` / `LINDA_WINE_BIN_DIR`: Override the directory containing Linda's Wine PE binaries (`bin/`, `bin64/`, `bin32/`). Setting either to an empty string (`""`) disables Wine PE asset resolution.

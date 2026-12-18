@@ -8,7 +8,6 @@ from __future__ import annotations
 import bisect
 import collections
 
-import brailleTables
 import config
 import languageHandler
 import louisHelper
@@ -67,7 +66,8 @@ class Region:
 
 	def _getDefaultRegionLanguage(self) -> str:
 		"""Get the default language for a region."""
-		return louisHelper.getTableLanguage(braille.handler.table.fileName) or languageHandler.getLanguage()
+		name = braille.handler.table.fileName
+		return (name and louisHelper.getTableLanguage(name)) or languageHandler.getLanguage()
 
 	def _getLanguageAtPos(self, pos: int) -> str:
 		"""Get the language at a given position in :attr:`rawText` based on :attr:`_languageIndexes`."""
@@ -93,11 +93,13 @@ class Region:
 		textToTranslateTypeforms = self.rawTextTypeforms
 		cursorPos = self.cursorPos
 
-		translationTable = config.conf["braille"]["translationTable"].casefold()
-		if translationTable == "auto":
-			translationTable = brailleTables.getDefaultTableForCurLang(
-				brailleTables.TableType.OUTPUT,
-			).casefold()
+		translationTable = braille.handler.table.fileName.casefold()
+		if not translationTable:
+			self.brailleCells = []
+			self.brailleToRawPos = []
+			self.rawToBraillePos = [0] * len(self.rawText)
+			self.brailleCursorPos = None
+			return
 
 		if (
 			translationTable.startswith("zh")

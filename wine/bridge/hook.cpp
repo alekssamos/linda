@@ -216,9 +216,10 @@ static HWND resolve_provider_hwnd(IRawElementProviderSimple *raw) {
 	return hwnd;
 }
 
-static void fill_provider_basic(IRawElementProviderSimple *raw, linda_hook_uia_msg_t *msg) {
+/* Return the password flag so callers can also mask text supplied by the event. */
+static bool fill_provider_basic(IRawElementProviderSimple *raw, linda_hook_uia_msg_t *msg) {
 	if (!raw) {
-		return;
+		return false;
 	}
 	VARIANT v;
 	VariantInit(&v);
@@ -240,6 +241,7 @@ static void fill_provider_basic(IRawElementProviderSimple *raw, linda_hook_uia_m
 		}
 	}
 	VariantClear(&v);
+	return is_pw;
 }
 
 static LRESULT WINAPI My_UiaReturnRawElementProvider(
@@ -298,18 +300,7 @@ static HRESULT WINAPI My_UiaRaiseAutomationPropertyChangedEvent(
 		msg.win_pid = GetCurrentProcessId();
 		msg.thread_id = GetCurrentThreadId();
 		msg.prop_id = (int32_t)id;
-		fill_provider_basic(pProvider, &msg);
-
-		bool is_pw = false;
-		if (pProvider) {
-			VARIANT vpw;
-			VariantInit(&vpw);
-			if (SUCCEEDED(pProvider->GetPropertyValue(UIA_IsPasswordPropertyId, &vpw)) &&
-				vpw.vt == VT_BOOL && vpw.boolVal != VARIANT_FALSE) {
-				is_pw = true;
-			}
-			VariantClear(&vpw);
-		}
+		bool is_pw = fill_provider_basic(pProvider, &msg);
 		if (newVal.vt == VT_BSTR && newVal.bstrVal) {
 			wcsncpy(msg.str_val, newVal.bstrVal, 511);
 			msg.str_val[511] = L'\0';
@@ -394,10 +385,13 @@ static HRESULT WINAPI My_UiaRaiseNotificationEvent(
 		msg.prop_id = notificationProcessing;
 		msg.has_num = 1;
 		msg.num_val = (double)notificationKind;
-		fill_provider_basic(pProvider, &msg);
+		bool is_pw = fill_provider_basic(pProvider, &msg);
 		if (displayString && displayString[0]) {
 			wcsncpy(msg.str_val, displayString, 511);
 			msg.str_val[511] = L'\0';
+			if (is_pw) {
+				for (size_t i = 0; msg.str_val[i]; ++i) msg.str_val[i] = L'*';
+			}
 		}
 		if (pProvider) {
 			msg.provider_lres = (int64_t)LresultFromObject(IID_IRawElementProviderSimple, 0, (LPUNKNOWN)pProvider);

@@ -96,9 +96,7 @@ def _loadCppJiebaLib() -> CDLL:
 
 def _getConfiguredBrailleOutputTable() -> str:
 	tableName = config.conf["braille"]["translationTable"]
-	if tableName == "auto":
-		return brailleTables.getDefaultTableForCurLang(brailleTables.TableType.OUTPUT)
-	return tableName
+	return brailleTables.getConfiguredTable(tableName, brailleTables.TableType.OUTPUT).fileName
 
 
 def _freeCppJiebaOffsets(lib: CDLL, charPtr: POINTER(c_int)) -> None:

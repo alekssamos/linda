@@ -87,7 +87,9 @@ def _resolveTableInner(tables: list[str], base: str | None = None) -> Generator[
 		path = None
 		if base is None:
 			try:
-				registeredTable = brailleTables.getTable(table)
+				# Look up the source only. getTable would ask Liblouis to compile the table
+				# while Liblouis is resolving that very compilation.
+				registeredTable = brailleTables._tables[table]
 				path = brailleTables._tablesDirs.get(registeredTable.source)
 			except LookupError:
 				if _isDebug():
@@ -131,7 +133,8 @@ def _resolveTable(tablesList: bytes, base: bytes | None) -> int | None:
 	try:
 		paths = [p.encode(louis.fileSystemEncoding) for p in _resolveTableInner(tables, baseTable)]
 	except LookupError:
-		log.exception()
+		# Missing includes are expected while checking installed translation tables.
+		log.debugWarning("Could not resolve a Liblouis table", exc_info=True)
 		return None
 	# Terminate the list of paths
 	paths.append(None)

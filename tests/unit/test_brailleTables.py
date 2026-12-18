@@ -8,30 +8,8 @@
 import unittest  # noqa: I001
 import brailleTables
 import louisHelper
-import os.path
 
 from braille.input.constants import UNICODE_BRAILLE_START
-
-
-class TestBrailleTables(unittest.TestCase):
-	"""Tests for braille table files and their existence."""
-
-	def test_tableExistence(self):
-		"""Tests whether all defined tables exist."""
-		tables = brailleTables.listTables()
-		for table in tables:
-			with self.subTest(table=table.fileName):
-				self.assertTrue(
-					os.path.isfile(os.path.join(brailleTables.TABLES_DIR, table.fileName)),
-					msg=f"{table.displayName} table not found",
-				)
-
-	def test_renamedTableExistence(self):
-		"""Tests whether all defined renamed tables are part of the actual list of tables."""
-		tableNames = [table.fileName for table in brailleTables.listTables()]
-		for name in brailleTables.RENAMED_TABLES.values():
-			with self.subTest(name=name):
-				self.assertIn(name, tableNames)
 
 
 class TestTranslate(unittest.TestCase):

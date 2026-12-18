@@ -362,7 +362,7 @@ fn nvda_states(raw: [u32; 2], role: u32) -> u64 {
 }
 
 /// Object attributes NVDA reads from the buffer, copied as they are.
-const COPIED_ATTRIBUTES: [&str; 14] = [
+const COPIED_ATTRIBUTES: [&str; 15] = [
     "level",
     "xml-roles",
     "tag",
@@ -372,6 +372,7 @@ const COPIED_ATTRIBUTES: [&str; 14] = [
     "setsize",
     "placeholder-text",
     "roledescription",
+    "description-from",
     "current",
     "haspopup",
     "autocomplete",

@@ -452,3 +452,43 @@ result = (con.calls, executed, emulated, fakeHandler.translatedCount, modsAfterM
 	assert executed[6][2] is False
 	assert all(not ident.startswith("bk:") for ident in executed[6][3])
 	assert "br(brltty):fwinlt" in executed[6][3]
+
+
+def test_delayedCaretAfterContractedWordKeepsNextWord(tmp_path: Path):
+	"""A queued AT-SPI caret event from sending one word can arrive after the next word starts."""
+	value = _run(
+		tmp_path,
+		r"""
+import config
+import eventHandler
+import globalVars
+import speech
+import brailleTables
+from braille.input import inputHandler
+from linuxPlatform import inputHook
+
+brailleTables.initialize()
+config.conf["braille"]["inputTable"] = "en-ueb-g2.ctb"
+handler = inputHandler.BrailleInputHandler()
+focus = globalVars.focusObject = types.SimpleNamespace(
+	_hasNavigableText=True, treeInterceptor=None, isProtected=False,
+)
+now = 10.0
+inputHandler.time = types.SimpleNamespace(time=lambda: now, monotonic=lambda: now)
+inputHook.sendChars = lambda chars: True
+eventHandler.queueEvent = lambda *args, **kwargs: None
+speech._suppressSpeakTypedCharacters = lambda count: None
+handler._reportUntranslated = lambda pos: None
+handler.input(34)
+handler.input(0)
+handler.input(63)
+now += 0.05
+handler.handleCaretMove(focus)
+pending = bool(handler.bufferBraille)
+now += 1
+handler.handleCaretMove(focus)
+result = [pending, bool(handler.bufferBraille)]
+brailleTables.terminate()
+""",
+	)
+	assert value == [True, False]

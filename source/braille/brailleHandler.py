@@ -25,7 +25,6 @@ import gui
 import hwIo
 import inputCore
 import keyboardHandler
-import louisHelper
 import queueHandler
 import wx
 from config.configFlags import (
@@ -111,8 +110,9 @@ class BrailleHandler(baseObject.AutoPropertyObject):
 	"""
 
 	def __init__(self):
-		louisHelper.initialize()
-		self._table: brailleTables.BrailleTable = brailleTables.getTable(FALLBACK_TABLE)
+		self._table: brailleTables.BrailleTable = brailleTables.getConfiguredTable(
+			FALLBACK_TABLE, brailleTables.TableType.OUTPUT
+		)
 		self.display: BrailleDisplayDriver | None = None
 		self._displayDimensions: DisplayDimensions = DisplayDimensions(1, 0)
 		"""
@@ -183,7 +183,6 @@ class BrailleHandler(baseObject.AutoPropertyObject):
 		if self.ackTimerHandle:
 			self.ackTimerHandle.close()
 			self.ackTimerHandle = None
-		louisHelper.terminate()
 
 	def _clearAll(self) -> None:
 		"""Clear the braille buffers and update the braille display."""
@@ -980,18 +979,7 @@ class BrailleHandler(baseObject.AutoPropertyObject):
 		newTableName = brailleTables.RENAMED_TABLES.get(tableName)
 		if newTableName:
 			tableName = config.conf["braille"]["translationTable"] = newTableName
-		if config.conf["braille"]["translationTable"] == "auto":
-			table = brailleTables.getDefaultTableForCurLang(brailleTables.TableType.OUTPUT)
-		else:
-			table = tableName
-		if tableName != self._table.fileName:
-			try:
-				self._table = brailleTables.getTable(table)
-			except LookupError:
-				log.error(
-					f"Invalid translation table ({tableName}), falling back to default ({FALLBACK_TABLE}).",
-				)
-				self._table = brailleTables.getTable(FALLBACK_TABLE)
+		self._table = brailleTables.getConfiguredTable(tableName, brailleTables.TableType.OUTPUT)
 
 	def handleDisplayUnavailable(self):
 		"""Called when the braille display becomes unavailable.

@@ -1250,6 +1250,16 @@ HRESULT STDMETHODCALLTYPE UiaChildProvider::get_DocumentRange(ITextRangeProvider
 
 static UiaRootProvider *g_root = nullptr;
 
+// A worker thread has neither a focus window nor an active window (#204).
+static DWORD WINAPI notify_without_window(void *) {
+	BSTR text = SysAllocString(L"Inventory updated");
+	BSTR activity = SysAllocString(L"Inventory");
+	UiaRaiseNotificationEvent(nullptr, NotificationKind_Other, NotificationProcessing_All, text, activity);
+	SysFreeString(activity);
+	SysFreeString(text);
+	return 0;
+}
+
 static LRESULT CALLBACK uia_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	if (msg == WM_GETOBJECT && (LONG)lp == UiaRootObjectId) {
 		if (!g_root) g_root = new UiaRootProvider(hwnd);
@@ -1257,6 +1267,11 @@ static LRESULT CALLBACK uia_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 	}
 	if (msg == WM_KEYDOWN && (wp == VK_SPACE || wp == VK_RETURN)) {
 		if (g_root && g_root->child_) g_root->child_->Toggle();
+		return 0;
+	}
+	if (msg == WM_KEYDOWN && wp == VK_F3) {
+		HANDLE worker = CreateThread(nullptr, 0, notify_without_window, nullptr, 0, nullptr);
+		if (worker) CloseHandle(worker);
 		return 0;
 	}
 	if (msg == WM_KEYDOWN && wp == VK_F2) {
@@ -2886,6 +2901,11 @@ def test_customUiaProviderAndEvents(
 		time.sleep(0.1)
 	else:
 		raise AssertionError(f"Expected structureChange and ExpandNodeRenamed nameChange, got {evs!r}")
+
+	# A notification can carry its own display string without a resolvable UIA object.
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.press("F3")
+	wineRig.desktop.expect("Inventory updated", since=mark)
 
 	wineRig.finishClean()
 

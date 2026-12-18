@@ -828,6 +828,17 @@ static void CALLBACK win_event_proc(
 	}
 }
 
+static void set_hook_source(bridge_snapshot_t *snap, uint32_t win_pid, uint32_t thread_id) {
+	snap->win_pid = win_pid;
+	snap->thread_id = thread_id;
+	bridge_proc_info_t pinfo;
+	if (bridge_get_proc_info(win_pid, &pinfo)) {
+		snprintf(snap->exe_name, sizeof(snap->exe_name), "%s", pinfo.exe_name);
+		snprintf(snap->arch, sizeof(snap->arch), "%s", pinfo.arch);
+		snap->linux_pid = pinfo.linux_pid;
+	}
+}
+
 void bridge_build_menu_snapshot(const linda_hook_menu_msg_t *msg, const char *id, bridge_snapshot_t *snap) {
 	if (!msg || !snap) {
 		return;
@@ -835,14 +846,7 @@ void bridge_build_menu_snapshot(const linda_hook_menu_msg_t *msg, const char *id
 	HWND hwnd = (HWND)(uintptr_t)msg->hwnd;
 	bridge_snapshot_init(snap, hwnd, id);
 	snprintf(snap->api, sizeof(snap->api), "%s", "win32");
-	snap->win_pid = msg->win_pid;
-	snap->thread_id = msg->thread_id;
-	bridge_proc_info_t pinfo;
-	if (bridge_get_proc_info(msg->win_pid, &pinfo)) {
-		snprintf(snap->exe_name, sizeof(snap->exe_name), "%s", pinfo.exe_name);
-		snprintf(snap->arch, sizeof(snap->arch), "%s", pinfo.arch);
-		snap->linux_pid = pinfo.linux_pid;
-	}
+	set_hook_source(snap, msg->win_pid, msg->thread_id);
 	if (msg->flags & LINDA_MENU_FLAG_SEPARATOR) {
 		snprintf(snap->role, sizeof(snap->role), "%s", "SEPARATOR");
 	} else if (msg->flags & LINDA_MENU_FLAG_RADIO) {
@@ -985,7 +989,19 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 			const char *kind = (msg->uia_event_id == 20024) ? "liveRegion" : "selectionChange";
 			browse_bridge_on_uia_event(hwnd, msg->uia_event_id, msg->prop_id, NULL);
 			bridge_snapshot_t snap;
-			if (resolve_hook_uia_target(hwnd, msg, &snap)) {
+			bool got = resolve_hook_uia_target(hwnd, msg, &snap);
+			if (!got && msg->uia_event_id == 20024 && msg->has_num && msg->str_val[0] && msg->win_pid) {
+				/* UiaRaiseNotificationEvent can have text but no window or usable provider.
+				 * Give each notification its own ID so queued events cannot replace one another. */
+				bridge_snapshot_init(&snap, hwnd, NULL);
+				char seq[20];
+				bridge_fmt_hex64(seq, sizeof(seq), snap.snapshot_gen);
+				snprintf(snap.id, sizeof(snap.id), "notification:%s", seq);
+				snprintf(snap.api, sizeof(snap.api), "%s", "uia");
+				set_hook_source(&snap, msg->win_pid, msg->thread_id);
+				got = true;
+			}
+			if (got) {
 				if (msg->name[0] && !snap.has_name) {
 					wcsncpy(snap.name, msg->name, BRIDGE_NAME_MAX - 1);
 					snap.name[BRIDGE_NAME_MAX - 1] = L'\0';
@@ -994,8 +1010,8 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 				}
 				if (msg->uia_event_id == 20024) {
 					if (msg->has_num) {
-						if (msg->prop_id == 1 /* ImportantAll */ ||
-							msg->prop_id == 2 /* ImportantMostRecent */) {
+						if (msg->prop_id == 0 /* ImportantAll */ ||
+							msg->prop_id == 1 /* ImportantMostRecent */) {
 							snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "assertive");
 						} else if (!snap.live_politeness[0]) {
 							snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "polite");

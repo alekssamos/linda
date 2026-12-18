@@ -408,6 +408,28 @@ class TestChromium:
 		step(session, "Tab", "Note edit multi line type a note blank")
 		step(session, "Escape", "Browse mode")
 
+	def test_ariaDescriptionInBrowseMode(self, session: Session):
+		"""Line reading reports aria-description but leaves a title tooltip for focus (#215)."""
+		page = session.directory / "descriptions.html"
+		page.write_text(
+			"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Control descriptions</title></head><body>
+<h1>Descriptions</h1>
+<p><button aria-description="opens the help panel">Help</button></p>
+<p><a href="other.html" aria-description="external site">Partner link</a></p>
+<p><input type="range" aria-label="Volume" aria-description="from 0 to 100"></p>
+<p><button title="tooltip only">Tooltip button</button></p>
+</body></html>
+""",
+			encoding="utf-8",
+		)
+		openAddress(session, page.as_uri(), "heading level 1 Descriptions")
+		step(session, "ctrl+Home", "heading level 1 Descriptions")
+		step(session, "Down", "button opens the help panel Help")
+		step(session, "Down", "link external site Partner link")
+		step(session, "Down", "Volume slider from 0 to 100 50")
+		step(session, "Down", "button Tooltip button")
+
 	def test_samePageLinksInChromium(self, session: Session):
 		"""Links to the current document are announced as 'same page' while other-page links are not
 		(#184)."""

@@ -57,6 +57,8 @@ const PW_TYPE_INTERFACE_NODE: &[u8] = b"PipeWire:Interface:Node\0";
 
 /// The gain every stream is multiplied by, as f32 bits.
 pub(crate) static PROCESS_GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// Whether WirePlumber may save and restore mixer volume and mute for Linda's streams.
+pub(crate) static RESTORE_VOLUME: AtomicBool = AtomicBool::new(false);
 /// Frames taken by the graph, over every stream since the library was loaded.
 pub(crate) static DELIVERED: AtomicU64 = AtomicU64::new(0);
 
@@ -816,9 +818,9 @@ unsafe fn set(props: *mut pws::pw_properties, key: &std::ffi::CStr, value: &std:
 }
 
 /// The properties of every stream. The names are Linda's own and no other program's, since
-/// WirePlumber keys what it remembers about a stream by them. Nothing of Linda's is
-/// remembered or restored, so that a volume or a target set for it in a mixer never outlives the
-/// process and nothing stored from elsewhere is applied to it. node.latency asks for a quantum of
+/// WirePlumber keys what it remembers about a stream by them. Mixer settings are opt-in so a
+/// muted stream cannot silence the next start by default. Linda always chooses the target.
+/// node.latency asks for a quantum of
 /// 512 where the graph's is free, and cannot force one: Linda never sets the quantum, the
 /// rate, a volume or a mute, on its own node or any other.
 unsafe fn stream_properties(target: &Option<CString>) -> *mut pws::pw_properties {
@@ -835,7 +837,14 @@ unsafe fn stream_properties(target: &Option<CString>) -> *mut pws::pw_properties
             (c"node.name", c"linda"),
             (c"node.description", c"Linda"),
             (c"node.latency", c"512/48000"),
-            (c"state.restore-props", c"false"),
+            (
+                c"state.restore-props",
+                if RESTORE_VOLUME.load(Relaxed) {
+                    c"true"
+                } else {
+                    c"false"
+                },
+            ),
             (c"state.restore-target", c"false"),
         ] {
             set(props, key, value);

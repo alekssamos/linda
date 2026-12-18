@@ -21,20 +21,26 @@ from inputChild import BRAILLE_DOWN, BRAILLE_UP, OBJECTS, PRELUDE
 ICU_DIRECTORY = os.environ.get("LINDA_ICU_LIB_DIR")
 #: The file name of liblouis, which linuxPlatform.bootstrap has louis load before anything else.
 LIBLOUIS = "liblouis.so"
+#: Linda's MathCAT binding loads the library at import. Allow only the configured build.
+MATHCAT_LIBRARY = os.environ.get("LINDA_MATHCAT_LIB")
+if MATHCAT_LIBRARY is None and (libDir := os.environ.get("LINDA_LIB_DIR")):
+	MATHCAT_LIBRARY = os.path.join(libDir, "liblinda_mathcat.so")
 
 
 def isExpectedLibrary(reach: str) -> bool:
 	if not reach.startswith("ctypes.dlopen "):
 		return False
 	path = reach.removeprefix("ctypes.dlopen ")
-	return os.path.basename(path) == LIBLOUIS or bool(
-		ICU_DIRECTORY and os.path.dirname(path) == ICU_DIRECTORY
+	return (
+		os.path.basename(path) == LIBLOUIS
+		or path == MATHCAT_LIBRARY
+		or bool(ICU_DIRECTORY and os.path.dirname(path) == ICU_DIRECTORY)
 	)
 
 
 def reachedPastTheProcess(done: harness.ChildResult) -> list[str]:
 	"""What the run reached past its process, from the harness's record of it from the child's start:
-	device and system files, sockets, native libraries other than ICU and liblouis, and child
+	device and system files, sockets, native libraries other than ICU, liblouis and MathCAT, and child
 	processes."""
 	return [reach for reach in done.reached if not isExpectedLibrary(reach)]
 

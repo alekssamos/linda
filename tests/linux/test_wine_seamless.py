@@ -1220,6 +1220,82 @@ def test_setupWineIdempotencyAndServiceAutoStart(
 # ---------------------------------------------------------------------------
 # Custom WINELOADER & pressure-vessel Container Simulation
 # ---------------------------------------------------------------------------
+def test_bottlesFlatpakSetupWithSandboxOnlyRunner(tmp_path: Path) -> None:
+	"""Run real Wine behind a stand-in Flatpak launcher. Neither runner works on the host."""
+	home = tmp_path / "home"
+	data = home / ".var/app/com.usebottles.bottles/data/bottles"
+	prefix = data / "bottles" / "Test bottle"
+	binDir = data / "runners" / "Test runner" / "bin"
+	binDir.mkdir(parents=True)
+	prefix.mkdir(parents=True)
+	bridge = tmp_path / "wine-bridge.json"
+	bridge.write_text("{}")
+	env = {
+		**WINE_ENV_DEFAULTS,
+		"HOME": str(home),
+		"XDG_STATE_HOME": str(tmp_path / "state"),
+		"LINDA_WINE_BRIDGE_INFO": str(bridge),
+		"PATH": f"{tmp_path}:{os.environ['PATH']}",
+	}
+	for name in ("wine", "wineserver"):
+		loader = binDir / name
+		loader.write_text(
+			"#!/bin/sh\n"
+			'[ "$FLATPAK_ID" = com.usebottles.bottles ] || exit 99\n'
+			"unset WINELOADER WINESERVER\n"
+			f'exec {name} "$@"\n',
+		)
+		loader.chmod(0o755)
+	flatpak = tmp_path / "flatpak"
+	flatpak.write_text(
+		r"""#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+assert args.pop(0) == "run"
+command = None
+for name in ("WINEPREFIX", "WINELOADER", "WINESERVER"):
+	os.environ.pop(name, None)
+while args[0].startswith("--"):
+	option = args.pop(0)
+	if option.startswith("--env="):
+		key, value = option[6:].split("=", 1)
+		os.environ[key] = value
+	else:
+		assert option.startswith("--command=")
+		command = option[10:]
+os.environ["FLATPAK_ID"] = args.pop(0)
+if "regedit" in args:
+	# The sandbox sees the prefix, but not the host's /tmp.
+	reg = args[-1]
+	assert reg.startswith("C:\\")
+	assert (Path(os.environ["WINEPREFIX"]) / "drive_c" / reg[3:]).is_file()
+os.execvp(command, [command, *args])
+""",
+	)
+	flatpak.chmod(0o755)
+	options = ["--wine-prefix", str(prefix), "--wine-loader", str(binDir / "wine"), "--json"]
+	try:
+		setup = _runCli(["--setup-wine", *options], env=env, timeout=180)
+		assert setup.returncode == 0, (setup.stdout, setup.stderr)
+		assert json.loads(setup.stdout)["servicesUpdated"]
+		systemReg = prefix / "system.reg"
+		assert "LindaWineBridge" in systemReg.read_text()
+		assert (prefix / "drive_c/ProgramData/Linda/wine-bridge.json").read_bytes() == bridge.read_bytes()
+		repeat = _runCli(["--setup-wine", *options], env=env)
+		assert repeat.returncode == 0, (repeat.stdout, repeat.stderr)
+		assert not json.loads(repeat.stdout)["servicesUpdated"]
+		remove = _runCli(["--unsetup-wine", *options], env=env)
+		assert remove.returncode == 0, (remove.stdout, remove.stderr)
+		assert json.loads(remove.stdout)["removedServices"]
+		assert "LindaWineBridge" not in systemReg.read_text()
+		assert not list((prefix / "drive_c").glob("linda-wine-*.reg"))
+	finally:
+		_killWineserver(prefix, env)
+
+
 def test_customRunnerAndPressureVesselContainerSimulation(
 	tmp_path: Path,
 	seamlessApps: SeamlessApps,
