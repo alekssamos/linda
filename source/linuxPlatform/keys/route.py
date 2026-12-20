@@ -39,6 +39,15 @@ from . import VIRTUAL_KEYBOARD, CaptureMode, GestureKey, KeyEvent, KeySource, ke
 #: The routes the configuration names: the helper when it admits NVDA, and the X display otherwise; the
 #: X display alone.
 ROUTES = ("auto", "x11")
+#: What the route asks the helper for. The helper grants those it knows, so this never has to change
+#: as it learns more.
+FEATURES = (
+	keydClient.FEATURE_WAIT
+	| keydClient.FEATURE_TYPING
+	| keydClient.FEATURE_LATE_PASS
+	| keydClient.FEATURE_VIRTUAL_SEEN
+	| keydClient.FEATURE_CONTROLLER
+)
 #: Seconds between looks for the helper while it is not in use and may be.
 RETRY_INTERVAL = 2.0
 #: Seconds the route's own thread waits for the helper's answer: beyond the five the helper allows
@@ -314,16 +323,27 @@ class RoutedKeySource:
 		if (source := self._sender()) is not None:
 			source.inject(vkCode, scanCode, extended, isUp)
 
+	def _typer(self) -> KeySource | None:
+		"""The source a key typed by the computer controlling this one goes out through: the kernel
+		source where the helper holds the keyboard and can type, so that the key comes back to NVDA as
+		any key does and NVDA's grabs take it, as on Windows the hook has a key another program sends;
+		the X source otherwise."""
+		kernel = self._kernel
+		if (
+			kernel is not None
+			and getattr(kernel, "canType", False)
+			and (self._isKernel or (self._gamescope and getattr(kernel, "isVirtualReady", False)))
+		):
+			return kernel
+		return self._x
+
 	def typeKey(self, vkCode: int, extended: bool, isUp: bool, scanCode: int | None = None) -> None:
-		if (source := self._sender()) is not None:
+		if (source := self._typer()) is not None:
 			source.typeKey(vkCode, extended, isUp, scanCode)
 
 	def releaseTypedKeys(self) -> None:
-		if self._gamescope:
-			for source in self._both():
-				source.releaseTypedKeys()
-			return
-		if (source := self._sender()) is not None:
+		# Both sources: a key typed while the route was on one may outlive the switch to the other.
+		for source in self._both():
 			source.releaseTypedKeys()
 
 	def keyState(self, vkCode: int) -> int:
@@ -430,12 +450,7 @@ class RoutedKeySource:
 
 		:raise keydClient.Refused: When the helper does not admit NVDA.
 		"""
-		features = keydClient.FEATURE_WAIT | keydClient.FEATURE_CONTROLLER
-		if self._gamescope:
-			features |= (
-				keydClient.FEATURE_TYPING | keydClient.FEATURE_LATE_PASS | keydClient.FEATURE_VIRTUAL_SEEN
-			)
-		return keydClient.connect(self._socketPath, wait, features)
+		return keydClient.connect(self._socketPath, wait, FEATURES)
 
 	def _refused(self, error: keydClient.Refused) -> None:
 		"""The helper did not admit NVDA. The X display has the keys meanwhile and the log says why; only

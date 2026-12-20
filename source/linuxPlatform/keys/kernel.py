@@ -440,7 +440,12 @@ class KernelKeySource:
 		self._onHeld = onHeld
 		self._x = xSource
 		self._gamescope = gamescope
-		self._useHelperTyping = environment is not None or gamescope
+		# The helper's virtual keyboard also carries keyboard input from Remote Access on the X route:
+		# a key typed with TYPE_DECIDE comes back to NVDA as any key does, and its grabs take it, where
+		# a key sent through XTEST would be another program's for a window manager's grab first.
+		self._useHelperTyping = (
+			environment is not None or gamescope or bool(welcome.features & keydClient.FEATURE_TYPING)
+		)
 		self._virtualReady = False
 		self._canWait = bool(welcome.features & keydClient.FEATURE_WAIT)
 		self._canController = bool(welcome.features & keydClient.FEATURE_CONTROLLER)
@@ -501,10 +506,12 @@ class KernelKeySource:
 		#: Sequence number: the press, released while the helper may still say it passed it on.
 		self._released: dict[int, _Press] = {}
 		#: Key code: the press of each Alt or Super kept under the NVDA key and still held, which goes
-		#: down in the X display, or with an environment by LATE_PASS on the helper's virtual keyboard,
-		#: before a key passed on with it; and the key codes of those that have.
+		#: down in the X display, or with the helper typing by LATE_PASS on its virtual keyboard,
+		#: before a key passed on with it; and the key codes of those that have, and of those put down
+		#: through the X display, which its release goes through too.
 		self._keptModifiers: dict[int, _Press] = {}
 		self._modifiersPutDown: set[int] = set()
+		self._modifiersPutDownX: set[int] = set()
 		#: Presses whose verdict the helper has not had, in the order they came.
 		self._pending: deque[_Press] = deque()
 		#: Key code: the press of each NVDA key down that was not passed on, which makes every press
@@ -549,8 +556,8 @@ class KernelKeySource:
 		self._locksHeard = False
 		#: The GOODBYE_ reason the helper gave as it ended the connection, if it did.
 		self.lostReason: int | None = None
-		#: Typing, with an environment and FEATURE_TYPING, all on the thread that answers keys: the last
-		#: TYPE's tag, and each TYPE not yet answered by its tag.
+		#: Typing, with FEATURE_TYPING, all on the thread that answers keys: the last TYPE's tag, and
+		#: each TYPE not yet answered by its tag.
 		self._typeTag = 0
 		self._typing: dict[int, _Typed] = {}
 		#: Key code: (its virtual-key code, the TYPE mode, the press's tag) of each key typed down and not
@@ -876,8 +883,9 @@ class KernelKeySource:
 
 	@property
 	def canType(self) -> bool:
-		"""Whether keys sent go out on the helper's virtual keyboard: with an environment or under
-		gamescope (where XTEST is ignored), once the helper granted FEATURE_TYPING."""
+		"""Whether keys sent go out on the helper's virtual keyboard: once the helper granted
+		FEATURE_TYPING, with an environment, under gamescope (where XTEST is ignored) or on the X route,
+		where Remote Access's typed keys go through the helper so that NVDA's grabs can take them."""
 		return (
 			self._useHelperTyping
 			and bool(self._welcome.features & keydClient.FEATURE_TYPING)
@@ -1470,20 +1478,26 @@ class KernelKeySource:
 	def _putDownKeptModifiers(self, waiting: _Press | None = None) -> None:
 		"""Put down in the X display, before a key passed on reaches it, each Alt or Super kept under the
 		NVDA key and still held, so that the key comes with it as the user typed it, as on the X route,
-		where a grab keeps a key from the application and not from the X server's state. With an
-		environment there is no X display: the helper puts them on its virtual keyboard just before
-		waiting, the press about to be passed."""
+		where a grab keeps a key from the application and not from the X server's state. Where the
+		helper grants LATE_PASS, or with an environment or under gamescope, which have no X display
+		to put them down through, the helper puts them on its virtual keyboard just before waiting,
+		the press about to be passed."""
 		codes = [
 			code
 			for code, press in self._keptModifiers.items()
 			if code not in self._modifiersPutDown and self._presses.get(code) is press
 		]
-		if self._useHelperTyping:
+		if (
+			self._environment is not None
+			or self._gamescope
+			or (self._useHelperTyping and self._welcome.features & keydClient.FEATURE_LATE_PASS)
+		):
 			if codes and waiting is not None:
 				self._latePass(codes, waiting)
 			return
 		if codes and self._sendToX(codes, False):
 			self._modifiersPutDown.update(codes)
+			self._modifiersPutDownX.update(codes)
 
 	def _latePass(self, codes: list[int], waiting: _Press) -> None:
 		"""Send LATE_PASS for each kept modifier of codes that the helper can put out just before waiting,
@@ -2335,7 +2349,8 @@ class KernelKeySource:
 				if self._environment is not None and not press.passed:
 					# Late-passed, its release reaches the compositor, which may commit Alt+Tab's switch on it.
 					self._passedUp(press, now)
-				if not self._useHelperTyping:
+				if press.keycode in self._modifiersPutDownX:
+					self._modifiersPutDownX.discard(press.keycode)
 					self._sendToX([press.keycode], True)
 		self._remember(press, now)
 

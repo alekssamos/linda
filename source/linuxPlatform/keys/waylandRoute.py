@@ -24,21 +24,12 @@ from typing import TYPE_CHECKING
 from logHandler import log
 
 from . import VIRTUAL_KEYBOARD, CaptureMode, KeySource, deliveryWatch, keydClient
-from .route import RoutedKeySource
+from .route import FEATURES, RoutedKeySource
 from .waylandEnvironment import WaylandEnvironment
 
 if TYPE_CHECKING:
 	from .desktopLayout import LayoutSnapshot
 
-#: What the route asks the helper for. The helper grants those it knows, so this never has to change
-#: as it learns more.
-FEATURES = (
-	keydClient.FEATURE_WAIT
-	| keydClient.FEATURE_TYPING
-	| keydClient.FEATURE_LATE_PASS
-	| keydClient.FEATURE_VIRTUAL_SEEN
-	| keydClient.FEATURE_CONTROLLER
-)
 #: Losses of the helper within LOSS_SPAN seconds after which NVDA says the helper keeps stopping, and
 #: no more of them until the losses thin out again.
 LOSSES_TOO_MANY = 3
@@ -509,6 +500,9 @@ class WaylandRoute(RoutedKeySource):
 		if kernel is not None and self._isKernel and getattr(kernel, "canType", False):
 			return kernel
 		return None
+
+	def _typer(self) -> KeySource | None:
+		return self._sender()
 
 	@property
 	def canSend(self) -> bool:
