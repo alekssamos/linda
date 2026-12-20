@@ -38,6 +38,7 @@ _EVENT_NAME_MAP = {
 	"textInsert": "textInsert",
 	"textRemove": "textRemove",
 	"liveRegion": "liveRegionChange",
+	"notification": "UIA_notification",
 	"alert": "alert",
 	"show": "show",
 	"documentLoadComplete": "documentLoadComplete",
@@ -884,7 +885,7 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 
 	from . import arbitrator
 
-	if kind in ("alert", "liveRegion"):
+	if kind in ("alert", "liveRegion", "notification"):
 		if not arbitrator.shouldAcceptWineEvent(session.sessionId, kind, snap):
 			return
 	else:
@@ -917,7 +918,17 @@ def _onA11yEvent(session: WineSession, method: str, params: dict[str, Any]) -> N
 			_batchCoalescedKeys.add((session.sessionId, objId, kind))
 			if eventHandler.isPendingEvents(nvdaEvent, obj):
 				return
-		eventHandler.queueEvent(nvdaEvent, obj)
+		if kind == "notification" and snap is not None:
+			# Preserve each message even if the same provider sends another before dispatch.
+			eventHandler.queueEvent(
+				nvdaEvent,
+				obj,
+				notificationKind=snap.get("notificationKind"),
+				notificationProcessing=snap.get("notificationProcessing"),
+				displayString=snap.get("liveText"),
+			)
+		else:
+			eventHandler.queueEvent(nvdaEvent, obj)
 
 
 def _onVbufAllocShmRequest(

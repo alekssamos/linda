@@ -78,6 +78,8 @@ pub enum Field {
     LinkUri,
     /// The language the object's text is in, which a page gives with lang.
     Locale,
+    /// Chromium exposes the page language as a Text attribute, even on static text leaves.
+    TextLanguage,
     /// How many actions it has, for one that may be clickable without its role saying so.
     Actions,
     /// The name of its first action, which GetActions gives only translated.
@@ -251,6 +253,12 @@ pub struct Obj {
 }
 
 impl Obj {
+    pub fn language(&self) -> Option<&str> {
+        self.locale
+            .as_deref()
+            .and_then(crate::chromium::page_language)
+    }
+
     pub fn attr(&self, k: &str) -> Option<&str> {
         self.attributes
             .iter()
@@ -310,6 +318,7 @@ type Reply = (u64, zbus::Result<Message>, Duration);
 
 pub struct Walk {
     client: Rc<Client>,
+    pub chromium: bool,
     pub objs: HashMap<String, Obj>,
     outer: Option<Outer>,
     heap: BinaryHeap<Reverse<(Key, Field, Rc<str>)>>,
@@ -361,6 +370,7 @@ impl Walk {
     ) -> Self {
         Walk {
             client,
+            chromium: false,
             objs: HashMap::new(),
             outer,
             heap: BinaryHeap::new(),
@@ -906,12 +916,20 @@ impl Walk {
             if i & iface_bit(IFACE_TEXT) != 0 {
                 push(Field::Text);
             }
-            if o.queued & bit(Field::Locale) == 0
+            // GetTree can supply Locale already. In Chromium that is usually the process
+            // locale, so still ask the Text interface for the language of this object's text.
+            let language = if self.chromium {
+                Field::TextLanguage
+            } else {
+                Field::Locale
+            };
+            if o.queued & bit(language) == 0
+                && o.language().is_none()
                 && o.text
                     .as_deref()
                     .is_some_and(|t| t.chars().any(|c| c != '\u{fffc}' && !c.is_whitespace()))
             {
-                push(Field::Locale);
+                push(language);
             }
             if i & iface_bit(IFACE_ACTION) != 0
                 && o.known(Field::Role)
@@ -1091,6 +1109,11 @@ fn issue(client: Rc<Client>, id: u64, path: Rc<str>, f: Field) -> LocalBoxFuture
                     .call(p, IFACE_PROPERTIES, "Get", &(IFACE_ACCESSIBLE, "Locale"))
                     .await
             }
+            Field::TextLanguage => {
+                client
+                    .call(p, IFACE_TEXT, "GetDefaultAttributes", &())
+                    .await
+            }
             Field::Actions => {
                 client
                     .call(p, IFACE_PROPERTIES, "Get", &(IFACE_ACTION, "NActions"))
@@ -1196,6 +1219,13 @@ fn decode_into(o: &mut Obj, f: Field, msg: &Message) -> zbus::Result<()> {
         Field::Relations => relations(o, msg)?,
         Field::LinkUri => o.link_uri = Some(decode::string(msg)?),
         Field::Locale => o.locale = Some(decode::string_property(msg)?),
+        Field::TextLanguage => {
+            let body = msg.body();
+            let attrs: HashMap<&str, &str> = body.deserialize()?;
+            if let Some(language) = attrs.get("language") {
+                o.locale = Some((*language).to_owned());
+            }
+        }
         Field::Actions => o.n_actions = Some(number_property(msg)? as i32),
         Field::ActionName => o.action = Some(decode::string(msg)?),
         Field::Size | Field::Tree => {}

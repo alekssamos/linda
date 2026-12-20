@@ -1,37 +1,72 @@
 # Contributing to Linda
 
-Issues and pull requests are both welcome, large ones included.
+People use the code on `main` as their everyday screen reader. A useful contribution can be a short set of steps that reproduces a problem, a test on a desktop we don't have, a correction to the instructions or a code change.
 
-## Reporting a problem
+## Before you start
 
-Say what you did, what Linda said, and what you expected. It helps to name:
+Search [open and closed issues](https://github.com/getlinda/linda/issues?q=is%3Aissue), [pull requests](https://github.com/getlinda/linda/pulls?q=is%3Apr) and [branches](https://github.com/getlinda/linda/branches). Check the latest `main`. If someone is working on the same thing, ask in that discussion where you can help. A branch name alone won't tell you whether the work is still active.
 
-* your distribution and desktop, and whether the session is X11 or Wayland;
-* the commit of Linda you run;
-* the program, and its version if it matters.
+**Small, focused fixes are welcome directly.** Examples include a wrong command in the README, a reproducible bug in a control or a regression test for an existing issue.
 
-A log helps too. It is at `~/.local/state/linda/nvda.log`.
+**For larger changes, agree on the approach with a maintainer before you start coding.** We coordinate these areas in advance.
 
-**Read a log before you share it.** At the default logging level it holds neither what you typed nor what Linda said. With the level set to "input/output" or "debug", in the General settings or with `--debug-logging`, it records everything Linda speaks, as NVDA does on Windows. That includes each character you type, because typing echo is speech, and everything Linda reads to you: pages, messages, file names. Passwords typed into password fields are spoken as "star" and are not in it. A debug log is often what finds a fault, so it is welcome, but look through it first, or send it privately.
+* Distribution packages, installers, package repositories and updates.
+* Build infrastructure, CI and release workflows.
+* Changes to the architecture or the way Linux support fits into NVDA.
+* Substantial changes to code shared with upstream NVDA.
 
-## Testing
+For native packages, [join the packaging discussion in #232](https://github.com/getlinda/linda/issues/232). The maintainers are already working on this. We especially need people who can test installation, speech, keyboard access, braille, upgrades and removal on their own distributions.
 
-Reports from real machines are worth a lot, from Wayland sessions above all: GNOME 49 and later, KDE Plasma 6.5 and later and sway have so far been tested only in virtual machines.
+For other large changes, use an existing issue or [open one](https://github.com/getlinda/linda/issues/new). Explain the problem, who it affects, what you would change and how you would test it. Wait for a maintainer to agree on the scope. Opening an issue alone doesn't reserve the work. We may close a PR that duplicates ongoing work or takes the project in a direction we haven't agreed to maintain.
 
-## Sending a change
+## Report a problem
 
-* The project moves fast. Rebase on main just before you open a pull request, and check that main does not already fix what you are fixing.
-* For something large, open an issue first, so that two people do not build the same thing.
-* Keep shared NVDA files clean and focused, and put Linux platform code under `source/linuxPlatform/`.
-* Include a test where one is possible. Tests run inside a sandbox, so they cannot disturb your own desktop or screen reader. They run against a Meson build directory; [AGENTS.md](./AGENTS.md) gives the one-time `meson setup` command for the dev shell. Then:
+[Open a Linda issue](https://github.com/getlinda/linda/issues/new) and include as many of these details as you can.
 
-  ```
-  nix develop . -c meson compile -C build
-  nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_X.py'
-  ```
+* What you did, starting from a point somebody else can reproduce.
+* What Linda said or did, and what you expected instead. For speech issues, a short example of the exact announcement helps.
+* The application and its version, your distribution and desktop versions, and whether you use X11 or Wayland. Run `linda --session-report` if you're unsure.
+* How you installed Linda, its version or commit if known, and the last working version if this is a regression.
 
-* Follow NVDA's style: tabs for indentation, and `ruff format .` and `ruff check .` clean.
-* Linda's own code writes nothing a person types to a log, at any level: no key names, key codes or characters. What NVDA's speech log records at the debug levels is the one exception, and it is left as NVDA has it.
-* Main is what people run as their screen reader, so every change goes through the same checks before it lands.
+For a keyboard problem, mention your layout and which key you use as the Linda key. For braille, include the display, driver and table. Use invented text in examples.
 
-Linda is distributed under NVDA's licence, in [copying.txt](./copying.txt), and so is a change you send.
+**Read any log before sharing it.** Linda normally writes to `~/.local/state/linda/nvda.log`. At the default log level it records neither keystrokes nor speech. At input/output or debug level, including with `--debug-logging`, NVDA's speech log can contain text from documents, messages, file names and characters spoken by typing echo. Reproduce the problem with harmless data and share only the relevant, redacted lines. If you can't share a log safely, describe the problem without it.
+
+## Prepare a change
+
+* Start from current `main` and rebase just before opening the PR. Check whether the problem still occurs.
+* Give each PR one purpose. If a packaging test uncovers a browser bug, send the browser fix separately so we can test and review it on its own.
+* Keep Linux platform code in [source/linuxPlatform](source/linuxPlatform/). Keep changes to shared NVDA files small and explain why they are needed.
+* Follow the existing Python style, including tabs for indentation. Run Ruff through Meson's lint suite.
+* **Never add logging of key presses, key names, key codes or typed characters at any log level.** Leave NVDA's own speech debug logging as upstream provides it.
+
+### Using AI tools
+
+You can use AI to help you contribute. You are responsible for the change you submit. Review the whole diff, including generated files, tests and workflow changes. Be ready to explain your choices, reproduce the problem, and address review feedback.
+
+Tell us which checks you ran, where you ran them and what remains untested. If you have a proposed solution you can't yet verify, share it in the issue so others can help test it.
+
+### Build and test
+
+Follow the [build and test instructions](docs/building.md#build-from-a-checkout) to configure the Meson build directory once. From the repository root, rebuild after native changes and run lint.
+
+```sh
+nix develop . -c meson compile -C build
+nix develop . -c meson test -C build --suite lint
+```
+
+Add a regression test under [tests/linux](tests/linux/) or in [the Rust virtual buffer engine](engine/crates/vbufengine/) where possible. For a bug fix, check that the test fails before the fix and passes afterwards.
+
+Run desktop tests in `tests/linux/rig`. It gives Linda its own display, buses and audio so the test leaves your desktop and screen reader alone. This command runs the X11 startup tests.
+
+```sh
+LINDA_RIG_WM=marco nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_boot.py'
+```
+
+Run heavy desktop and browser suites one at a time. See [the test commands by area](AGENTS.md#common-targeted-suites) for Wayland, browsers, terminals and other components.
+
+## Open a pull request
+
+Link the issue or agreed proposal. Explain what changes for the user, why you chose this approach and how a reviewer can check it. Include the test results and limitations, distinguishing real hardware, virtual machines and the test rig. If a test failed or was skipped, say so.
+
+Linda and contributions to it are distributed under [NVDA's licence](copying.txt).

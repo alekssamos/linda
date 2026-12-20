@@ -164,11 +164,14 @@ class TreeInterceptor(baseObject.ScriptableObject):
 			braille.handler.handleGainFocus(focusObj)
 			vision.handler.handleGainFocus(focusObj)
 		else:
-			obj = api.getNavigatorObject()
-			if config.conf["reviewCursor"]["followCaret"] and self is obj.treeInterceptor:  # noqa: SIM102
-				if review.getCurrentMode() == "object":
-					# if navigator object is in this treeInterceptor and the review mode is object, then turning off passThrough should force document review
-					review.setCurrentMode("document", True)
+			# Only move object review into this document if its navigator object is still available.
+			if (
+				config.conf["reviewCursor"]["followCaret"]
+				and review.getCurrentMode() == "object"
+				and (obj := api.getNavigatorObject()) is not None
+				and self is obj.treeInterceptor
+			):
+				review.setCurrentMode("document", True)
 			braille.handler.handleGainFocus(self)
 			vision.handler.handleGainFocus(self)
 

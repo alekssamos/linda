@@ -69,7 +69,7 @@ def start(desktop: DesktopSession, config: Path = SESSION_CONFIG) -> harness.Lau
 
 def openAddonStore(desktop: DesktopSession, *expected: str) -> int:
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	step(desktop, "t", "View log L 1 of 6")
+	step(desktop, "t", "View log L 1 of …")
 	return step(desktop, "a", *expected)
 
 

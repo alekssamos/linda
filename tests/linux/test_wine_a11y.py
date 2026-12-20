@@ -96,6 +96,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			"value": snap.get("value"),
 			"role": snap.get("role"),
 			"states": snap.get("states"),
+			"liveText": snap.get("liveText"),
+			"notificationKind": snap.get("notificationKind"),
+			"notificationProcessing": snap.get("notificationProcessing"),
 		}
 		with self._eventsLock:
 			self._wineEvents.append(entry)
@@ -338,6 +341,47 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			res["error"] = str(e)
 		self._writeReply(res)
 '''
+
+# Wine setup can show a progress dialog with no keyboard focus.
+SETUP_DIALOG_C = r"""
+#include <windows.h>
+#include <commctrl.h>
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show) {
+	InitCommonControls();
+	HWND owner = CreateWindowW(L"Button", L"Start setup", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+		100, 100, 450, 180, NULL, NULL, inst, NULL);
+	SetForegroundWindow(owner);
+	SetFocus(owner);
+	MSG msg;
+	while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+		if (msg.message == WM_KEYDOWN && msg.wParam == VK_SPACE) break;
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	HWND dlg = CreateWindowW(L"#32770", L"", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+		100, 100, 450, 180, owner, NULL, inst, NULL);
+	if (!dlg) return 1;
+	CreateWindowW(L"Static", L"Updating the configuration", WS_CHILD | WS_VISIBLE,
+		10, 10, 340, 25, dlg, NULL, inst, NULL);
+	HWND bar = CreateWindowW(PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE,
+		10, 40, 340, 20, dlg, NULL, inst, NULL);
+	SendMessageW(bar, PBM_SETPOS, 35, 0);
+	CreateWindowW(L"Button", L"Install", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+		10, 75, 120, 35, dlg, (HMENU)IDOK, inst, NULL);
+	ShowWindow(dlg, SW_SHOW);
+	SetForegroundWindow(dlg);
+	SetFocus(NULL);
+	while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+		if (!IsDialogMessageW(dlg, &msg)) {
+			TranslateMessage(&msg);
+			DispatchMessageW(&msg);
+		}
+	}
+	return 0;
+}
+"""
+
 
 WIN32_DEMO_C = r"""
 #define WIN32_LEAN_AND_MEAN
@@ -2328,6 +2372,22 @@ def _activateWindow(title: str) -> None:
 		subprocess.run(["wmctrl", "-F", "-a", title], check=False, capture_output=True)
 
 
+def test_setupDialogWithoutKeyboardFocus(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	exe = _compileFixture(SETUP_DIALOG_C, tmp_path / "setup_dialog.exe", "x64")
+	wineRig.spawnWine(exe)
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Start setup")
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.press("space")
+	focus = wineRig.waitUntilFocus(lambda f: f["isWine"] and f["role"] == "DIALOG")
+	assert "Updating the configuration" in (focus["description"] or "")
+	wineRig.desktop.expect("dialog Updating the configuration", since=mark, timeout=5.0)
+	children = wineRig.query("inspectChildren")["children"]
+	assert any(c["role"] == "PROGRESSBAR" and c["value"] == "35%" for c in children), children
+	assert any(c["role"] == "BUTTON" and c["name"] == "Install" for c in children), children
+	wineRig.finishClean()
+
+
 @pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_win32ControlsMenusTextPasswordAndAppModule(
 	wineRig: _WineTestHarness,
@@ -2902,10 +2962,26 @@ def test_customUiaProviderAndEvents(
 	else:
 		raise AssertionError(f"Expected structureChange and ExpandNodeRenamed nameChange, got {evs!r}")
 
-	# A notification can carry its own display string without a resolvable UIA object.
+	# A notification keeps its UIA identity instead of masquerading as a live region,
+	# and the kind/processing instructions reach the Wine NVDAObject as event params.
 	mark = wineRig.desktop.mark()
+	wineRig.query("clearWineEvents")
 	wineRig.desktop.press("F3")
 	wineRig.desktop.expect("Inventory updated", since=mark)
+	deadline = time.monotonic() + 5.0
+	while time.monotonic() < deadline:
+		evs = wineRig.query("getWineEvents")["events"]
+		notif = [e for e in evs if e.get("kind") == "notification"]
+		if any(e.get("liveText") == "Inventory updated" for e in notif):
+			break
+		time.sleep(0.1)
+	else:
+		raise AssertionError(f"Expected an Inventory updated notification, got {evs!r}")
+	notifEv = next(e for e in notif if e.get("liveText") == "Inventory updated")
+	assert notifEv["api"] == "uia"
+	assert notifEv["notificationKind"] == 4  # NotificationKind_Other
+	assert notifEv["notificationProcessing"] == 2  # NotificationProcessing_All
+	assert not any(e.get("kind") == "liveRegion" for e in evs if e.get("liveText") == "Inventory updated")
 
 	wineRig.finishClean()
 
@@ -3602,3 +3678,46 @@ def test_wineNativeAtspiAndOwnGuiSwitching(
 	# Back on Wine after dismissing NVDA menu
 	wineRig.waitUntilFocus(lambda f: f.get("isWine"))
 	wineRig.finishClean()
+
+
+def test_notificationDeliveryChecksForegroundAndProcessing(tmp_path: Path) -> None:
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from unittest import mock
+		import eventHandler
+		import speech
+		import ui
+		from speech import sayAll
+		from NVDAObjects.Wine import WineObject
+		from linuxPlatform.wine import arbitrator, manager
+
+		obj = object.__new__(WineObject)
+		obj.sessionId = 41
+		obj._snapshot = {"winPid": 45}
+		with (
+			mock.patch.object(arbitrator, "isWineForeground", return_value=True),
+			mock.patch.object(manager, "isForegroundProcessOrWindow", return_value=False) as foreground,
+			mock.patch.object(ui, "message") as present,
+			mock.patch.object(speech, "cancelSpeech") as cancel,
+			mock.patch.object(sayAll, "SayAllHandler") as reading,
+		):
+			reading.isRunning.return_value = False
+			obj.event_UIA_notification(4, 1, "Background")
+			foreground.return_value = True
+			obj.event_UIA_notification(4, 3, " ")
+			present.assert_not_called()
+			cancel.assert_not_called()
+			obj.event_UIA_notification(4, 3, "Ready")
+			cancel.assert_called_once()
+			present.assert_called_once_with("Ready", speechPriority=None)
+			reading.isRunning.return_value = True
+			obj.event_UIA_notification(4, 1, "Turn left")
+			present.assert_called_with("Turn left", speechPriority=speech.priorities.Spri.NOW)
+			cancel.assert_called_once()
+		result = True
+		""",
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value

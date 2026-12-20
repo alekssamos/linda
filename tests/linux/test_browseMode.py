@@ -53,10 +53,13 @@ HOOK_COMMAND = "browseHook.txt"
 #: partial: mark the buffer as holding only the first part of its document;
 #: events NAME...: hand the buffer those document events.
 #: watchList/stopWatching: read the object at the caret on each browse mode move, as an add-on does.
+#: toggleWithoutNavigator: switch modes while the object at the review position is unavailable.
 HOOK_PLUGIN = """
 import os
+from unittest.mock import patch
 
 import api
+import globalCommands
 import globalPluginHandler
 import textInfos
 import vision
@@ -79,6 +82,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 			vision.handler.extensionPoints.post_browseModeMove.register(self.onMove)
 		elif command == "stopWatching":
 			vision.handler.extensionPoints.post_browseModeMove.unregister(self.onMove)
+		elif command == "toggleWithoutNavigator":
+			with patch.object(api, "getNavigatorObject", return_value=None):
+				globalCommands.commands.script_toggleVirtualBufferPassThrough(gesture)
 
 	def onMove(self, obj):
 		item = obj.makeTextInfo(textInfos.POSITION_CARET).NVDAObjectAtStart
@@ -327,6 +333,20 @@ class TestOneSession:
 		step(desktop, "Return", "Focus mode", "Search the site combo box…")
 		step(desktop, "Escape", "Browse mode")
 		step(desktop, "Down", "main landmark…")
+
+	def test_toggleWithoutNavigatorObject(self, session: Session):
+		# A page update can remove the object at the review cursor between mode switches (#220).
+		desktop = session.desktop
+		openPage(session, "keys.html", "Keys page…")
+		step(desktop, "control+Home", "heading level 1 Keys page")
+		step(desktop, "Tab", "Field edit…", "Focus mode")
+		# Lose the navigator first during object review, then during document review.
+		hook(desktop, "toggleWithoutNavigator", "Browse mode")
+		step(desktop, "Insert+space", "Focus mode")
+		step(desktop, "Insert+space", "Browse mode")
+		hook(desktop, "toggleWithoutNavigator", "Focus mode")
+		step(desktop, "Insert+space", "Browse mode")
+		step(desktop, "shift+h", "Field and link heading level 2")
 
 	def test_busyPageKeepsThePlace(self, session: Session):
 		# A clock, a carousel and a feed change the top of the page thirteen times a second.

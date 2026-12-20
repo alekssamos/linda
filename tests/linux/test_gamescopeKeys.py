@@ -426,3 +426,51 @@ def test_gamescopeArbitratorUsesFocusedWindowProperty(tmp_path: Path):
 		"switchedNativeCalled": True,
 		"watcherStopped": True,
 	}
+
+
+def test_gameWithoutAnAccessibleReleasesBackgroundDocument(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from unittest import mock
+		import eventHandler
+		import api
+		import browseMode
+		from linuxPlatform import inputHook
+		from linuxPlatform.atspi import handler
+		from linuxPlatform.wine import arbitrator, manager
+		from NVDAObjects.AtSpi import AtSpi
+
+		document = mock.Mock(spec=AtSpi)
+		document.node = object()
+		document.treeInterceptor = mock.Mock(spec=browseMode.BrowseModeTreeInterceptor)
+		document.treeInterceptor.isReady = True
+		document.treeInterceptor.passThrough = False
+		with (
+			mock.patch.object(arbitrator, "_initialized", True),
+			mock.patch.object(arbitrator, "_scheduleRefocusWine"),
+			mock.patch.object(arbitrator, "isWineLinuxPid", side_effect=lambda pid: pid == 456),
+			mock.patch.object(arbitrator, "_isOwnGuiOverrideActive", return_value=False),
+			mock.patch.object(arbitrator, "_x11ActiveWindowInfo", return_value=(456, ())),
+			mock.patch.object(manager, "hasActiveSessions", return_value=True),
+			mock.patch.object(manager, "getFocusedSnapshot", return_value=None),
+			mock.patch.object(api, "getFocusObject", return_value=document),
+			mock.patch.object(handler, "processIDOf", return_value=123),
+			mock.patch.object(handler, "_focusInaccessibleWindow") as fallback,
+			mock.patch.object(handler, "client", return_value=None),
+		):
+			assert inputHook.captureModeFor(document) == "browse"
+			arbitrator._onGamescopeFocusPid(456, 789)
+			fallback.assert_called_once_with(789)
+			assert inputHook.captureModeFor(document) == "off"
+			assert arbitrator.shouldSuppressAtspiNode(document.node)
+			arbitrator._onGamescopeFocusPid(123, 1234)
+			assert inputHook.captureModeFor(document) == "browse"
+			assert not arbitrator.shouldSuppressAtspiNode(document.node)
+		result = True
+		""",
+		env=GAMESCOPE_ENV,
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value

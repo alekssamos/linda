@@ -13,8 +13,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
+import chromiumSession
 import desktopSession
 import harness
 import pytest
@@ -38,6 +40,8 @@ from keysPage import (
 	step,
 	waitForCapture,
 )
+from Xlib import XK, X, display
+from Xlib.ext import xinput
 
 #: Seconds the X server held a captured key for before it was replayed without NVDA's answer, as the
 #: key source has it, and how much later a key may arrive than that.
@@ -189,6 +193,64 @@ def test_browseAndFocusModeKeys(desktop: DesktopSession, tmp_path: Path):
 	# Firefox shows a page the shortcuts it does not reserve before acting on them, as it does with no
 	# screen reader running; once is right.
 	assert page.log() == ["a", "b", "h", "Control+l"]
+	quitNVDA(desktop, nvda)
+
+
+@pytest.mark.parametrize("browser", ["firefox", "chromium"])
+@pytest.mark.parametrize("lateRelease", [False, True])
+def test_headingAfterLeavingAnEditField(
+	desktop: DesktopSession, tmp_path: Path, browser: str, lateRelease: bool
+):
+	"""A browse command after a manual switch must never type into the focused field (#223)."""
+	webSession.requireBrowseLibraries()
+	nvda = desktop.startNVDA(browseConfig(tmp_path))
+	nvda.waitForLog("NVDA initialized", BUFFER_BOUND)
+	start = webSession.startFirefox if browser == "firefox" else chromiumSession.startChromium
+	start(desktop, "usable.html")
+	waitForCapture(nvda, "browse", timeout=BUFFER_BOUND)
+	step(desktop, "ctrl+Home", "heading level 1 Welcome")
+	# While the browser's Find bar has focus, another X client takes a shortcut on the window.
+	# It still owns that combination when Linda takes the document's keys again.
+	desktop.press("ctrl+f")
+	waitForCapture(nvda, "off")
+	with closing(display.Display()) as holder:
+		window = holder.get_input_focus().focus
+		for device in holder.xinput_query_device(xinput.AllMasterDevices).devices:
+			if device.use == xinput.MasterKeyboard:
+				reply = window.xinput_grab_keycode(
+					device.deviceid,
+					X.CurrentTime,
+					holder.keysym_to_keycode(XK.XK_h),
+					xinput.GrabModeAsync,
+					xinput.GrabModeAsync,
+					False,
+					xinput.KeyPressMask,
+					[0],
+				)
+				assert not reply.modifiers
+		desktop.press("Escape")
+		waitForCapture(nvda, "browse")
+		step(desktop, "ctrl+Home", "heading level 1 Welcome")
+		step(desktop, "e", "Your name edit…" if browser == "firefox" else "form Your name edit…")
+		step(desktop, "Return", "Focus mode")
+		field = desktopSession.findField("Usable page", "Your name")
+		text = desktopSession._atspi().Text
+		desktop.typeText("abc")
+		time.sleep(SETTLE)
+		assert text.get_text(field, 0, -1) == "abc"
+		if lateRelease:
+			# The other client still owns the shortcut when Linda switches modes.
+			step(desktop, "Insert+space", "Browse mode")
+			waitForCapture(nvda, "browse")
+	# The shortcut is free again. Check both the refused grab and the one with Shift that worked
+	# all along. Hearing the headings alone does not tell us whether the field also got the keys.
+	if lateRelease:
+		time.sleep(0.8)
+	else:
+		step(desktop, "Insert+space", "Browse mode")
+	step(desktop, "h", "Contact heading level 2")
+	step(desktop, "shift+h", "News heading level 2")
+	assert text.get_text(field, 0, -1) == "abc"
 	quitNVDA(desktop, nvda)
 
 

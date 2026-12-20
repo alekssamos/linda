@@ -36,6 +36,8 @@ def fakeOpener(directory: Path) -> tuple[dict[str, str], Path]:
 
 def test_toolsAndHelpMenusOfferOnlyWhatWorksAndHelpWithLinda(desktop: DesktopSession, tmp_path: Path):
 	env, opened = fakeOpener(tmp_path)
+	# A build without the Wine bridge should have no Wine setup command.
+	env["LINDA_WINE_DIR"] = ""
 	nvda = startAtFixture(desktop, env=env)
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Down", "Tools sub Menu T 2 of 9")

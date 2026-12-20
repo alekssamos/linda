@@ -480,10 +480,14 @@ class NVDAObject(
 		asking L{appModuleHandler}.
 		@return: the appModule
 		"""
-		if not hasattr(self, "_appModuleRef"):
+		if (
+			not hasattr(self, "_appModuleRef")
+			or self._appModuleGeneration != appModuleHandler.moduleGeneration
+		):
 			a = appModuleHandler.getAppModuleForNVDAObject(self)
 			if a:
 				self._appModuleRef = weakref.ref(a)
+				self._appModuleGeneration = appModuleHandler.moduleGeneration
 				return a
 		else:
 			return self._appModuleRef()

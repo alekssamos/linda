@@ -40,6 +40,8 @@ __getattr__ = _deprecate.handleDeprecations(
 
 # Dictionary of processID:appModule pairs used to hold the currently running modules
 runningTable: dict[int, AppModule] = {}
+#: Objects cached behind a menu can outlive the modules they refer to.
+moduleGeneration = 0
 _getAppModuleLock = threading.RLock()
 #: Notifies when another application is taking foreground.
 #: This allows components to react upon application switches.
@@ -229,7 +231,7 @@ def reloadAppModules():
 	especially, it clears the cache of running appModules and deletes them from sys.modules.
 	Each appModule will then be reloaded immediately.
 	"""
-	global appModules
+	global appModules, moduleGeneration
 	state = []
 	for mod in runningTable.values():
 		state.append(
@@ -260,9 +262,9 @@ def reloadAppModules():
 		pid = entry.pop("processID")
 		mod = getAppModuleFromProcessID(pid)
 		mod.__dict__.update(entry)
-	# The appModule property for existing NVDAObjects will now be None, since their AppModule died.
-	# Force focus, navigator, etc. objects to re-fetch,
-	# since NVDA depends on the appModule property for these.
+	# Refresh the focus chain immediately. Other objects (including the window
+	# behind the Tools menu) will rebind when next used.
+	moduleGeneration += 1
 	for obj in itertools.chain((api.getFocusObject(), api.getNavigatorObject()), api.getFocusAncestors()):
 		try:
 			del obj._appModuleRef

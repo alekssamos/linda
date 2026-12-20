@@ -467,7 +467,7 @@ impl<'a> Renderer<'a> {
                 break;
             }
             let o = self.objs.get(here)?;
-            if let Some(l) = o.locale.as_deref().and_then(crate::chromium::page_language) {
+            if let Some(l) = o.language() {
                 return Some(l);
             }
             p = o.parent.as_deref();
@@ -556,12 +556,16 @@ impl<'a> Renderer<'a> {
     }
 
     fn text(&mut self, s: &str) {
+        self.text_in_language(s, self.language);
+    }
+
+    fn text_in_language(&mut self, s: &str, language: Option<&str>) {
         if s.is_empty() || self.stopped {
             return;
         }
         self.out.push(b'T' as u16);
         push_string(&mut self.out, s);
-        if let Some(language) = self.language {
+        if let Some(language) = language {
             self.out.extend_from_slice(&[b'1' as u16, b';' as u16]);
             push_string(&mut self.out, "language");
             push_string(&mut self.out, language);
@@ -574,6 +578,36 @@ impl<'a> Renderer<'a> {
             .chars()
             .filter(|c| !c.is_whitespace() && !('\u{e000}'..='\u{f8ff}').contains(c))
             .count();
+    }
+
+    /// Chromium flattens inline spans into the parent's text. Use each static leaf's
+    /// language while keeping the parent as the authority for the characters and offsets.
+    fn text_with_leaves(&mut self, text: &str, leaves: &mut impl Iterator<Item = &'a Obj>) {
+        let mut language = self.language;
+        let mut start = 0;
+        let mut offset = 0;
+        while offset < text.len() {
+            let Some(leaf) = leaves.next() else { break };
+            let Some(part) = leaf.text.as_deref() else {
+                break;
+            };
+            if !text[offset..].starts_with(part) {
+                // The page changed during the walk. Keep the remaining parent text intact.
+                break;
+            }
+            let next = leaf.language().or(self.language);
+            if next != language {
+                self.text_in_language(&text[start..offset], language);
+                language = next;
+                start = offset;
+            }
+            offset += part.len();
+        }
+        if language != self.language {
+            self.text_in_language(&text[start..offset], language);
+            start = offset;
+        }
+        self.text(&text[start..]);
     }
 
     fn node(&mut self, path: &str, ctx: Ctx, is_start: bool, depth: usize) {
@@ -617,7 +651,7 @@ impl<'a> Renderer<'a> {
         };
         self.nodes += 1;
         let outer_language = self.language;
-        if let Some(l) = o.locale.as_deref().and_then(crate::chromium::page_language) {
+        if let Some(l) = o.language() {
             self.language = Some(l);
         }
         let raw_name = ROLE_NAMES.get(o.role as usize).copied().unwrap_or("");
@@ -907,8 +941,13 @@ impl<'a> Renderer<'a> {
             text
         };
         if render_children && !text.is_empty() {
+            let mut leaves = o
+                .children
+                .iter()
+                .filter_map(|path| objs.get(path))
+                .filter(|child| !child.gone && crate::chromium::is_text_leaf(child));
             if !text.contains(EMBEDDED_OBJECT) {
-                self.text(text);
+                self.text_with_leaves(text, &mut leaves);
             } else {
                 let embedded_count = text.matches(EMBEDDED_OBJECT).count();
                 let raw_children = &o.children;
@@ -922,7 +961,7 @@ impl<'a> Renderer<'a> {
                 };
                 let mut parts = text.split(EMBEDDED_OBJECT);
                 if let Some(first) = parts.next() {
-                    self.text(first);
+                    self.text_with_leaves(first, &mut leaves);
                 }
                 for (index, part) in parts.enumerate() {
                     if self.stopped {
@@ -939,7 +978,7 @@ impl<'a> Renderer<'a> {
                     if self.stopped {
                         break;
                     }
-                    self.text(part);
+                    self.text_with_leaves(part, &mut leaves);
                 }
             }
         } else if render_children && text.is_empty() && !o.children.is_empty() {
@@ -1196,6 +1235,36 @@ mod tests {
             .expect("the link's name from its address");
         let first_block = s.find("C7,3,").expect("the first empty block");
         assert!(name < first_block, "{s}");
+    }
+
+    #[test]
+    fn static_leaf_languages_survive_embedded_links_and_stale_text() {
+        let mut objs = page();
+        let paragraph = objs.get_mut("/a/2").unwrap();
+        paragraph.locale = Some("nl".into());
+        paragraph.text = Some("Grüße \u{fffc} café!".into());
+        paragraph.children = ["/a/5", "/a/3", "/a/6", "/a/7"].map(String::from).into();
+        let role = ROLE_NAMES.iter().position(|r| *r == "static").unwrap() as u32;
+        for (path, text, lang) in [
+            ("/a/5", "Grüße ", "de"),
+            ("/a/6", " café", "fr"),
+            ("/a/7", "stale", "pl"),
+        ] {
+            let mut leaf = obj(role, Some("/a/2"), Some(text), &[]);
+            leaf.locale = Some(lang.into());
+            objs.insert(path.into(), leaf);
+        }
+        let none = HashSet::new();
+        let mut renderer = Renderer::new(&objs, 7, "/a/1", false, &none);
+        renderer.render("/a/1", Ctx::default());
+        let s = decoded(&renderer.out);
+        assert!(s.contains("T6:Grüße 1;8:language2:deC7,3,"), "{s}");
+        assert!(s.contains("T5:there1;8:language2:nlE"), "{s}");
+        assert!(
+            s.contains("T5: café1;8:language2:frT1:!1;8:language2:nl"),
+            "{s}"
+        );
+        assert!(!s.contains("stale"));
     }
 
     #[test]

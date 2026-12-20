@@ -193,6 +193,9 @@ typedef struct {
 	char live_politeness[16];
 	bool has_live_text;
 	wchar_t live_text[BRIDGE_VALUE_MAX];
+	bool has_notification;
+	int32_t notification_kind;
+	int32_t notification_processing;
 	int32_t vbuf_doc_handle;
 	int32_t vbuf_id;
 

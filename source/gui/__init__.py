@@ -449,6 +449,21 @@ class MainFrame(wx.Frame):
 		blockAction.Context.SECURE_MODE,
 		blockAction.Context.MODAL_DIALOG_OPEN,
 		blockAction.Context.WINDOWS_LOCKED,
+	)
+	def onWinePrefixSetupCommand(self, evt: wx.MenuEvent):
+		from .winePrefixSetup import WinePrefixSetupDialog
+
+		self.prePopup()
+		try:
+			with WinePrefixSetupDialog(self) as dialog:
+				dialog.ShowModal()
+		finally:
+			self.postPopup()
+
+	@blockAction.when(
+		blockAction.Context.SECURE_MODE,
+		blockAction.Context.MODAL_DIALOG_OPEN,
+		blockAction.Context.WINDOWS_LOCKED,
 		blockAction.Context.WINDOWS_STORE_VERSION,
 		blockAction.Context.RUNNING_LAUNCHER,
 	)
@@ -546,6 +561,13 @@ class SysTrayIcon(wx.adv.TaskBarIcon):
 			# Translators: The label for the menu item to open NVDA Python Console.
 			item = menu_tools.Append(wx.ID_ANY, _("&Python console"))
 			self.Bind(wx.EVT_MENU, frame.onPythonConsoleCommand, item)
+
+			from linuxPlatform.wine import paths as winePaths
+
+			if NVDAState.shouldWriteToDisk() and winePaths.resolveWineAssets() is not None:
+				# Translators: Opens setup for Windows applications running under Wine.
+				item = menu_tools.Append(wx.ID_ANY, _("&Wine prefix setup..."))
+				self.Bind(wx.EVT_MENU, frame.onWinePrefixSetupCommand, item)
 
 		# Translators: The label for the menu item to reload plugins.
 		item = menu_tools.Append(wx.ID_ANY, _("Reload plugins"))

@@ -458,6 +458,36 @@ result["aliveAfterReuse"] = mod.isAlive
 	assert done.value == {"usesPidfd": False, "aliveBefore": True, "aliveAfterReuse": False}
 
 
+def test_backgroundObjectUsesNewAppModuleAfterReload(tmp_path: Path):
+	"""Reloading from the Tools menu leaves the application's object out of the focus chain."""
+	path = copyAs(tmp_path, "behindmenu")
+	done = harness.runChild(
+		tmp_path,
+		START
+		+ f"""
+import appModuleHandler
+from NVDAObjects import NVDAObject
+process = start({path!r}, "60", argv0="sleep")
+class BehindMenu(NVDAObject):
+	processID = process.pid
+	windowThreadID = 0
+	name = "object"
+	role = 0
+
+obj = BehindMenu()
+old = obj.appModule
+appModuleHandler.api.getNavigatorObject = lambda: None
+appModuleHandler.reloadAppModules()
+obj.invalidateCache()
+current = appModuleHandler.runningTable[process.pid]
+result = [old is not current, obj.appModule is current]
+stop(process)
+""",
+	)
+	done.assertClean()
+	assert done.value == [True, True]
+
+
 def test_addonAppModules(tmp_path: Path):
 	addonDir = tmp_path / "addon" / "appModules"
 	addonDir.mkdir(parents=True)

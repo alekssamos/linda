@@ -293,6 +293,7 @@ gui/persistenceHandler.py
 gui/settingsDialogs.py
 gui/speechDict.py
 gui/startupDialogs.py
+gui/winePrefixSetup.py
 hwIo/__init__.py
 hwIo/base.py
 hwIo/ble/__init__.py
@@ -308,6 +309,7 @@ keyCommandsDoc.py
 keyLabels.py
 keyboardHandler.py
 languageHandler.py
+libmathcat_py.py
 linda.py
 linuxPlatform/__init__.py
 linuxPlatform/accessibility.py
@@ -416,6 +418,7 @@ linuxPlatform/wine/controller.py
 linuxPlatform/wine/discovery.py
 linuxPlatform/wine/manager.py
 linuxPlatform/wine/paths.py
+linuxPlatform/wine/prefixes.py
 linuxPlatform/wine/protocol.py
 linuxPlatform/wine/server.py
 linuxPlatform/wine/setup.py

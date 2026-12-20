@@ -42,17 +42,21 @@ def _segmentedTextWithSeparator(sep: str, newSepIndex: list[int]) -> str:
 
 class TestBrailleOffsetConverters(unittest.TestCase):
 	def setUp(self) -> None:
+		# Linda segments according to the active table, which can differ from the
+		# saved preference if the installed Liblouis lacks that table.
+		self._originalActiveTable = braille.handler.table
 		self._originalTranslationTable = config.conf["braille"]["translationTable"]
 		self._originalUnicodeNormalization = config.conf["braille"]["unicodeNormalization"]
 		self._originalUseChineseWordSegmentation = config.conf["braille"]["useChineseWordSegmentation"]
 
 	def tearDown(self) -> None:
+		braille.handler.table = self._originalActiveTable
 		config.conf["braille"]["translationTable"] = self._originalTranslationTable
 		config.conf["braille"]["unicodeNormalization"] = self._originalUnicodeNormalization
 		config.conf["braille"]["useChineseWordSegmentation"] = self._originalUseChineseWordSegmentation
 
 	def test_chineseWordSegmentationAndUnicodeNormalizationOffsetsAreComposed(self) -> None:
-		config.conf["braille"]["translationTable"] = "zh-chn.ctb"
+		braille.handler.table = Mock(fileName="zh-chn.ctb")
 		config.conf["braille"]["unicodeNormalization"] = "enabled"
 		config.conf["braille"]["useChineseWordSegmentation"] = True
 		wordSegmenter = Mock()
@@ -86,7 +90,7 @@ class TestBrailleOffsetConverters(unittest.TestCase):
 			):
 				with self.subTest(translationTable=translationTable):
 					wordSegConverter.reset_mock()
-					config.conf["braille"]["translationTable"] = translationTable
+					braille.handler.table = Mock(fileName=translationTable)
 					config.conf["braille"]["useChineseWordSegmentation"] = useChineseWordSegmentation
 					region = braille.regions.base.Region()
 

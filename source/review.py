@@ -107,6 +107,9 @@ def setCurrentMode(
 		else:
 			raise LookupError("mode %s not found" % mode)  # noqa: UP031
 	obj = api.getNavigatorObject()
+	# A document update may have removed the object at the review position.
+	if obj is None:
+		return None
 	pos = func(obj)
 	if pos:
 		_currentMode = mode

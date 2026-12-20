@@ -167,6 +167,12 @@ impl App {
         self.toolkit.eq_ignore_ascii_case("chromium")
     }
 
+    fn walk(&self, client: &Rc<Client>, outer: Option<Outer>) -> Walk {
+        let mut walk = Walk::new(client.clone(), outer, MAX_OBJECTS, MAX_WALK_TIME);
+        walk.chromium = self.is_chromium();
+        walk
+    }
+
     fn take_note(&self, info: &mut Map<String, Value>) {
         if let Some(note) = self.note.borrow_mut().take() {
             info.extend(note);
@@ -1453,7 +1459,7 @@ async fn render_doc(
 
         let calls_before = client.counters().calls;
         let t_walk = Instant::now();
-        let mut walk = Walk::new(client.clone(), None, MAX_OBJECTS, MAX_WALK_TIME);
+        let mut walk = app.walk(&client, None);
         // LINDA_VBUF_WALK=objects asks every object for every field, for bisecting.
         if walk_by_subtrees() {
             walk = walk.by_subtrees();
@@ -1801,7 +1807,7 @@ async fn full_rewalk(
         return FullRewalk::Unwatched;
     }
     let client = app.client();
-    let mut walk = Walk::new(client.clone(), None, MAX_OBJECTS, MAX_WALK_TIME);
+    let mut walk = app.walk(&client, None);
     if walk_by_subtrees() {
         walk = walk.by_subtrees();
     }
@@ -1939,7 +1945,7 @@ async fn update_task(st: Rc<State>, d: Rc<Doc>) {
                 reuse: d.reuse,
             };
             let client = app.client();
-            let mut walk = Walk::new(client.clone(), Some(outer), MAX_OBJECTS, MAX_WALK_TIME);
+            let mut walk = app.walk(&client, Some(outer));
             for t in &targets {
                 walk.start(t, Vec::new());
             }

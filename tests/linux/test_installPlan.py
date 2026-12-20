@@ -47,6 +47,7 @@ def main(meson: str, build: Path) -> None:
 		run("install", "-C", str(build), "--no-rebuild", "--destdir", str(stage))
 		assert sentinel.read_text(encoding="utf-8") == "keep me"
 		assert (privateApp / "linda.py").is_file()
+		assert (privateApp / "libmathcat_py.py").is_file()
 		assert not list(privateApp.rglob("*.pyc"))
 		assert not list(privateApp.rglob("*.po"))
 		assert not (privateApp / "userConfig").exists()

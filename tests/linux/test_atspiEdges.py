@@ -384,3 +384,48 @@ def test_cachesEmptiedWhileAnotherThreadMakesInstances(tmp_path: Path):
 	done = harness.runChild(tmp_path, RACE_CHILD, timeout=120)
 	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
 	assert done.value == {"errors": 0}
+
+
+def test_simpleReviewSkipsCyclesAndLongRunsOfLayoutObjects(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+		import eventHandler
+		from linuxPlatform.atspi.client import Node
+		from NVDAObjects.AtSpi import AtSpi
+
+		class Item:
+			presType_content = AtSpi.presType_content
+			presType_layout = AtSpi.presType_layout
+			_findSimpleNext = AtSpi._findSimpleNext
+			parent = next = previous = firstChild = lastChild = None
+
+			def __init__(self, path, presentation=AtSpi.presType_layout):
+				self.node = Node(":1.2", path, None)
+				self.presentationType = presentation
+
+		start = Item("/start", AtSpi.presType_content)
+		start.parent = outer = Item("/outer")
+		outer.previous = panel = Item("/panel")
+		panel.lastChild = Item("/loop")
+		panel.lastChild.previous = Item("/loop")
+		panel.lastChild.previous.previous = panel.lastChild
+		panel.previous = target = Item("/target", AtSpi.presType_content)
+		assert start._findSimpleNext(goPrevious=True) is target
+		panel.previous = Item("/panel")
+		outer.parent = Item("/outer")
+		assert start._findSimpleNext(goPrevious=True) is None
+		current = start
+		for i in range(1500):
+			current.next = Item(f"/row{i}")
+			current = current.next
+		current.firstChild = Item("/hidden", AtSpi.presType_unavailable)
+		current.firstChild.firstChild = start
+		current.firstChild.next = target
+		assert start._findSimpleNext() is target
+		result = True
+		""",
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value

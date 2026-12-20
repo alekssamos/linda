@@ -1,133 +1,141 @@
-# Windows Applications under Wine and Proton
+# Windows applications under Wine and Proton
 
-Linda supports running 32-bit and 64-bit Windows applications under unmodified upstream Wine (11.0+ WoW64), Steam Proton, Lutris, Heroic, Bottles, and custom Wine runners on both X11 and Wayland.
+Start Linda and open your Windows application as usual. Move between controls with **Tab** and listen for their names. Linda also looks for applications that were already running when you started it. A game that uses the NVDA Controller Client can send speech and braille directly to Linda.
 
-All Wine integration is implemented externally to Wine (zero Wine source patches) using cross-compiled Windows PE helpers (`linda_wine_bridge64.exe`, `linda_wine_helper32.exe`, `linda_hook{64,32}.dll`, `linda_browse{64,32}.dll`, `linda_ncalrpc_host{64,32}.exe`, and `nvdaControllerClient{64,32}.dll`) communicating with Linda over an authenticated loopback TCP bridge (`127.0.0.1`) discovered via `$XDG_RUNTIME_DIR/linda/wine-bridge.json`.
+You need a build of Linda that includes the Wine bridge. The [Nix package](installation.md) includes it on 64-bit Intel and AMD systems. Use a 64-bit Wine prefix with WoW64 (Wine 11.0 or later) for both 32-bit and 64-bit applications. On Wayland, set up [keyboard access](wayland.md) for Linda commands.
 
-## Supported Capabilities
+If you hear nothing, check which launcher you use.
 
-- **32-bit and 64-bit Accessibility (MSAA / `IAccessible` / `IAccessible2` / UIA):** Focus tracking, Win32 standard control enrichment, menus, alerts, live regions, text navigation (`TextInfo` char/word/line/paragraph and caret/selection tracking), and per-executable `AppModule` / architecture identification.
-- **Browse Mode (`WineBuffer`):** Document and web-view navigation inside Windows applications (UIA `Document`/`TextPattern`, `MSHTML`, and `IAccessible2` documents), quick navigation keys, Elements List, forms/focus mode, and table navigation.
-- **NVDA Controller Client (v1–v3, 32-bit and 64-bit):** Full support for `nvdaController_testIfRunning`, `speakText`, `cancelSpeech`, `brailleMessage`, `speakSsml`, `setOnSsmlMarkReachedCallback`, `isSpeaking`, and `getProcessId`. Both application-bundled `nvdaControllerClient{32,64}.dll` (via in-prefix `ncalrpc` endpoint `NvdaCtlr.<session>.<desktop>`) and unbundled applications loading system-installed DLLs are supported. While Linda is running, `linda_ncalrpc_host{64,32}.exe` also exposes NVDA's hidden `wxWindowClassNR` / `"NVDA"` window and sets `SPI_SETSCREENREADER` on the interactive desktop so screen-reader libraries such as Tolk detect Linda automatically.
-- **X11 and Wayland:** Works seamlessly on X11 and Wayland (using `linda-keyd` for keyboard input and compositor window tracking).
+* [Steam and Proton](#steam-and-proton) can run games in a container. Try a Steam launch option first.
+* [Bottles installed through Flatpak](#bottles-installed-through-flatpak) can use its own Wine installation.
+* For [Wine, Lutris, Heroic or another runner](#set-up-a-wine-prefix), check that Linda has the correct prefix and Wine executable.
 
-## Automatic Fresh-Prefix Activation (Zero Configuration)
+## Set up a prefix from the Tools menu
 
-When Linda is running, its background discovery service automatically detects active Wine prefixes and attaches accessibility and Controller Client support without requiring per-application configuration or prior `wineboot`:
+1. Close the Windows applications in the prefix. Open Linda's menu with **Linda+N** and choose **Tools → Wine prefix setup**. This command appears when your build includes the Wine bridge.
+2. Use the arrow keys to select a prefix. Linda reads its name, launcher, architecture and setup status. Choose **Browse** if it's missing. Select the folder containing `system.reg` and `drive_c`.
+3. Tab to **Details** to review the paths. Use **Choose loader** if the Wine executable is missing or belongs to a different runner. For a Flatpak bottle, choose the executable under the bottle's `runners` directory.
+4. If the application provides its own Controller Client, you can uncheck **Install missing NVDA Controller Client DLLs** for that prefix. This leaves existing libraries in place.
+5. Choose **Set up selected** and check the paths before confirming. **Set up all** lists every detected prefix and skips ones without a loader. Wait for the completion message, then start the application from its usual launcher.
 
-1. Scans same-UID `/proc` processes (`wineserver`, `wine`, `wine64`, `wine-preloader`, Proton/Lutris/Bottles launchers) and verifies live `/tmp/.wine-<uid>/server-*` sockets, prioritizing the currently focused X11 or Wayland window.
-2. Matches the exact Wine runner (`WINELOADER`, `WINESERVER`, `LD_LIBRARY_PATH`, `WINEPREFIX`, or `STEAM_COMPAT_DATA_PATH/pfx`) and prefix architecture (`win64` WoW64 vs `win32`).
-3. Atomically stages `nvdaControllerClient64.dll`, `nvdaControllerClient32.dll`, and architecture-matched `nvdaControllerClient.dll` into `drive_c/windows/system32` and `drive_c/windows/syswow64` (never overwriting pre-existing third-party DLLs).
-4. Spawns `linda_wine_bridge64.exe` (which spawns `linda_wine_helper32.exe` for 32-bit hooks) and `linda_ncalrpc_host{64,32}.exe --stdin-eof` inside the prefix, deduplicating against already-connected sessions.
+Use **Refresh** to scan again. To undo a setup, select the prefix and choose **Remove setup**. This removes Linda's services and files and keeps the prefix and its applications.
 
-Both launch orders work automatically: you can start Linda first and then launch your Windows application, or start Linda while a Windows application is already running.
+## Steam and Proton
 
-## Single-Step Prefix Setup (`linda --setup-wine`)
+Wait for the game itself to start. Linda ignores Steam launchers waiting for a game to exit and Wine services left running after it closes.
 
-For environments where automatic host discovery cannot enter a container mount namespace (such as Steam `pressure-vessel`), or when you want prefix-level `SERVICE_AUTO_START` activation and `system32`/`syswow64` DLL shims pre-installed, run:
+If Linda cannot reach the game inside Steam's container, open the game's Properties in Steam. Save any existing launch options so you can restore them. If the field is empty, put this line in **Launch Options** exactly as shown, including `%command%`.
 
-```sh
-linda --setup-wine /path/to/prefix
-```
-
-Or equivalently:
-
-```sh
-linda --setup-wine --wine-prefix /path/to/prefix
-```
-
-If no prefix is specified, Linda uses `$STEAM_COMPAT_DATA_PATH/pfx`, `$WINEPREFIX`, or `~/.wine`.
-
-`linda --setup-wine` is headless-safe (works without an X11/Wayland display and does not disturb a running Linda instance) and idempotent:
-
-- Initializes the prefix with `wineboot --init` if not yet initialized.
-- Stages bridge/controller PE binaries into `drive_c/Program Files/Linda/`.
-- Stages `nvdaControllerClient{64,32}.dll` and unsuffixed `nvdaControllerClient.dll` into `system32` (64-bit) and `syswow64` (32-bit), or `system32` (32-bit) on `win32` prefixes.
-- Registers `LindaNcalrpcHost` (and `LindaWineBridge` on 64-bit/WoW64 prefixes) as `SERVICE_AUTO_START` Windows services so `services.exe` starts them automatically whenever any `.exe` launches in the prefix.
-- Records the prefix in `$XDG_STATE_HOME/linda/wine-prefixes.json` so Linda mirrors active `wine-bridge.json` descriptors into `drive_c/ProgramData/Linda/wine-bridge.json` (`0600`) for isolated containers.
-
-> **Note on `services.exe` environment isolation:** Wine's `services.exe` launches `SERVICE_AUTO_START` services (`LindaWineBridge` and `LindaNcalrpcHost`) in a clean environment that does not inherit host environment variables (`LINDA_WINE_BRIDGE_INFO`, `XDG_RUNTIME_DIR`, or `WINE_HOST_XDG_RUNTIME_DIR`). For this reason, `SERVICE_AUTO_START` reads `C:\ProgramData\Linda\wine-bridge.json`, which Linda and `linda --wine-exec` automatically mirror with mode `0600` whenever active bridge info is available.
-
-Additional flags:
-
-- `--wine-loader PATH`: Specify a custom `wine` or Proton executable.
-- `--no-shims`: Skip installing `nvdaControllerClient` shims in `system32`/`syswow64`.
-- `--no-services`: Skip registering `SERVICE_AUTO_START` registry services.
-- `--json`: Print machine-readable JSON status output.
-- `--unsetup-wine [PATH]`: Cleanly remove Linda's services, staged binaries, and Linda-owned DLL shims from the prefix.
-
-> **Note on pure `win32` (`WINEARCH=win32`) prefixes:** Pure 32-bit-only prefixes cannot execute 64-bit PE binaries (`linda_wine_bridge64.exe`). In `win32` prefixes, Linda activates 32-bit `linda_ncalrpc_host32.exe` and `nvdaControllerClient32.dll` / `nvdaControllerClient.dll`. Use default 64-bit/WoW64 prefixes (Wine 11.0 default) for full 32-bit + 64-bit UI/MSAA/UIA/Browse Mode coverage.
-
-## Steam Proton and `pressure-vessel`
-
-Steam runs Proton games inside a `pressure-vessel` (`bwrap`) container whose `/tmp` and `$XDG_RUNTIME_DIR` may be isolated from the host. Linda provides two complementary mechanisms:
-
-### Option A: Steam Launch Options (`linda --wine-exec`)
-
-Set the game's Steam Launch Options to:
-
-```sh
+```text
 linda --wine-exec %command%
 ```
 
-`linda --wine-exec` runs on the host immediately before `pressure-vessel` enters the container and:
+Steam must be able to find the `linda` command. Start Linda, then launch the game again. To undo the change, restore the previous launch options.
 
-1. Exposes `$XDG_RUNTIME_DIR/linda` read-only inside the container via `PRESSURE_VESSEL_FILESYSTEMS_RO`.
-2. Sets `WINE_HOST_XDG_RUNTIME_DIR` so the Wine bridge locates the host's `wine-bridge.json` (and sets `WINELOADER` if `--wine-loader` is passed).
-3. Stages Linda's Wine PE binaries (and `nvdaControllerClient` shims if the prefix is initialized) into `drive_c/Program Files/Linda/` (or `$XDG_CACHE_HOME/linda/wine-bin` on a brand-new prefix) without spawning Wine on the host, prepends them to `WINEPATH`, and sets `PROTON_REMOTE_DEBUG_CMD` (unless already set) so Proton launches `linda_wine_bridge64.exe --system --with-ncalrpc` (or `linda_ncalrpc_host32.exe --system` on `win32`) inside the container with its own Wine binary.
-4. Mirrors the active `wine-bridge.json` (`LINDA_WINE_BRIDGE_INFO` first, then `$XDG_RUNTIME_DIR/linda/wine-bridge.json`) with mode `0600` into the target prefix's `drive_c/ProgramData/Linda/wine-bridge.json` so both `PROTON_REMOTE_DEBUG_CMD` helpers and `SERVICE_AUTO_START` services connect cleanly inside isolated containers.
+### Configure one game permanently
 
-### Option B: Prefix Setup (`linda --setup-wine`)
+An alternative is to set up the game's prefix, the directory where Wine keeps that game's Windows files and settings. Launch the game once to create the prefix, then close it. Check the game's numeric Steam app ID, the library location and the Proton version selected for the game.
 
-Run single-step setup once against the game's `compatdata/<appid>/pfx` prefix:
+This example uses app ID `123456` and Proton Experimental in the default Steam library. Replace them with your own values. Check that the prefix already exists, since setup can create a new one if you get the path wrong.
 
 ```sh
-linda --setup-wine \
-  --wine-prefix ~/.local/share/Steam/steamapps/compatdata/<APPID>/pfx \
-  --wine-loader ~/.local/share/Steam/steamapps/common/"Proton - Experimental"/files/bin/wine
+appid=123456
+steamapps="$HOME/.local/share/Steam/steamapps"
+prefix="$steamapps/compatdata/$appid/pfx"
+loader="$steamapps/common/Proton - Experimental/files/bin/wine"
+if [ -f "$prefix/system.reg" ] && [ -x "$loader" ]; then
+  linda --setup-wine --wine-prefix "$prefix" --wine-loader "$loader"
+else
+  echo "Check the game ID, library path and Proton version."
+fi
 ```
 
-When Linda runs on the host, it mirrors `wine-bridge.json` into `drive_c/ProgramData/Linda/wine-bridge.json` (`0600`), and the prefix's `SERVICE_AUTO_START` services automatically start the bridge and fall back to `C:\ProgramData\Linda\wine-bridge.json` inside the container if `$XDG_RUNTIME_DIR` is not shared.
+Start the game again from Steam. To remove the setup, use the same paths with `--unsetup-wine` in place of `--setup-wine`.
 
-## Lutris, Heroic, Bottles, and Custom Runners
+## Bottles installed through Flatpak
 
-- **Host-managed prefixes:** Automatic discovery reads the live `wineserver` and runner environment (`WINELOADER`, `WINESERVER`, `LD_LIBRARY_PATH`, `WINEPREFIX`), so Lutris, Heroic, Bottles, and custom Wine builds work automatically without launching a conflicting `wineserver` version.
-- **Explicit setup:** Pass `--wine-prefix` and `--wine-loader` to `linda --setup-wine`, or wrap the launcher command with `linda --wine-exec --wine-prefix <PREFIX> -- <COMMAND>`.
-
-### Bottles installed through Flatpak
-
-Close the Windows applications in the bottle before setup. Use the bottle and runner names from Bottles in place of `My Bottle` and `soda-11.0-10`.
+Close the Windows applications in the bottle before setup. Replace `My Bottle` with your bottle's folder name. Linda looks up the runner in `bottle.yml`.
 
 ```sh
 data="$HOME/.var/app/com.usebottles.bottles/data/bottles"
-linda --setup-wine \
-  --wine-prefix "$data/bottles/My Bottle" \
-  --wine-loader "$data/runners/soda-11.0-10/bin/wine"
+linda --setup-wine --wine-prefix "$data/bottles/My Bottle"
 ```
 
-With both paths in these directories, Linda runs the selected Wine loader and its matching wineserver inside the Bottles Flatpak. You do not need a separate system Wine installation. Linda mirrors its bridge information into the bottle's `C:\ProgramData\Linda` directory without changing Flatpak permissions.
+If the runner isn't detected, add `--wine-loader "$data/runners/soda-11.0-10/bin/wine"`, replacing `soda-11.0-10` with your runner's name. With both paths in these directories, Linda runs the selected Wine loader and its matching wineserver inside the Bottles Flatpak. You do not need a separate system Wine installation. Linda mirrors its bridge information into the bottle's `C:\ProgramData\Linda` directory without changing Flatpak permissions.
 
 Start the application again from Bottles. To remove the setup, use the same paths with `--unsetup-wine`.
 
-## Environment Variables
+## Set up a Wine prefix
 
-- `LINDA_WINE_DIR` / `LINDA_WINE_BIN_DIR`: Override the directory containing Linda's Wine PE binaries (`bin/`, `bin64/`, `bin32/`). Setting either to an empty string (`""`) disables Wine PE asset resolution.
-- `LINDA_WINE_BRIDGE=off`: Disable Linda's Wine bridge TCP server and discovery completely.
-- `LINDA_WINE_BRIDGE_INFO`: Explicit path to `wine-bridge.json` (used for isolated test sessions; automatically disables host prefix discovery unless `LINDA_WINE_FORCE_DISCOVERY=1`).
-- `LINDA_WINE_DISABLE_DISCOVERY=1`: Disable automatic host-side prefix discovery while keeping the Wine bridge server active (useful when testing `--setup-wine` `SERVICE_AUTO_START` in isolation).
-- `LINDA_WINE_FORCE_DISCOVERY=1`: Force automatic prefix discovery even when `LINDA_WINE_BRIDGE_INFO` is set.
-- `WINE_HOST_XDG_RUNTIME_DIR`: Host `$XDG_RUNTIME_DIR` forwarded into containerized Wine/Proton environments.
+Linda usually finds Wine, Lutris, Heroic and custom runners automatically. A Wine prefix contains the Windows files and settings for one or more applications. If automatic discovery fails, close applications using that prefix and run setup as the user who runs Wine.
+
+For the default `~/.wine` prefix, run this command.
+
+```sh
+linda --setup-wine "$HOME/.wine"
+```
+
+To remove Linda's services, helper files and Controller Client DLLs from that prefix, run this command.
+
+```sh
+linda --unsetup-wine "$HOME/.wine"
+```
+
+For other prefixes, use `--wine-prefix` and pass the matching runner's Wine executable with `--wine-loader`, as in the [Bottles example](#bottles-installed-through-flatpak). Use the same paths for removal. Without an explicit prefix, Linda checks `$STEAM_COMPAT_DATA_PATH/pfx`, then `$WINEPREFIX` and finally `~/.wine`.
+
+Setup runs without a display and leaves a running Linda instance alone. It initializes a new prefix with `wineboot --init` if needed. You can repeat setup to refresh the files. Use `--no-services` to skip registering Windows services or `--json` to print machine-readable results.
+
+If a game ships its own Controller Client, add `--no-shims` to `--setup-wine` to skip installing Linda's Controller Client DLLs. Automatic discovery and `--wine-exec` respect that choice for this prefix. Existing files stay in place. To enable installation again, repeat setup without `--no-shims`.
 
 ## Troubleshooting
 
-- **Check discovery logs:** Run Linda with `--debug-logging` and inspect `~/.local/state/linda/nvda.log` for `"Wine discovery:"` or `"Wine bridge"` entries. (User keystrokes and auth tokens are never logged.)
-- **Verify PE assets:** Ensure `build/wine/bin/` (in a source checkout, built via `make -C wine all`) or `$LINDA_WINE_DIR/bin/` contains `linda_wine_bridge64.exe`, `linda_wine_helper32.exe`, `linda_hook{64,32}.dll`, `linda_browse{64,32}.dll`, `linda_ncalrpc_host{64,32}.exe`, and `nvdaControllerClient{64,32}.dll`.
-- **Container mount isolation:** If `nvda.log` notes `"runs in an isolated mount namespace"`, use `linda --wine-exec %command%` or `linda --setup-wine <prefix>`.
-- **Stale prefix services:** Run `linda --unsetup-wine <prefix>` and then `linda --setup-wine <prefix>` to refresh staged binaries and service entries.
+* **A Wine setup window opens without a focused button.** When the bridge is connected, Linda reads the active dialog and you can use object navigation to review its text, progress bar and buttons. A window that closes before Wine can start the bridge may still be silent.
+* **The game speaks but Linda can't read its controls.** A game can send messages to Linda without exposing controls to accessibility tools. A pure `win32` prefix supports the 32-bit Controller Client only. The full accessibility bridge needs a 64-bit prefix with WoW64.
+* **Linda cannot find the Wine binaries.** Check that your package includes the Wine bridge. For a build from source, see the [developer reference](#developer-reference).
+* **The log mentions an isolated mount namespace.** Use the [Steam launch option](#steam-and-proton) or [set up the prefix](#set-up-a-wine-prefix) to let the application connect from inside its container.
+* **A previously configured prefix stopped working.** Check the runner path, then repeat setup. If that fails, remove the setup and add it again using the same prefix and runner.
+* **You need more detail.** Start Linda with `--debug-logging` and look in `~/.local/state/linda/nvda.log` for `Wine discovery:` or `Wine bridge`. **Debug logs can include private text, including typing echo.** [Review and redact logs](../CONTRIBUTING.md#report-a-problem) before sharing excerpts. Keep `wine-bridge.json` private. It contains connection credentials.
 
-## Developer Reference
+## How the bridge works
 
-- Cross-compile PE artifacts: `nix develop . -c make -C wine all`
-- Host Python integration: `source/linuxPlatform/wine/` (`paths.py`, `discovery.py`, `setup.py`, `server.py`, `controller.py`, `manager.py`, `arbitrator.py`, `vbuf.py`, `protocol.py`)
-- `NVDAObject` backend: `source/NVDAObjects/Wine/`
-- Test suites: `tests/linux/test_wine_ipc.py`, `tests/linux/test_wine_controller.py`, `tests/linux/test_wine_a11y.py`, `tests/linux/test_wine_browse.py`, `tests/linux/test_wine_seamless.py`
+Linda uses Windows helper programs without patching Wine. They connect to Linda over authenticated loopback TCP (`127.0.0.1`) using `$XDG_RUNTIME_DIR/linda/wine-bridge.json`.
+
+### Accessibility and Controller Client support
+
+* **MSAA, IAccessible2 and UI Automation.** Linda tracks focus, menus, alerts, live regions, carets and selections. It supports character, word, line and paragraph navigation through `TextInfo` and identifies each executable's architecture and `AppModule`.
+* **Browse mode.** `WineBuffer` supports UIA `Document` and `TextPattern`, MSHTML and IAccessible2 documents. Features include quick navigation, the elements list, focus mode and table navigation.
+* **NVDA Controller Client v1 to v3.** Linda supports `nvdaController_testIfRunning`, `speakText`, `cancelSpeech`, `brailleMessage`, `speakSsml`, `setOnSsmlMarkReachedCallback`, `isSpeaking` and `getProcessId`. Applications can load their own 32-bit or 64-bit client DLLs through the `NvdaCtlr.<session>.<desktop>` RPC endpoint or use the copies Linda installs.
+* **Screen reader detection.** While Linda runs, `linda_ncalrpc_host{64,32}.exe` exposes NVDA's hidden `wxWindowClassNR` / `"NVDA"` window and sets `SPI_SETSCREENREADER` on the interactive desktop for libraries such as Tolk.
+
+### Automatic discovery
+
+1. Linda looks for Wine processes owned by the current user in `/proc` and checks for live `/tmp/.wine-<uid>/server-*` sockets. It prioritizes the focused window.
+2. It identifies the Wine runner and prefix from the running processes, using `WINELOADER`, `WINESERVER`, `LD_LIBRARY_PATH`, `WINEPREFIX` or `STEAM_COMPAT_DATA_PATH/pfx`. It checks whether the prefix is `win64` or `win32`.
+3. It puts the matching `nvdaControllerClient64.dll`, `nvdaControllerClient32.dll` and `nvdaControllerClient.dll` files in the prefix's Windows system directories. It leaves third-party DLLs alone.
+4. Linda starts the helpers needed for the prefix unless they are already connected. On WoW64, `linda_wine_bridge64.exe` starts `linda_wine_helper32.exe` for 32-bit hooks. Under Proton the bridge and Controller Client host run as Wine system processes so they can exit with the game. With other Wine runners, the Controller Client host uses `--stdin-eof`.
+
+### Services and containers
+
+Setup copies helpers to `drive_c/Program Files/Linda/` and installs architecture-specific Controller Client DLLs in `system32` and, for WoW64, `syswow64`. It registers `LindaNcalrpcHost` and, on 64-bit prefixes, `LindaWineBridge` as `SERVICE_AUTO_START` services.
+
+Wine's `services.exe` starts services without the host's environment variables. Linda records configured prefixes in `$XDG_STATE_HOME/linda/wine-prefixes.json` and copies active connection information to `C:\ProgramData\Linda\wine-bridge.json` with mode `0600`. This lets services find the running reader even when a container has its own runtime directory.
+
+For Steam, `linda --wine-exec` runs before `pressure-vessel` enters the container. It makes `$XDG_RUNTIME_DIR/linda` available read-only through `PRESSURE_VESSEL_FILESYSTEMS_RO` and sets `WINE_HOST_XDG_RUNTIME_DIR`. If a prefix exists, it copies the connection information into the prefix and stages the helpers there. For new prefixes it uses `$XDG_CACHE_HOME/linda/wine-bin`.
+
+Unless `PROTON_REMOTE_DEBUG_CMD` is already set, Linda sets it so Proton uses its own Wine binary to run `linda_wine_bridge64.exe --system --with-ncalrpc` or, for a pure 32-bit prefix, `linda_ncalrpc_host32.exe --system`.
+
+## Environment variables
+
+* Use `LINDA_WINE_DIR` or `LINDA_WINE_BIN_DIR` to locate the bridge files in `bin/`, `bin64/` and `bin32/`. An empty value disables lookup.
+* Set `LINDA_WINE_BRIDGE=off` to disable the Wine bridge server and discovery.
+* Set `LINDA_WINE_BRIDGE_INFO` to a specific `wine-bridge.json` for an isolated test session. This disables host discovery unless you also set `LINDA_WINE_FORCE_DISCOVERY=1`.
+* Set `LINDA_WINE_DISABLE_DISCOVERY=1` to keep the bridge server running without host discovery. This is useful for testing automatic service startup.
+* `WINE_HOST_XDG_RUNTIME_DIR` points Wine and Proton inside a container to the host's runtime directory.
+
+## Developer reference
+
+From a checkout, run `nix develop . -c make -C wine all` to cross-compile the helpers into `build/wine/bin/`. Set `LINDA_WINE_DIR="$PWD/build/wine"` when running Linda with these files. See [building and testing](building.md) for Meson options and the sandboxed test rig.
+
+* [Host integration](../source/linuxPlatform/wine/) handles discovery, setup, the bridge and browse mode.
+* [Wine objects](../source/NVDAObjects/Wine/) implement the `NVDAObject` backend.
+* [Linux tests](../tests/linux/) include `test_wine_ipc.py`, `test_wine_controller.py`, `test_wine_a11y.py`, `test_wine_browse.py` and `test_wine_seamless.py`.

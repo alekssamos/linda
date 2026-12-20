@@ -3,7 +3,7 @@ tables read cell by cell, the elements list, and the language a page marks.
 
 LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_browseFeatures.py
 
-Each page gets its own NVDA and Firefox, NVDA first, as on a desktop where the screen reader is
+Each page gets its own NVDA and browser, NVDA first, as on a desktop where the screen reader is
 already running. Within a page the tests are steps in order, each starting where the one before
 left the page.
 """
@@ -11,10 +11,11 @@ left the page.
 import os
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import chromiumSession
 import desktopSession
 import harness
 import pytest
@@ -36,7 +37,7 @@ WORKSPACE_KEYS_OFF = "[org/mate/marco/global-keybindings]\n" + "".join(
 class Session:
 	desktop: DesktopSession
 	nvda: harness.Launch
-	firefox: webSession.FirefoxProcess
+	browser: webSession.FirefoxProcess
 	#: Whether marco leaves Control+Alt+arrows alone.
 	workspaceKeysOff: bool = False
 
@@ -68,6 +69,7 @@ def _openPage(
 	*,
 	workspaceKeysOff: bool = False,
 	env: dict[str, str] | None = None,
+	startBrowser: Callable[[DesktopSession, str], webSession.FirefoxProcess] = webSession.startFirefox,
 ) -> Iterator[Session]:
 	webSession.requireBrowseLibraries()
 	directory = tmp_path_factory.mktemp(Path(page).stem)
@@ -78,12 +80,12 @@ def _openPage(
 		nvda = desktop.startNVDA(webSession.BROWSE_CONFIG, env=env)
 		nvda.waitForLog("NVDA initialized", STARTUP_BOUND)
 		mark = desktop.mark()
-		firefox = webSession.startFirefox(desktop, page)
+		browser = startBrowser(desktop, page)
 		desktop.expect(firstLine, since=mark, timeout=LOAD_BOUND)
 		# Say all on load is cut short, so that what a step says is not queued behind it.
 		desktop.press("Control_L")
 		time.sleep(SETTLE)
-		yield Session(desktop, nvda, firefox, ownWindowManager)
+		yield Session(desktop, nvda, browser, ownWindowManager)
 
 
 def stepSaying(session: Session, chord: str, fragment: str, timeout: float = STEP_BOUND) -> int:
@@ -334,6 +336,16 @@ def english(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
 	yield from _openPage(tmp_path_factory, "featureLanguage.html", "heading level 1 Languages")
 
 
+@pytest.fixture(scope="class")
+def chromiumEnglish(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session]:
+	yield from _openPage(
+		tmp_path_factory,
+		"featureLanguage.html",
+		"heading level 1 Languages",
+		startBrowser=chromiumSession.startChromium,
+	)
+
+
 class TestLanguage:
 	"""With automatic language switching on, as it is by default, speech switches to the language a
 	page marks for each passage."""
@@ -343,6 +355,20 @@ class TestLanguage:
 		assert readLine(english, "Down", "This paragraph is in English.") == ["en"]
 		assert readLine(english, "Down", "Ten akapit jest po polsku.") == ["pl"]
 		assert readLine(english, "Down", "Back in English") == ["en"]
+
+	def test_chromiumParagraphAndSpanLanguages(self, chromiumEnglish: Session):
+		session = chromiumEnglish
+		stepSaying(session, "Control_L+Home", "Languages")
+		assert readLine(session, "Down", "This paragraph is in English.") == ["en"]
+		assert readLine(session, "Down", "Ten akapit jest po polsku.") == ["pl"]
+		mark = stepSaying(session, "Down", "Back in English")
+		assert languagesOf(session, mark, "Back in English") == ["en"]
+		assert languagesOf(session, mark, "jedno słowo") == ["pl"]
+		assert languagesOf(session, mark, "inside") == ["en"]
+		mark = stepSaying(session, "Down", "Nederlands met")
+		assert languagesOf(session, mark, "Nederlands met") == ["nl"]
+		assert languagesOf(session, mark, "ein deutsches Wort") == ["de"]
+		assert languagesOf(session, mark, "erin") == ["nl"]
 
 
 @pytest.fixture(scope="class")

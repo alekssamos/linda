@@ -3,12 +3,12 @@
 The first target is openSUSE Tumbleweed on x86-64. Both builds run offline.
 They use Tumbleweed's Python 3.13, the interpreter its `python3-louis` package is built for.
 
-- `linda-python` builds wxPython 4.3.2 with its bundled wxWidgets 3.3.4 for accessible GTK lists.
+* `linda-python` builds wxPython 4.3.2 with its bundled wxWidgets 3.3.4 for accessible GTK lists.
   The build tests Linda's tray icon setup on a virtual X display. It uses GTK's status icon
   because the AppIndicator backend crashes when Linda sets the icon before creating the menu.
   It also installs `detect-secrets` for log redaction. Only Linda imports from
   `/usr/lib64/linda/python`. Neither module replaces a system module.
-- `linda` builds the screen reader, the native libraries including MathCAT, and the separate
+* `linda` builds the screen reader, the native libraries including MathCAT, and the separate
   `linda-keyd` service RPM. X11 can run without the service. This recipe leaves out the Wine
   bridge and openevv. The distribution supplies eSpeak NG, ICU, liblouis and CLDR.
 
@@ -69,9 +69,10 @@ and update both specs together. Keep the versions in `linda-python.spec` aligned
 
 Install the three RPMs together on a disposable Tumbleweed desktop. Run `linda --help` and
 `linda --session-report` as a regular user. Check the settings category list with speech.
-For Wayland follow the [service setup instructions](../../readme.md) and check
-`systemctl status linda-keyd`. The package respects the distribution's service preset
-and ships the SELinux module for manual installation on enforcing systems.
+For Wayland, [check the keyboard service](../../docs/wayland.md#check-the-service).
+The package respects the distribution's service preset. If the service is disabled,
+run `sudo systemctl enable --now linda-keyd`. The package ships the SELinux module
+for manual installation on enforcing systems.
 
 Tumbleweed's `rpmlint` flags the existing `linda-keyd` polkit action as `polkit-user-privilege`.
 It grants the active local session access to the keyboard service. Review that policy

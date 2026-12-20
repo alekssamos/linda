@@ -54,6 +54,15 @@ _WINE_DAEMON_EXES = frozenset(
 		"winemenubuilder.exe",
 	}
 )
+_PROTON_BACKGROUND_EXES = _WINE_DAEMON_EXES | {
+	"explorer.exe",
+	"rundll32.exe",
+	"start.exe",
+	"steam.exe",
+	"steamservice.exe",
+	"steamwebhelper.exe",
+	"winedbg.exe",
+}
 
 _WINE_CLIENT_COMMS = frozenset({"wine", "wine64", "wine-preloader", "wine64-preloader"})
 _WINE_WRAPPER_ENV_KEYS = (
@@ -148,6 +157,7 @@ class DiscoveredPrefix:
 	hasUnmanagedBridge: bool = False
 	hasUnmanagedNcalrpc: bool = False
 	hasNonLindaClient: bool = False
+	isProton: bool = False
 	mountIsolated: bool = False
 	nsenterPrefix: list[str] = field(default_factory=list)
 
@@ -236,6 +246,24 @@ def _isWineDaemonEntry(entry: _ProcEntry) -> bool:
 	if any(name == "explorer.exe" for name in names):
 		return any(arg.lower() == "/desktop" for arg in entry.cmdline)
 	return False
+
+
+def _hasProtonApplication(entries: list[_ProcEntry]) -> bool:
+	"""Wait for a Windows application, not the Steam launchers waiting for wineserver to exit."""
+	found = False
+	for entry in entries:
+		if entry.isWineserver or entry.lindaExe:
+			continue
+		# Native wrappers and start.exe can mention the game in their arguments both before
+		# and after it runs. Wine sets comm to the PE name, truncated for long filenames.
+		name = entry.comm.lower()
+		if not name.endswith(".exe") and entry.cmdline:
+			name = os.path.basename(entry.cmdline[0].replace("\\", "/")).lower()
+		if name == "wineboot.exe":
+			return False
+		if name.endswith(".exe") and name not in _PROTON_BACKGROUND_EXES:
+			found = True
+	return found
 
 
 def _isWineProcess(
@@ -1025,11 +1053,21 @@ class WinePrefixDiscovery:
 			hasActiveWindow = activeWinPid is not None and any(e.pid == activeWinPid for e in group)
 			hasUnmanagedBridge = any(e.lindaExe in _LINDA_BRIDGE_EXES for e in group)
 			hasUnmanagedNcalrpc = any(e.lindaExe in _LINDA_NCALRPC_EXES for e in group)
-			hasNonLindaClient = any(
-				not e.isWineserver and e.lindaExe is None and not _isWineDaemonEntry(e) for e in group
-			)
-
 			prefixRaw = rawByReal[prefixReal]
+			isProton = (
+				any(e.env.get("STEAM_COMPAT_DATA_PATH") or e.env.get("PROTON_VERSION") for e in group)
+				or "proton" in wineBin.lower()
+				or (prefixRaw.endswith("/pfx") and "/compatdata/" in prefixRaw)
+			)
+			if isProton:
+				# Starting a host-side Wine process during Proton's desktop initialization
+				# can break explorer. Use the same application lifetime for idle cleanup.
+				hasNonLindaClient = wsPid is not None and _hasProtonApplication(group)
+			else:
+				hasNonLindaClient = any(
+					not e.isWineserver and e.lindaExe is None and not _isWineDaemonEntry(e) for e in group
+				)
+
 			runnerEnv["WINEPREFIX"] = prefixRaw
 			runnerEnv["WINELOADER"] = wineBin
 			if wineServerBin:
@@ -1070,6 +1108,7 @@ class WinePrefixDiscovery:
 					hasUnmanagedBridge=hasUnmanagedBridge,
 					hasUnmanagedNcalrpc=hasUnmanagedNcalrpc,
 					hasNonLindaClient=hasNonLindaClient,
+					isProton=isProton,
 					mountIsolated=mountIsolated,
 					nsenterPrefix=nsenterPrefix,
 				)
@@ -1319,7 +1358,9 @@ class WinePrefixDiscovery:
 
 			if self._stopEvent.is_set():
 				return
-			self._stageControllerDlls(Path(dp.prefixReal), dp.prefixReal, dp.arch, assets)
+			marker = setup.readSetupMarker(Path(dp.prefixReal))
+			if not marker or marker.get("installShims") is not False:
+				self._stageControllerDlls(Path(dp.prefixReal), dp.prefixReal, dp.arch, assets)
 
 			with self._lock:
 				bridgeProc = state.bridgeProc
@@ -1357,7 +1398,6 @@ class WinePrefixDiscovery:
 			if now < state.backoffUntil:
 				continue
 
-			marker = setup.readSetupMarker(Path(dp.prefixReal))
 			if (
 				marker
 				and marker.get("servicesRegistered")
@@ -1377,6 +1417,10 @@ class WinePrefixDiscovery:
 				if self._stopEvent.is_set():
 					return
 				cmd = [*dp.nsenterPrefix, dp.wineBin, str(assets.bridgeExe)]
+				# Steam can outlive our launcher process and keep its pipes open. Let
+				# wineserver signal both helpers when the last application exits.
+				if dp.isProton:
+					cmd.append("--system")
 				try:
 					proc = subprocess.Popen(
 						cmd,
@@ -1406,12 +1450,17 @@ class WinePrefixDiscovery:
 				if self._stopEvent.is_set():
 					return
 				hostExe = assets.ncalrpcHost32Exe if dp.arch == "win32" else assets.ncalrpcHost64Exe
-				cmd = [*dp.nsenterPrefix, dp.wineBin, str(hostExe), "--stdin-eof"]
+				cmd = [
+					*dp.nsenterPrefix,
+					dp.wineBin,
+					str(hostExe),
+					"--system" if dp.isProton else "--stdin-eof",
+				]
 				try:
 					proc = subprocess.Popen(
 						cmd,
 						env=dp.runnerEnv,
-						stdin=subprocess.PIPE,
+						stdin=subprocess.DEVNULL if dp.isProton else subprocess.PIPE,
 						stdout=subprocess.DEVNULL,
 						stderr=subprocess.DEVNULL,
 						start_new_session=True,

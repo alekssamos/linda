@@ -871,6 +871,38 @@ def reaches(key, timeout=3.0):
 	return False
 """
 
+#: Put python-xlib's request number one ahead of the server's on this connection alone. The
+#: next property reply then fails the same sequence check as in issue 219.
+OUT_OF_SYNC_CHILD = r"""
+first = makeWindow()
+source.setCapture("browse")
+assert source.awaitCommands(3)
+old = source._display
+
+def loseSync():
+	old.display.request_serial = (old.display.request_serial + 1) % 65536
+	source._windowPid(source._captureWindow)
+
+source._post(loseSync)
+assert source.awaitCommands(5)
+result = {
+	"reconnected": source._display is not old,
+	"reached": reaches("space", timeout=1),
+	"delivered": (0x20, False) in delivered,
+	"ordinary": reaches("a"),
+}
+source.stop()
+"""
+
+
+def test_unexpectedXReplyRestoresKeyboardAndDocumentGrabs(tmp_path: Path):
+	with DesktopSession(tmp_path / "desktop", windowManager=False):
+		done = harness.runChild(tmp_path, SOURCE_CHILD + OUT_OF_SYNC_CHILD, timeout=30)
+	assert done.error is None, done.error
+	done.assertClean()
+	assert done.value == {"reconnected": True, "reached": False, "delivered": True, "ordinary": True}
+
+
 #: Shift+Tab in browse mode, the Tab kept and sent back by NVDA a moment later as
 #: KeyboardInputGesture.send sends it, while the person still holds both keys; then let go of in
 #: each order. Each press of Tab the window gets, with whether Shift was down for it.

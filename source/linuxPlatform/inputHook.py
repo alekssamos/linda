@@ -315,6 +315,14 @@ def captureModeFor(focus) -> CaptureMode:
 		return "off"
 	import browseMode
 
+	from linuxPlatform.wine import arbitrator
+
+	if arbitrator.gamescopeWineFocused():
+		from NVDAObjects.AtSpi import AtSpi
+
+		if isinstance(focus, AtSpi) and _processOf(focus) != os.getpid():
+			return "off"
+
 	try:
 		interceptor = focus.treeInterceptor
 	# A focus that has just gone away raises whatever its kind of object raises; it has no document.

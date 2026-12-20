@@ -474,7 +474,7 @@ def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSe
 	# Escape closes a submenu, and then the menu.
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Down", "Tools sub Menu T 2 of 9")
-	step(desktop, "Right", "View log L 1 of 6")
+	step(desktop, "Right", "View log L 1 of …")
 	step(desktop, "Escape", "Tools sub Menu T 2 of 9")
 	step(desktop, "Escape", *AT_START)
 

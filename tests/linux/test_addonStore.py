@@ -300,7 +300,7 @@ def readUntil(desktop: DesktopSession, chord: str, start: str, presses: int = 15
 
 def openToolsMenu(desktop: DesktopSession) -> None:
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
-	step(desktop, "t", "View log L 1 of 6")
+	step(desktop, "t", "View log L 1 of …")
 
 
 def openStoreCategory(desktop: DesktopSession) -> None:

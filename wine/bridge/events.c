@@ -36,6 +36,7 @@
 
 static HWINEVENTHOOK g_win_event_hook = NULL;
 static HWND g_last_fg_hwnd = NULL;
+static HWND g_pending_dialog = NULL;
 static HWND g_last_focus_hwnd = NULL;
 static LONG g_last_focus_obj_id = 0;
 static LONG g_last_focus_child_id = 0;
@@ -327,6 +328,25 @@ bool events_get_active_menu_snapshot(DWORD win_pid, bridge_snapshot_t *out_snap)
 	return true;
 }
 
+static BOOL CALLBACK find_visible_child(HWND child, LPARAM data) {
+	if (!IsWindowVisible(child)) {
+		return TRUE;
+	}
+	*(bool *)data = true;
+	return FALSE;
+}
+
+/* A dialog without a caption can be a live Wine setup prompt or a frame being
+ * torn down by EndDialog. Only report the active window with visible content. */
+static bool is_live_dialog(HWND hwnd) {
+	if (hwnd != GetForegroundWindow() || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)) {
+		return false;
+	}
+	bool found = false;
+	EnumChildWindows(hwnd, find_visible_child, (LPARAM)&found);
+	return found;
+}
+
 void events_emit_foreground(HWND hwnd) {
 	if (!g_ipc_client || !linda_ipc_is_connected(g_ipc_client)) {
 		return;
@@ -418,11 +438,28 @@ void events_emit_foreground(HWND hwnd) {
 		linda_ipc_send_event(g_ipc_client, "a11y.foregroundWindow", jb.data);
 	}
 	linda_json_buf_free(&jb);
+
+	/* Check once after activation settles. A setup dialog can become the
+	 * foreground before its controls are visible, with no keyboard focus. */
+	g_pending_dialog = has_snap && strcmp(snap.window_class_name, "#32770") == 0 ? hwnd : NULL;
 }
 
 void events_poll_foreground_alive(void) {
 	if (g_last_fg_hwnd && !IsWindow(g_last_fg_hwnd)) {
 		events_emit_foreground(NULL);
+	}
+	HWND dlg = g_pending_dialog;
+	g_pending_dialog = NULL;
+	if (!dlg || dlg != g_last_fg_hwnd || (g_last_focus_hwnd == dlg && g_last_emitted_focus_id[0]) ||
+		!is_live_dialog(dlg)) {
+		return;
+	}
+	GUITHREADINFO gti = {0};
+	gti.cbSize = sizeof(gti);
+	DWORD tid = GetWindowThreadProcessId(dlg, NULL);
+	if (tid && GetGUIThreadInfo(tid, &gti) && (!gti.hwndFocus || gti.hwndFocus == dlg) &&
+		!(gti.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE))) {
+		events_emit_focus_hwnd(dlg, OBJID_CLIENT, 0);
 	}
 }
 
@@ -450,8 +487,7 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 			return;
 		}
 	}
-	/* Suppress dying #32770 dialog frames during EndDialog teardown. */
-	if (wcscmp(cls_buf, L"#32770") == 0 && GetWindowTextLengthW(hwnd) == 0) {
+	if (wcscmp(cls_buf, L"#32770") == 0 && GetWindowTextLengthW(hwnd) == 0 && !is_live_dialog(hwnd)) {
 		return;
 	}
 	GUITHREADINFO focus_gti;
@@ -470,6 +506,10 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 		}
 		if (!focus_gti.hwndFocus) {
 			HWND fg_now = GetForegroundWindow();
+			/* Ignore delayed focus from the owner while its setup dialog is active. */
+			if (fg_now == g_pending_dialog && fg_now != hwnd_root && is_window_owned_by(fg_now, hwnd_root)) {
+				return;
+			}
 			if (fg_now && IsWindow(fg_now) && fg_now != hwnd_root &&
 				!is_window_owned_by(hwnd_root, fg_now) && !is_window_owned_by(fg_now, hwnd_root)) {
 				return;
@@ -519,7 +559,7 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 	}
 	bridge_snapshot_t snap;
 	if (bridge_resolve_focus_hwnd_snapshot(hwnd, obj_id, child_id, &snap)) {
-		if (strcmp(snap.window_class_name, "#32770") == 0 && !snap.has_name) {
+		if (strcmp(snap.window_class_name, "#32770") == 0 && !snap.has_name && !is_live_dialog(hwnd)) {
 			return;
 		}
 		if (!skip_focus_match) {
@@ -984,13 +1024,24 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 			}
 			return;
 		}
-		if (msg->uia_event_id == 20024 /* UIA_LiveRegionChangedEventId */ ||
+		/* Older hooks still loaded in a running application encoded a notification
+		 * as a live region with a numeric kind. Keep the cross-bitness wire layout. */
+		bool notification = msg->uia_event_id == 20035 /* UIA_NotificationEventId */ ||
+			(msg->uia_event_id == 20024 && msg->has_num);
+		if (notification && (!msg->str_val[0] || !msg->win_pid)) {
+			uia_discard_lres(msg->provider_lres);
+			return;
+		}
+		if (notification || msg->uia_event_id == 20024 /* UIA_LiveRegionChangedEventId */ ||
 			msg->uia_event_id == 20012 /* UIA_SelectionItem_ElementSelectedEventId */) {
-			const char *kind = (msg->uia_event_id == 20024) ? "liveRegion" : "selectionChange";
-			browse_bridge_on_uia_event(hwnd, msg->uia_event_id, msg->prop_id, NULL);
+			const char *kind = notification ? "notification" :
+				(msg->uia_event_id == 20024 ? "liveRegion" : "selectionChange");
+			if (!notification) {
+				browse_bridge_on_uia_event(hwnd, msg->uia_event_id, msg->prop_id, NULL);
+			}
 			bridge_snapshot_t snap;
 			bool got = resolve_hook_uia_target(hwnd, msg, &snap);
-			if (!got && msg->uia_event_id == 20024 && msg->has_num && msg->str_val[0] && msg->win_pid) {
+			if (!got && notification) {
 				/* UiaRaiseNotificationEvent can have text but no window or usable provider.
 				 * Give each notification its own ID so queued events cannot replace one another. */
 				bridge_snapshot_init(&snap, hwnd, NULL);
@@ -1008,14 +1059,12 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 					if (snap.is_password) bridge_mask_wstr(snap.name);
 					snap.has_name = true;
 				}
-				if (msg->uia_event_id == 20024) {
-					if (msg->has_num) {
-						if (msg->prop_id == 0 /* ImportantAll */ ||
-							msg->prop_id == 1 /* ImportantMostRecent */) {
-							snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "assertive");
-						} else if (!snap.live_politeness[0]) {
-							snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "polite");
-						}
+				if (notification || msg->uia_event_id == 20024) {
+					if (notification) {
+						snap.has_notification = true;
+						snap.notification_kind = (msg->num_val >= 0 && msg->num_val <= 4) ?
+							(int32_t)msg->num_val : 4; /* NotificationKind_Other */
+						snap.notification_processing = msg->prop_id;
 					} else if (!snap.live_politeness[0]) {
 						snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "polite");
 					}

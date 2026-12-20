@@ -182,6 +182,30 @@ def assertBackspaceRun(fields: Fields, name: str, mark: int, before: str, caret:
 	assert positions[-1] == len(gone) - 1, f"said {spoken} last for {gone!r}"
 
 
+def test_typedWordsAfterDeletingASelection(fields: Fields):
+	"""Only the replacement word should be spoken after deleting the previous one (#227)."""
+	fields.focusField("entry")
+	fields.set("entry", "", 0)
+	desktop = fields.desktop
+	mark = desktop.mark()
+	desktop.press("Insert+3")
+	desktop.expect("Speak typed words Only in edit controls", since=mark)
+	for key in ("Delete", "BackSpace"):
+		desktop.typeText("ga")
+		desktop.press("ctrl+a", key)
+		assert fields.state("entry")[0] == ""
+		mark = desktop.mark()
+		desktop.typeText("me ")
+		desktop.expect("me", since=mark)
+		assert "game" not in fields.spoken(mark)
+	# A correction within a word still keeps the characters before the one removed.
+	desktop.typeText("cat")
+	desktop.press("BackSpace")
+	mark = desktop.mark()
+	desktop.typeText("r ")
+	desktop.expect("car", since=mark)
+
+
 def test_backspaceOneAtATime(fields: Fields):
 	fields.focusField("entry")
 	fields.set("entry", DISTINCT, len(DISTINCT))

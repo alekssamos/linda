@@ -611,9 +611,18 @@ def handleTextChange(
 			return
 		if inside and not claimEcho(key.time):
 			return
-		if key.vkCode == VK_BACK:
-			# Clears the character from the word NVDA builds for typed word echo; nothing is spoken.
+		if key.vkCode == VK_BACK and (
+			length <= 1 or getattr(focus, "role", None) == _terminalRole() or (text and isOneCharacter(text))
+		):
+			# Keep the rest of the word for a correction. A terminal may redraw a whole line for it.
 			eventHandler.queueEvent("typedCharacter", focus, ch="\b")
+		else:
+			# Delete or a bulk removal ends the pending word. Queue the reset after any earlier
+			# characters reported in the same AT-SPI batch, before the replacement text.
+			import queueHandler
+			import speech
+
+			queueHandler.queueFunction(queueHandler.eventQueue, speech.clearTypedWordBuffer)
 		if known and getattr(focus, "echoesDeletion", False):
 			deleted = None if focus.isProtected else text
 			backspace = key.vkCode == VK_BACK

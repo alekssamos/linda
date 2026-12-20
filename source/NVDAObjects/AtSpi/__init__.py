@@ -1105,6 +1105,39 @@ class AtSpi(NVDAObject):
 			return None
 		return super().simpleFirstChild
 
+	def _findSimpleNext(self, useChild=False, useParent=True, goPrevious=False):
+		"""Walk layout objects in review order without recursing once per GTK sibling.
+
+		A stale index can take us back to the same accessible in a fresh Python wrapper.
+		Track bus addresses and resume at the enclosing layout's sibling on a cycle.
+		"""
+		sibling = "previous" if goPrevious else "next"
+		child = "lastChild" if goPrevious else "firstChild"
+		seen = {self.node}
+		ancestor = self
+		pending = [self]
+		item = getattr(self, child) if useChild else None
+		while True:
+			if item and item.node not in seen:
+				seen.add(item.node)
+				presentation = item.presentationType
+				if presentation == self.presType_content:
+					return item
+				pending.append(item)
+				if presentation == self.presType_layout:
+					item = getattr(item, child)
+					continue
+			if pending:
+				item = getattr(pending.pop(), sibling)
+				continue
+			if not useParent:
+				return None
+			ancestor = ancestor.parent
+			if not ancestor or ancestor.node in seen or ancestor.presentationType == self.presType_content:
+				return None
+			seen.add(ancestor.node)
+			item = getattr(ancestor, sibling)
+
 	def _get_indexInParent(self) -> int | None:
 		try:
 			index = _client().indexInParent(self.node)
