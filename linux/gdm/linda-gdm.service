@@ -1,0 +1,16 @@
+[Unit]
+Description=Linda screen reader for the GNOME login screen
+After=gnome-session-initialized.target
+PartOf=gnome-session@gnome-login.target
+RefuseManualStart=yes
+ConditionPathExists=/etc/linda-gdm-enabled
+ConditionEnvironment=XDG_SESSION_TYPE=wayland
+
+[Service]
+Type=exec
+Restart=on-failure
+RestartSec=2s
+Slice=session.slice
+TimeoutStopSec=5s
+Environment=XDG_SESSION_CLASS=greeter
+ExecStart=/usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py

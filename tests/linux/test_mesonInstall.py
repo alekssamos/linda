@@ -20,6 +20,7 @@ import runpy
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -155,6 +156,12 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		f"{PREFIX}/share/metainfo/io.github.mudb0y.linda.metainfo.xml",
 		f"{PREFIX}/share/man/man1/linda.1",
 		f"{PREFIX}/share/man/man1/linda-say.1",
+		f"{PREFIX}/lib/linda-gdm/launch.py",
+		f"{PREFIX}/lib/linda-gdm/linda-set-gdm-autostart",
+		f"{PREFIX}/lib/systemd/user/linda-gdm.service",
+		f"{PREFIX}/lib/systemd/user/gnome-session@gnome-login.target.d/50-linda.conf",
+		f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop",
+		f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.gdm.policy",
 		*(f"{installed.libDir}/linda/{name}" for name in LIBRARIES),
 		f"{PREFIX}/libexec/linda/linda-keyd",
 	}
@@ -181,7 +188,9 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 	assert not (installed.appDir / MATHCAT_TEST_LANGUAGE).exists()
 	for relative in (
 		"linda.py",
+		"contentRecog/tesseractOcr.py",
 		"linuxPlatform/installPaths.py",
+		"linuxPlatform/tesseract.py",
 		"cldr/pl.dic",
 		"locale/pl/symbols.dic",
 		"cldr/pt_PT.dic",
@@ -195,6 +204,21 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 	assert (appDir / "copying.txt").read_bytes() == (ROOT / "copying.txt").read_bytes()
 	# Nothing generated in the checkout comes along: the build directory is where it was made.
 	assert not (ROOT / "source" / "linuxPlatform" / "installPaths.py").exists()
+
+
+def test_gdmLaunchersAndPolicyUseInstalledPaths(installed: Installed):
+	"""The two GDM startup paths must agree, and polkit must authorize the installed helper."""
+	helper = f"{PREFIX}/lib/linda-gdm/linda-set-gdm-autostart"
+	assert os.access(installed.path(helper), os.X_OK)
+	policy = installed.path(f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.gdm.policy")
+	action = ET.parse(policy).find("action[@id='io.github.mudb0y.linda.gdm.configure']")
+	assert action is not None
+	assert action.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == helper
+	command = f"{PREFIX}/bin/python3 -ISB {PREFIX}/lib/linda-gdm/launch.py"
+	unit = installed.path(f"{PREFIX}/lib/systemd/user/linda-gdm.service")
+	desktop = installed.path(f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop")
+	assert f"ExecStart={command}" in unit.read_text().splitlines()
+	assert f"Exec={command}" in desktop.read_text().splitlines()
 
 
 def test_installsTheGeneratedDocumentation(installed: Installed):
@@ -329,6 +353,48 @@ def test_installedCopyStartsSpeaksAndExits(installed: Installed, pipewire: Pipew
 		assert name not in environment
 	assert "Loaded synthDriver espeak" in text, text[-8000:]
 	assert harness.changedPaths(before, harness.treeState(installed.destDir)) == []
+
+
+@pytest.mark.rigSession("wayland")
+def test_installedGreeterSoundsAndRemovesItsProfile(
+	installed: Installed, pipewire: PipewireFixture, tmp_path: Path
+):
+	"""Start the installed reader in the rig's Wayland session and stop it as the GDM supervisor does."""
+	# The rig has neither a system GDM preference nor a root-owned installation. Use a private flag
+	# and the import paths Meson recorded, leaving the administrator helper out of this test.
+	guard = runpy.run_path(str(installed.path(f"{PREFIX}/lib/linda-gdm/launch.py")))
+	flag = tmp_path / "linda-gdm-enabled"
+	flag.touch()
+	code = f"""
+import sys
+sys.path[:] = {[str(installed.appDir), *guard["IMPORTS"]]!r}
+from linuxPlatform import gdmAutostart
+gdmAutostart._FLAG = {str(flag)!r}
+import linda
+linda.main()
+"""
+	environment = installedEnvironment(installed)
+	environment["XDG_SESSION_CLASS"] = "greeter"
+	runtime = Path(environment["XDG_RUNTIME_DIR"])
+	before = set(runtime.glob("linda-gdm-*"))
+	monitor = pipewire.monitor()
+	started = time.monotonic_ns()
+	process = subprocess.Popen(
+		[sys.executable, "-ISB", "-c", code, "--gdm-greeter"],
+		env=environment,
+	)
+	try:
+		heard = monitor.soundAfter(started, timeout=STARTUP_BOUND)
+		monitor.silenceAfter(heard, timeout=STARTUP_BOUND)
+		(profile,) = set(runtime.glob("linda-gdm-*")) - before
+		assert profile.is_dir() and profile.stat().st_mode & 0o777 == 0o700
+		process.terminate()
+		assert process.wait(SHUTDOWN_BOUND) == 0
+		assert not profile.exists()
+	finally:
+		if process.poll() is None:
+			process.kill()
+			process.wait()
 
 
 def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: PipewireFixture, tmp_path: Path):

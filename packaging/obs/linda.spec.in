@@ -155,6 +155,16 @@ test -s %{buildroot}%{_datadir}/doc/linda/en/userGuide.html
 %{_datadir}/mime/packages/linda-mime.xml
 %{_mandir}/man1/linda.1*
 %{_mandir}/man1/linda-say.1*
+# GDM reads the login screen without the optional keyboard service.
+%{_prefix}/lib/linda-gdm
+%{_userunitdir}/linda-gdm.service
+%dir %{_userunitdir}/gnome-session@gnome-login.target.d
+%{_userunitdir}/gnome-session@gnome-login.target.d/50-linda.conf
+%dir %{_datadir}/gdm
+%dir %{_datadir}/gdm/greeter
+%dir %{_datadir}/gdm/greeter/autostart
+%{_datadir}/gdm/greeter/autostart/linda-gdm.desktop
+%{_datadir}/polkit-1/actions/io.github.mudb0y.linda.gdm.policy
 
 %files keyd
 %license copying.txt

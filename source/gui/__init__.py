@@ -68,6 +68,7 @@ from .settingsDialogs import (
 	SpeechSettingsPanel,
 	SpeechSymbolsDialog,
 	SynthesizerSelectionDialog,
+	TesseractOcrPanel,
 	VisionSettingsPanel,
 )
 from .startupDialogs import WelcomeDialog
@@ -319,6 +320,9 @@ class MainFrame(wx.Frame):
 
 	def onVisionSettingsCommand(self, evt: wx.CommandEvent):
 		self.popupSettingsDialog(NVDASettingsDialog, VisionSettingsPanel)
+
+	def onOcrSettingsCommand(self, evt: wx.CommandEvent):
+		self.popupSettingsDialog(NVDASettingsDialog, TesseractOcrPanel)
 
 	def onKeyboardSettingsCommand(self, evt):
 		self.popupSettingsDialog(NVDASettingsDialog, KeyboardSettingsPanel)

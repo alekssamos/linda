@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Linda screen reader
+Exec=/usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py
+NoDisplay=true
+X-GNOME-AutoRestart=true

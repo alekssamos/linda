@@ -407,3 +407,29 @@ for label, protected in (("plain", False), ("password", True)):
 """,
 	)
 	assert value == {"plain": [], "password": ["*"]}, value
+
+
+def test_gdmEchoesOnlyMaskForFocusedEditWithoutKeyboard(tmp_path: Path):
+	value = _run(
+		tmp_path,
+		r"""
+from linuxPlatform import session
+
+events = []
+session.isGdmGreeter = lambda: True
+typedChars._interruptsForCharacters = lambda: False
+typedChars._queueEcho = lambda interrupt, callback: callback()
+eventHandler.executeEvent = lambda name, obj, **kwargs: events.append((name, kwargs["ch"]))
+focus = types.SimpleNamespace(node=Node(":1.5", "/field", None), isProtected=True)
+eventHandler.lastQueuedFocusObject = focus
+typedChars.handleTextChange(focus, "insert", 0, 1, None)
+typedChars.handleTextChange(focus, "insert", 1, 1, "x")
+typedChars.handleTextChange(focus, "delete", 0, 1, None)
+other = types.SimpleNamespace(node=Node(":1.5", "/other", None), isProtected=True)
+typedChars.handleTextChange(other, "insert", 0, 1, None)
+focus.isProtected = False
+typedChars.handleTextChange(focus, "insert", 0, 1, "x")
+result = events
+""",
+	)
+	assert value == [["typedCharacter", "*"], ["typedCharacter", "*"]]

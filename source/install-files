@@ -116,6 +116,7 @@ appModules/nvda.py
 appModules/obu.py
 appModules/openwith.py
 appModules/outlook.py
+appModules/pidgin.py
 appModules/plasmashell.py
 appModules/poedit.py
 appModules/powerpnt.py
@@ -131,6 +132,7 @@ appModules/systemsettings.py
 appModules/taskmgr.py
 appModules/teams.py
 appModules/teamtalk4classic.py
+appModules/telegram.py
 appModules/thunderbird.py
 appModules/totalcmd.py
 appModules/ttermpro.py
@@ -234,6 +236,7 @@ config/profileUpgrader.py
 config/registry.py
 contentRecog/__init__.py
 contentRecog/recogUi.py
+contentRecog/tesseractOcr.py
 controlTypes/__init__.py
 controlTypes/deprecatedAliases.py
 controlTypes/descriptionFrom.py
@@ -317,6 +320,7 @@ linuxPlatform/addonPortability.py
 linuxPlatform/atspi/__init__.py
 linuxPlatform/atspi/accessibleFor.py
 linuxPlatform/atspi/batch.py
+linuxPlatform/atspi/chatLogs.py
 linuxPlatform/atspi/client.py
 linuxPlatform/atspi/handler.py
 linuxPlatform/atspi/liveRegions.py
@@ -346,6 +350,8 @@ linuxPlatform/exitGuard.py
 linuxPlatform/files.py
 linuxPlatform/gammaCurtain.py
 linuxPlatform/gammaCurtainRamps.py
+linuxPlatform/gdmAutostart.py
+linuxPlatform/gdmSupervisor.py
 linuxPlatform/glibUnix.py
 linuxPlatform/htmlMessage.py
 linuxPlatform/idleInhibitor.py
@@ -405,6 +411,7 @@ linuxPlatform/soundThemes/onj/start.wav
 linuxPlatform/speakService.py
 linuxPlatform/synthDriverPaths.py
 linuxPlatform/systemdNotify.py
+linuxPlatform/tesseract.py
 linuxPlatform/threads.py
 linuxPlatform/utf16.py
 linuxPlatform/vbufEngine.py

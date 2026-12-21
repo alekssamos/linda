@@ -20,7 +20,9 @@ from ownGuiSession import AT_START, readWindow, startAtFixture, walk
 
 WAYLAND = "Not available in this Wayland session."
 LINUX_UNSUPPORTED: list[str] = []
-WAYLAND_UNSUPPORTED = sorted(["MOUSE_TRACKING", "POINTER", "SCREEN_CURTAIN", "VISUAL_HIGHLIGHT"])
+WAYLAND_UNSUPPORTED = sorted(
+	["CONTENT_RECOGNITION", "MOUSE_TRACKING", "POINTER", "SCREEN_CURTAIN", "VISUAL_HIGHLIGHT"]
+)
 #: A display number no rig server takes: the X rig's is 99, the curtain's tests take 71 to 73, and the
 #: compositors' Xwayland 10 and 11.
 FAKE_DISPLAY = ":47"
@@ -154,6 +156,7 @@ def assertWaylandAnswers(done: harness.ChildResult, kind: str) -> None:
 	assert not value["pointerAvailable"]
 	assert {name: value[name] for name in SWITCHED_OFF} == SWITCHED_OFF
 	assert "VisionSettingsPanel" not in value["categories"], value["categories"]
+	assert "TesseractOcrPanel" not in value["categories"], value["categories"]
 	assert "PrivacyAndSecuritySettingsPanel" in value["categories"], value["categories"]
 
 
@@ -231,7 +234,7 @@ os.unlink(FAKE_X)
 	assert done.value == {"kind": kind, "highlightStarts": False, "xConnections": 0}
 
 
-#: The settings' categories with Visual Highlight's gone.
+#: Neither Visual Highlight nor Tesseract OCR is available on Wayland.
 CATEGORIES = [
 	"General 1 of 18",
 	"Speech 2 of 18",

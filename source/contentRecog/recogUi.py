@@ -11,6 +11,7 @@ NVDA scripts or GUI call the L{recognizeNavigatorObject} function with the recog
 """
 
 import ctypes  # noqa: I001
+import threading
 from typing import TYPE_CHECKING
 import api
 import ui
@@ -21,8 +22,8 @@ import controlTypes
 import browseMode
 import cursorManager
 import eventHandler
-import exceptions
 import textInfos
+from locationHelper import RectLTWH
 from logHandler import log
 from speech import sayAll
 import queueHandler
@@ -42,7 +43,7 @@ def _shouldBlockScreenCurtainEnable(focusObj: NVDAObjects.NVDAObject) -> bool:
 
 def _captureImage(imageInfo: RecogImageInfo) -> ctypes.Array:
 	sb = screenBitmap.ScreenBitmap(imageInfo.recogWidth, imageInfo.recogHeight)
-	return sb.captureImage(
+	return sb.capturePixels(
 		imageInfo.screenLeft,
 		imageInfo.screenTop,
 		imageInfo.screenWidth,
@@ -61,6 +62,10 @@ class RecogResultNVDAObject(cursorManager.CursorManager, NVDAObjects.NVDAObject)
 	# Translators: The title of the document used to present the result of content recognition.
 	name = _("Result")
 	treeInterceptor = None
+
+	def _get_isInForeground(self) -> bool:
+		# Activating text clicks on the screen, which holds only while the recognized window is in front.
+		return self.parent.isInForeground
 
 	def __init__(self, result=None, obj=None):
 		self.parent = parent = api.getFocusObject()
@@ -145,6 +150,9 @@ class RefreshableRecogResultNVDAObject(RecogResultNVDAObject, LiveText):
 	):
 		self.recognizer = recognizer
 		self.imageInfo = imageInfo
+		self._captureLock = threading.Lock()
+		#: Identifies the capture that may still go on to recognition; None after a cancel.
+		self._captureToken: object | None = None
 		super().__init__(result=None, obj=obj)
 		LiveText.initOverlayClass(self)
 
@@ -154,13 +162,37 @@ class RefreshableRecogResultNVDAObject(RecogResultNVDAObject, LiveText):
 			# more. This means the user dismissed the recognition result, so we
 			# shouldn't recognize again.
 			return
-		imgInfo = self.imageInfo
+		# Reading and scaling a large image takes time that NVDA's main thread must not spend.
+		with self._captureLock:
+			self._captureToken = token = object()
+		threading.Thread(
+			target=self._captureAndRecognize,
+			args=(token, onResult),
+			name="contentRecogCapture",
+			daemon=True,
+		).start()
+
+	def _captureAndRecognize(self, token: object, onResult: onRecognizeResultCallbackT):
 		try:
-			pixels = _captureImage(imgInfo)
-		except (RuntimeError, exceptions.CallCancelled) as e:
-			onResult(e)
+			pixels = _captureImage(self.imageInfo)
+		# Whatever goes wrong must reach onResult, or the recognition never ends.
+		except Exception as e:  # noqa: BLE001
+			with self._captureLock:
+				cancelled = token is not self._captureToken
+			if not cancelled:
+				onResult(e)
 			return
-		self.recognizer.recognize(pixels, self.imageInfo, onResult)
+		with self._captureLock:
+			# Cancelled while the image was being read: nothing is to be recognized, or reported.
+			if token is not self._captureToken:
+				return
+			self.recognizer.recognize(pixels, self.imageInfo, onResult)
+
+	def cancel(self):
+		"""Cancel the recognition in progress, whether it is reading the image or recognizing it."""
+		with self._captureLock:
+			self._captureToken = None
+			self.recognizer.cancel()
 
 	def _onFirstResult(self, result: RecognitionResult | Exception):
 		global _activeRecog
@@ -264,21 +296,22 @@ def recognizeNavigatorObject(recognizer: ContentRecognizer):
 	# Translators: Reported when content recognition (e.g. OCR) is attempted,
 	# but the content is not visible.
 	notVisibleMsg = _("Content is not visible")
-	try:
-		left, top, width, height = nav.location
-	except TypeError:
-		log.debugWarning("Object returned location %r" % nav.location)  # noqa: UP031
+	location = nav.location
+	if not location:
 		ui.message(notVisibleMsg)
 		return
-	if not recognizer.validateCaptureBounds(nav.location):
+	if not recognizer.validateCaptureBounds(location):
 		return
 	try:
-		imgInfo = RecogImageInfo.createFromRecognizer(left, top, width, height, recognizer)
-	except ValueError:
+		# A scrolling document can be much larger than the screen. Clip before allocating
+		# the capture and use the same origin when mapping recognized words back to it.
+		visible = RectLTWH(*location).intersection(RectLTWH(*api.getDesktopObject().location))
+		imgInfo = RecogImageInfo.createFromRecognizer(*visible, recognizer)
+	except (TypeError, ValueError):
 		ui.message(notVisibleMsg)
 		return
 	if _activeRecog:
-		_activeRecog.recognizer.cancel()
+		_activeRecog.cancel()
 	# Translators: Reporting when content recognition (e.g. OCR) begins.
 	ui.message(_("Recognizing"))
 	_activeRecog = RefreshableRecogResultNVDAObject(recognizer=recognizer, imageInfo=imgInfo)

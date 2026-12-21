@@ -15,8 +15,10 @@ import speech
 import textInfos
 from config.configFlags import OutputMode
 from controlTypes import OutputReason, Role, State, TextPosition
+from linuxPlatform.atspi import client as atspiClient
 from linuxPlatform.atspi import handler
 from linuxPlatform.atspi.client import Node, NodeGone
+from locationHelper import RectLTWH
 from NVDAObjects import NVDAObject
 from NVDAObjects.AtSpi import AtSpi, _client
 from NVDAObjects.behaviors import EditableTextBase
@@ -345,6 +347,28 @@ class CalcCellOverlay(EditableTextBase, LibreOfficeText):
 	Passes navigation keys straight through while moving across cells, and enables character/word
 	caret reading and formatting announcements once inline editing is active.
 	"""
+
+	def _get_location(self) -> RectLTWH | None:
+		if atspiClient.windowCoordinates():
+			return AtSpi._get_location(self)
+		c = _client()
+		try:
+			frame = c.topLevel(self.node)
+			if frame is not None and frame != self.node:
+				window = c.windowExtents(self.node)
+				frameRect = c.extents(frame)
+				if window is not None and frameRect is not None:
+					# LibreOffice's AT-SPI SCREEN extents put descendants above their real place; its
+					# WINDOW extents measured from the top-level frame's screen origin are accurate.
+					return RectLTWH(
+						frameRect[0] + window[0],
+						frameRect[1] + window[1],
+						window[2],
+						window[3],
+					)
+		except NodeGone:
+			pass
+		return AtSpi._get_location(self)
 
 	def initOverlayClass(self) -> None:
 		# Enter commits the cell edit in Calc rather than inserting a newline inside it.

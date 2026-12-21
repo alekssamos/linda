@@ -21,6 +21,8 @@ class Feature(Enum):
 	POINTER = auto()
 	#: Following the pointer as it moves, and the audio coordinates it plays.
 	MOUSE_TRACKING = auto()
+	#: OCR, which reads the screen from the X server at the places AT-SPI gives.
+	CONTENT_RECOGNITION = auto()
 
 
 # These work through the X server, which in a Wayland session is Xwayland, if there is one: it sees
@@ -32,6 +34,7 @@ _WAYLAND_UNSUPPORTED: frozenset[Feature] = frozenset(
 		Feature.VISUAL_HIGHLIGHT,
 		Feature.POINTER,
 		Feature.MOUSE_TRACKING,
+		Feature.CONTENT_RECOGNITION,
 	},
 )
 WAYLAND_UNAVAILABLE_MESSAGE = "Not available in this Wayland session."

@@ -152,9 +152,9 @@ def test_advancedPanelEnablesOpensAndLoadsScratchpad(desktop: DesktopSession, tm
 		"Return",
 		"Linda Settings: General (normal configuration) dialog",
 		"Categories: list",
-		"General 1 of 19",
+		"General 1 of 20",
 	)
-	step(desktop, "End", "Advanced 19 of 19")
+	step(desktop, "End", "Advanced 20 of 20")
 
 	# Acknowledge the warning and Tab directly into the Linda Development static box.
 	step(desktop, "Tab", "I understand…")

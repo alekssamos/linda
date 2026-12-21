@@ -871,6 +871,43 @@ def reaches(key, timeout=3.0):
 	return False
 """
 
+#: A list window with no _NET_WM_PID. Its X client still has a host PID. The second window
+#: advertises a different process, as in the other tests that model two programs on one client.
+MISSING_WINDOW_PID_CHILD = r"""
+import os
+
+def capture(mode, pid=None):
+	source.setCapture(mode, pid)
+	source._post(source._publishCapture)
+	assert source.awaitCommands(3)
+	return source.captureState
+
+first = makeWindow()
+first.delete_property(pidAtom)
+app.sync()
+state = capture("list", os.getpid())
+assert state.windowProcess is None
+assert state.clientProcess == os.getpid()
+
+second = makeWindow()
+assert not source.captureState.focused
+# Keyboard focus moved first. Stale list mode must not intercept the new application's input.
+state = capture("list", os.getpid())
+assert state.window == first.id and not state.focused
+capture("off")
+state = capture("browse", 1)
+result = [state.window == second.id, state.focused, state.mode]
+source.stop()
+"""
+
+
+def test_captureFollowsDocumentAfterWindowWithoutPid(tmp_path: Path):
+	with DesktopSession(tmp_path / "desktop", windowManager=False):
+		done = harness.runChild(tmp_path, SOURCE_CHILD + MISSING_WINDOW_PID_CHILD, timeout=30)
+	done.assertClean()
+	assert done.value == [True, True, "browse"]
+
+
 #: Put python-xlib's request number one ahead of the server's on this connection alone. The
 #: next property reply then fails the same sequence check as in issue 219.
 OUT_OF_SYNC_CHILD = r"""

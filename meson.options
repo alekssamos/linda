@@ -24,6 +24,8 @@ option('espeak_library', type: 'string', value: '',
   description: 'The eSpeak NG library to load, by path; empty loads the system libespeak-ng.so.1 by its soname, which is unproven')
 option('espeak_data', type: 'string', value: '',
   description: 'The espeak-ng-data directory of that library; empty looks for the system library\'s own')
+option('tesseract', type: 'string', value: '',
+  description: 'The tesseract program OCR runs, by its path; empty uses the first one on PATH')
 option('openevv_driver', type: 'string', value: '',
   description: 'openevv\'s NVDA driver directory, as nix/openevv-driver.nix lays it out; empty leaves openevv out')
 option('prebuilt_docs', type: 'string', value: '',

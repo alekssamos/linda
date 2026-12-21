@@ -41,6 +41,8 @@ class FakeInfo:
 	text: str = ""
 	caretOffset: int = -1
 	textAttributes: dict[str, str] = field(default_factory=dict)
+	extents: tuple[int, int, int, int] = (0, 0, 200, 40)
+	windowExtents: tuple[int, int, int, int] | None = None
 
 
 class FakeClient:
@@ -92,6 +94,17 @@ class FakeClient:
 
 	def parent(self, node: Node) -> Node | None:
 		return self.nodes[node].parent
+
+	def topLevel(self, node: Node) -> Node | None:
+		current = node
+		for _ in range(64):
+			parent = self.parent(current)
+			if parent is None:
+				return None
+			if parent.path == ROOT_PATH:
+				return None if current.path == ROOT_PATH else current
+			current = parent
+		return None
 
 	def children(self, node: Node) -> list[Node]:
 		return list(self.nodes[node].children)
@@ -192,7 +205,10 @@ class FakeClient:
 		return dict(self.nodes[node].textAttributes)
 
 	def extents(self, node: Node):
-		return (0, 0, 200, 40)
+		return self.nodes[node].extents
+
+	def windowExtents(self, node: Node):
+		return self.nodes[node].windowExtents
 
 
 fake = FakeClient()
@@ -1498,3 +1514,89 @@ def test_spreadsheetAndDocumentTablesAnnounceOnlyActiveCell(tmp_path: Path):
 	assert v["listItemName"] == "a.txt; Size: 6 bytes", v
 	assert v["treeViewRole"] == "TREEVIEW", v
 	assert v["treeItemRole"] == "TREEVIEWITEM", v
+
+
+def test_calcCellLocationUsesWindowExtentsFromTopLevelFrame(tmp_path: Path):
+	"""LibreOffice's AT-SPI SCREEN extents for descendants of its window can sit above the widget they
+	describe; a Calc cell's WINDOW extents measured from the top-level frame's screen origin give its
+	actual screen rectangle for Visual Highlight and the navigator object."""
+	code = (
+		PREAMBLE
+		+ """
+app = fake.add(ROOT_PATH, FakeInfo(role="application", name="soffice.bin"))
+frame = fake.add(
+	"/lo/frame",
+	FakeInfo(
+		role="frame",
+		name="Book.ods - LibreOffice Calc",
+		states={"active", "enabled", "sensitive", "showing", "visible"},
+		parent=app,
+		extents=(116, 56, 1008, 728),
+	),
+)
+doc = fake.add(
+	"/lo/doc",
+	FakeInfo(
+		role="document spreadsheet",
+		name="Book",
+		states={"enabled", "focusable", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Document"},
+		parent=frame,
+	),
+)
+sheet = fake.add(
+	"/lo/sheet",
+	FakeInfo(
+		role="table",
+		name="Sheet1",
+		states={"enabled", "focusable", "manages-descendants", "showing", "visible"},
+		interfaces={"Accessible", "Component", "Selection", "Table"},
+		parent=doc,
+		tableSize=(100, 100),
+	),
+)
+cell = fake.add(
+	"/lo/cell/A1",
+	FakeInfo(
+		role="table cell",
+		name="A1",
+		states={
+			"editable",
+			"enabled",
+			"focusable",
+			"focused",
+			"multi-line",
+			"sensitive",
+			"showing",
+			"visible",
+		},
+		interfaces={"Accessible", "Component", "TableCell", "Text"},
+		parent=sheet,
+		cellPos=(0, 0),
+		cellTable=sheet,
+		text="Cell",
+		extents=(156, 221, 82, 17),
+		windowExtents=(40, 192, 82, 17),
+	),
+)
+fake.nodes[sheet].cells[(0, 0)] = cell
+cellObj = AtSpi(node=cell)
+location = cellObj.location
+result = {
+	"hasOverlay": "CalcCellOverlay" in type(cellObj).__name__,
+	"left": location.left,
+	"top": location.top,
+	"width": location.width,
+	"height": location.height,
+}
+"""
+	)
+	done = harness.runChild(tmp_path, code, timeout=30)
+	done.assertClean()
+	assert done.value == {
+		"hasOverlay": True,
+		"left": 156,
+		"top": 248,
+		"width": 82,
+		"height": 17,
+	}, done.value

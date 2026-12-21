@@ -25,6 +25,8 @@ SESSION_REPORT_OPTION = "--session-report"
 #: As the only argument, asks the running copy to take the keyboard back, through
 #: linuxPlatform.controlSocket, instead of starting the screen reader.
 TAKE_KEYBOARD_OPTION = "--take-keyboard"
+#: Starts the isolated screen reader in a local GDM Wayland greeter.
+GDM_GREETER_OPTION = "--gdm-greeter"
 #: Options handled before NVDA's argument parser for Wine/Proton prefix setup and command execution.
 WINE_SETUP_OPTION = "--setup-wine"
 WINE_UNSETUP_OPTION = "--unsetup-wine"
@@ -152,7 +154,36 @@ def _takeArguments(appArgs, unknownArgs: list[str], cwd: str) -> tuple[list[str]
 	return installAddons, remoteUrls, remaining
 
 
+def _checkGdmRequest(arguments: list[str]) -> None:
+	from linuxPlatform import gdmAutostart
+
+	if arguments != [GDM_GREETER_OPTION]:
+		_fail(f"{GDM_GREETER_OPTION} takes no other argument")
+	if not gdmAutostart.isEnabled():
+		sys.exit(0)
+
+
+def _gdmArguments():
+	from tempfile import TemporaryDirectory
+
+	from linuxPlatform import displayServer, session
+	from linuxPlatform.gdmSupervisor import runtimeDirectory
+
+	if not (session.isGreeter() and displayServer.isWayland()):
+		sys.exit(0)
+	try:
+		config = TemporaryDirectory(prefix="linda-gdm-", dir=runtimeDirectory())
+	except OSError as error:
+		_fail(f"cannot create GDM configuration: {error}")
+	os.environ["LINDA_GDM_GREETER"] = "1"
+	return ["--config-path", config.name, "--secure", "--minimal", "--disable-addons"], config
+
+
 def main() -> NoReturn:
+	# Handle this first so it cannot be combined with any other entry point.
+	gdmGreeter = GDM_GREETER_OPTION in sys.argv[1:]
+	if gdmGreeter:
+		_checkGdmRequest(sys.argv[1:])
 	# Before NVDA's parser, which takes any argument it does not know and starts the screen reader anyway.
 	if sys.argv[1:2] == [SAY_COMMAND]:
 		_handOverToSay(sys.argv[2:])
@@ -195,6 +226,7 @@ def main() -> NoReturn:
 		controlSocket,
 		displayServer,
 		quitSignals,
+		session,
 		singleInstance,
 		synthDriverPaths,
 		testHooks,
@@ -221,7 +253,11 @@ def main() -> NoReturn:
 	# nvda.pyw refuses Windows versions older than 10 here. On Linux winVersion reports 0.0.0, and
 	# bootstrap.install() has already refused every platform but Linux.
 
-	(globalVars.appArgs, globalVars.unknownAppArgs) = getParser().parse_known_args()
+	_greeterConfig = None
+	if gdmGreeter:
+		cliArgs, _greeterConfig = _gdmArguments()
+
+	(globalVars.appArgs, globalVars.unknownAppArgs) = getParser().parse_known_args(cliArgs)
 	appArgs = globalVars.appArgs
 	installAddons, remoteUrls, globalVars.unknownAppArgs = _takeArguments(
 		appArgs, globalVars.unknownAppArgs, originalCwd
@@ -325,8 +361,6 @@ def main() -> NoReturn:
 			_fail(f"cannot take {lock.path}: {e}")
 		if not isLockTaken:
 			_fail(f"another copy still holds {lock.path}")
-	from linuxPlatform import session
-
 	if session.greeterActiveForOtherUser():
 		_tell(
 			"another user's display manager greeter is active on seat0; "
@@ -361,9 +395,8 @@ def main() -> NoReturn:
 			appArgs.secure = True
 		appArgs.changeScreenReaderFlag = False
 		appArgs.minimal = True
-		# nvda.pyw gives the installed copy's systemConfig directory here, which holds the settings
-		# copied for the sign-in screen. Linux has nothing of the kind, so the copy on the login screen
-		# uses, and creates, its own user's configuration directory, and starts from upstream's defaults.
+		# The GDM service supplies a temporary config path. Other greeter launches use the greeter
+		# user's own configuration directory.
 	# Also only once the locks are held, as the copy being replaced could still have been writing the
 	# add-on store's cache. Secure mode writes nothing, and a directory given with -c keeps its caches.
 	if not appArgs.secure and xdg.isDefaultConfigDir(appArgs.configPath or xdg.userConfigDir()):

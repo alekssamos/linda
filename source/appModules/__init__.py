@@ -58,6 +58,8 @@ EXECUTABLE_NAMES_TO_APP_MODS: dict[str, str] = {
 	# App module for Windows 10/11 Modern Keyboard aka new touch keyboard panel
 	# should use Composable Shell modern keyboard app module
 	"textinputhost": "windowsinternal_composableshell_experiences_textinput_inputapp",
+	# Telegram Desktop as some distributions name it.
+	"telegram-desktop": "telegram",
 	# Total Commander X64 should use the module for the 32-bit version.
 	"totalcmd64": "totalcmd",
 	# The calculator on Windows Server and LTSB versions of Windows 10

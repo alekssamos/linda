@@ -32,6 +32,9 @@
   nvdaCldr ? null,
   espeak ? null,
   openevvDriver ? null,
+  # A tesseract package, whose program OCR then runs and whose language data it then reads, in place
+  # of the system's, which is what Linda uses without one. Its languages are those it was built with.
+  tesseract ? null,
   # The LINDA_ variables the dev shell sets, which Meson must have fixed to the same values.
   runtimeEnv ? { },
   librariesOnly ? false,
@@ -81,6 +84,9 @@ let
     }
     // lib.optionalAttrs (!librariesOnly && wineBridge != null) {
       LINDA_WINE_DIR = "${libDir}/wine";
+    }
+    // lib.optionalAttrs (!librariesOnly && tesseract != null) {
+      LINDA_TESSERACT = lib.getExe tesseract;
     };
 
   # NVDA's release, from the lines source/buildVersion.py sets it with.
@@ -161,6 +167,11 @@ stdenv.mkDerivation {
       (lib.mesonOption "espeak_library" "${espeak}/lib/libespeak-ng.so.1")
       (lib.mesonOption "espeak_data" "${espeak}/share/espeak-ng-data")
       (lib.mesonOption "openevv_driver" "${openevvDriver}")
+    ]
+    ++ lib.optional (!librariesOnly && tesseract != null) (
+      lib.mesonOption "tesseract" "${lib.getExe tesseract}"
+    )
+    ++ lib.optionals (!librariesOnly) [
       # icu-uc's pkg-config file names the dev output, which holds no library.
       (lib.mesonOption "icu_lib_dir" "${lib.getLib icu}/lib")
     ]

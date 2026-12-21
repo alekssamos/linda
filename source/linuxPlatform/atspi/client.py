@@ -521,6 +521,13 @@ class Client:
 			return None
 		return (rect.x, rect.y, rect.width, rect.height)
 
+	def windowExtents(self, node: Node) -> tuple[int, int, int, int] | None:
+		"""node's x, y, width and height relative to its top-level window, as WINDOW coordinates."""
+		rect = call(node, Atspi.Component.get_extents, Atspi.CoordType.WINDOW)
+		if rect.width <= 0 and rect.height <= 0:
+			return None
+		return (rect.x, rect.y, rect.width, rect.height)
+
 	def coordinateType(self, node: Node) -> Atspi.CoordType:
 		"""The space node's positions are asked in, in a Wayland session."""
 		return Atspi.CoordType.SCREEN if self.toolkit(node) in SCREEN_TOOLKITS else Atspi.CoordType.WINDOW
@@ -667,6 +674,12 @@ class Client:
 
 	def characterCount(self, node: Node) -> int:
 		return call(node, Atspi.Text.get_character_count)
+
+	def attributeRun(self, node: Node, offset: int) -> tuple[dict[str, str], int, int]:
+		"""The attributes of node's text at offset that differ from its defaults, with the start and end of
+		the run of text that has them."""
+		attributes, start, end = call(node, Atspi.Text.get_attribute_run, offset, False)
+		return (dict(attributes or {}), start, end)
 
 	def caretOffset(self, node: Node) -> int:
 		return call(node, Atspi.Text.get_caret_offset)

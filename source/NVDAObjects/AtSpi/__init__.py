@@ -975,7 +975,12 @@ class AtSpi(NVDAObject):
 		raw = self.atspiStates
 		role = self.role
 		states = mapStates(raw, role, self.atspiAttributes)
-		if self.atspiRole == "password text":
+		from linuxPlatform import session
+
+		# GNOME can expose a revealed password as ordinary editable text.
+		if self.atspiRole == "password text" or (
+			session.isGdmGreeter() and (role == Role.EDITABLETEXT or "editable" in raw)
+		):
 			states.add(State.PROTECTED)
 		if role == Role.EDITABLETEXT and self.atspiRole == "text" and "editable" not in raw:
 			# GTK says nothing of a text view that cannot be changed beyond leaving editable out.

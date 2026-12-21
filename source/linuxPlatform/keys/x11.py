@@ -2783,9 +2783,12 @@ class X11KeySource:
 		:param processID: The process of the document NVDA's mode comes from, when known.
 		"""
 		away = self._windowPid(window)
-		if processID and away and processID != away and processID != self._clientPid(window):
-			# NVDA's focus has reached another application's document; its window is where the keys go.
-			return False
+		if processID and processID != away:
+			# XRes can identify the old window's process even when it omits _NET_WM_PID.
+			client = self._clientPid(window)
+			if (away or client) and processID != client:
+				# NVDA's focus has reached another application's document; its window is where the keys go.
+				return False
 		return self._otherProcess(window, self._focusWindow())
 
 	def _otherProcess(self, window, other) -> bool:

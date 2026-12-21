@@ -392,15 +392,84 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
     error('-Dopenevv_driver names @0@, which holds no openevv.py'.format(openevv))
   endif
 
+  gdm_helper = ''
+  # polkit loads action definitions from its system data directory, including on systems with
+  # Linda installed elsewhere. Keep the greeter entry points in the distribution's /usr tree.
+  if prefix == '/usr' and (prefix / get_option('datadir')) == '/usr/share'
+    gdm_dir = '/usr/lib/linda-gdm'
+    gdm_helper = gdm_dir / 'linda-set-gdm-autostart'
+    user_units = '/usr/lib/systemd/user'
+    install_data('linux/gdm/linda-gdm.service', install_dir: user_units, install_tag: 'runtime')
+    install_data('linux/gdm/linda-gdm.desktop',
+      install_dir: '/usr/share/gdm/greeter/autostart', install_tag: 'runtime',
+    )
+    install_data('linux/gdm/50-linda.conf',
+      install_dir: user_units / 'gnome-session@gnome-login.target.d',
+      install_tag: 'runtime',
+    )
+    install_data('linux/gdm/linda-set-gdm-autostart',
+      install_dir: gdm_dir,
+      install_tag: 'runtime',
+      install_mode: 'rwxr-xr-x',
+    )
+    configure_file(
+      input: 'linux/gdm/io.github.mudb0y.linda.gdm.policy.in',
+      output: 'io.github.mudb0y.linda.gdm.policy',
+      configuration: {'HELPER': gdm_helper},
+      install_dir: '/usr/share/polkit-1/actions',
+      install_tag: 'runtime',
+    )
+    # Capture the dependency paths of the selected Python, then use them explicitly at runtime
+    # without processing site customization or .pth files in GDM.
+    path_probe = 'import json, sys; print(json.dumps(sys.argv[1:] or sys.path))'
+    path_literal = 'import json, sys; print(json.dumps(sys.argv[1]))'
+    imports = run_command(python, '-I', '-c', path_probe, check: true).stdout().strip()
+    resources = [pkglibdir, espeak_data, tables]
+    if private_modules != ''
+      resources += private_modules
+    endif
+    if espeak_library.startswith('/')
+      resources += espeak_library
+    endif
+    if openevv != ''
+      resources += openevv
+    endif
+    if icu_lib_dir != ''
+      foreach lib : ['libicuuc.so.', 'libicudata.so.', 'libicui18n.so.']
+        resources += icu_lib_dir / (lib + icu_major)
+      endforeach
+    endif
+    resource_paths = run_command(python, '-I', '-c', path_probe, resources, check: true).stdout().strip()
+    configure_file(
+      input: 'linux/gdm/launch.py.in',
+      output: 'launch.py',
+      configuration: {
+        'PYTHON': run_command(python, '-I', '-c', path_literal, python.full_path(), check: true).stdout().strip(),
+        'APP': run_command(python, '-I', '-c', path_literal, appdir, check: true).stdout().strip(),
+        'IMPORTS': imports,
+        'RESOURCES': resource_paths,
+      },
+      install_dir: gdm_dir,
+      install_tag: 'runtime',
+    )
+  endif
+
+  tesseract = get_option('tesseract')
+  if tesseract != '' and not fs.is_file(tesseract)
+    error('-Dtesseract names @0@, which is not a file'.format(tesseract))
+  endif
+
   install_config = configuration_data({
     'ESPEAK_LIB': espeak_library,
     'ESPEAK_DATA_DIR': espeak_data,
     'ICU_LIB_DIR': icu_lib_dir,
     'ICU_VERSION_MAJOR': icu_major,
     'OPENEVV_DRIVER_DIR': openevv,
+    'TESSERACT': tesseract,
     'LOUIS_TABLES_DIR': tables,
     'PRIVATE_MODULES_DIR': private_modules,
   })
+  install_config.set_quoted('GDM_HELPER', gdm_helper)
   install_config.set_quoted('LIB_DIR', pkglibdir)
   install_config.set_quoted('DATA_DIR', appdir)
   install_config.set_quoted('DOC_DIR', docsdir)

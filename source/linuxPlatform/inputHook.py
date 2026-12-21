@@ -118,6 +118,11 @@ def isRunning() -> bool:
 
 def _startSource() -> None:
 	global _source, _watcher, _captureBound
+	from linuxPlatform import session
+
+	# The greeter gets navigation keys directly from the compositor and reports focus over AT-SPI.
+	if session.isGdmGreeter():
+		return
 	_installLogMask()
 	source = keys.createSource(_configuredRoute(), _announce)
 	if source is None:

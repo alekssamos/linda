@@ -569,6 +569,16 @@ def handleTextChange(
 	objNode = getattr(obj, "node", None)
 	if node is None or objNode is None:
 		return
+	from linuxPlatform import session
+
+	if session.isGdmGreeter():
+		# The greeter leaves keyboard delivery to GNOME. Echo only the shape of focused edits.
+		if node == objNode and focus.isProtected and kind == "insert" and length > 0:
+			_queueEcho(
+				_interruptsForCharacters(),
+				lambda: eventHandler.executeEvent("typedCharacter", focus, ch=PROTECTED_CHARACTER),
+			)
+		return
 	global _lastRemoved, _echoedKey
 	key = _lastKeyDown()
 	isRecent = key is not None and time.monotonic() - key.time <= TYPING_WINDOW

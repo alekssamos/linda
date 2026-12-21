@@ -5,7 +5,9 @@
 
 """Unit tests for the contentRecog.recogUi module."""
 
-from types import SimpleNamespace  # noqa: I001
+import queue  # noqa: I001
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,19 +22,23 @@ class _FakeRefreshableRecogResult:
 
 class TestRecognize(unittest.TestCase):
 	def test_callCancelledIsReported(self):
+		class CaptureTarget(SimpleNamespace):
+			_captureAndRecognize = recogUi.RefreshableRecogResultNVDAObject._captureAndRecognize
+
 		cancellation = exceptions.CallCancelled()
 		recognizer = Mock()
-		result = SimpleNamespace(
+		result = CaptureTarget(
+			_captureLock=threading.Lock(),
 			result=None,
 			imageInfo=object(),
 			recognizer=recognizer,
 		)
-		results = []
+		results = queue.Queue()
 
 		with patch.object(recogUi, "_captureImage", side_effect=cancellation):
-			recogUi.RefreshableRecogResultNVDAObject._recognize(result, results.append)
+			recogUi.RefreshableRecogResultNVDAObject._recognize(result, results.put)
+			self.assertIs(results.get(timeout=5), cancellation)
 
-		self.assertEqual(results, [cancellation])
 		recognizer.recognize.assert_not_called()
 
 

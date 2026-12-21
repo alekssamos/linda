@@ -28,7 +28,7 @@ def _signalAddOf(glibUnix):
 	)
 
 
-_signalAdd = _signalAddOf(glibUnix.GLibUnix)
+_signalAdd = glibUnix.addSignal
 _quitSignals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 #: The signals this process exits on.
 _handled: list[signal.Signals] = []
