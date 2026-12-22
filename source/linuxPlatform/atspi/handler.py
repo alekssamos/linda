@@ -202,11 +202,12 @@ _rescans: list[float] = []
 #: switcher or NVDA holds it; and when a pump is already asked for, to see whether Alt is still held.
 _keyboardWait = False
 _keyboardLookAt: float | None = None
-#: The window left as a window manager's switcher took the keyboard, and that window once it is active
-#: again: marco's switcher never takes the focus, as the Windows task switcher does, so a switch that
-#: ends in the window it started from would otherwise leave nothing to announce.
+#: The window left during a possible switch, and the window a confirmed switch returned to. Marco's
+#: switcher never takes the focus, so cycling back to the same window would leave nothing to announce.
 _switchedFrom: Node | None = None
 _switchedBackTo: Node | None = None
+#: Whether a switcher became active or named a choice during the current keyboard grab.
+_switcherSeen = False
 #: Whether those looks have been made longer once, in a Wayland session, for an application that is busy.
 _rescansExtended = False
 #: Roles of event sources, read once each, to know a password field before keeping what it sent.
@@ -1357,6 +1358,7 @@ def initialize() -> None:
 def terminate() -> None:
 	global _listening, _desktopNode, _settleStartedAt, _probePumpAt, _rescansExtended
 	global _keyboardWait, _keyboardLookAt
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	import core
 
 	core.postNvdaStartup.unregister(_onPostNvdaStartup)
@@ -1382,6 +1384,8 @@ def terminate() -> None:
 	_rescans.clear()
 	_keyboardWait = False
 	_keyboardLookAt = None
+	_switchedFrom = _switchedBackTo = None
+	_switcherSeen = False
 	_descendantChanges.clear()
 	_selectionChanges.clear()
 	_quickChanges.clear()
@@ -1485,42 +1489,58 @@ def _isBlur(event) -> bool:
 
 
 def _trackWindow(event) -> None:
+	global _switcherSeen
 	from linuxPlatform.wine import arbitrator as wineArbitrator
 
 	eventType, source = event[0], event[1]
+	if eventType == "object:property-change:accessible-name":
+		# Older marco never activates its popup. It names each choice in the popup's status bar.
+		if _applicationName(source.busName) in _STATUS_BAR_POPUP_APPLICATIONS:
+			_switcherSeen = True
+		return
 	if wineArbitrator.shouldSuppressAtspiNode(source):
 		if eventType == "window:deactivate" and source == _foreground:
 			_setForeground(None)
 		return
 	log.debug(f"AT-SPI: {eventType} on {source}")
 	if eventType == "window:activate":
-		if not _isSwitcher(source):
+		if _isSwitcher(source):
+			_switcherSeen = True
+		else:
 			wineArbitrator.onAtspiNativeWindowActivated(processIDOf(source))
 			_noteSwitchEnd(source)
 		_setForeground(source)
 		_rescans.clear()
 	elif source == _foreground:
-		_noteSwitchStart(source)
+		# GTK can deactivate the same window twice. Keep the original window through the popup's
+		# own deactivation too.
+		if _foregroundActive and not _isSwitcher(source):
+			_noteSwitchStart(source)
 		_setForeground(source, active=False)
 		wineArbitrator.onAtspiNativeWindowDeactivated(processIDOf(source))
 
 
 def _noteSwitchStart(window: Node) -> None:
-	"""window, the foreground, has said it is inactive: note it if a window manager's switcher took the
-	keyboard from it, Alt held, rather than NVDA itself, for input help."""
-	global _switchedFrom
+	"""Remember a possible switch while Alt is held. MATE's media shortcuts also take the keyboard
+	and make the foreground window say it is inactive, even though no switcher appears."""
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	from linuxPlatform import inputHook
 
+	_switchedBackTo = None
+	_switcherSeen = False
 	_switchedFrom = window if _keyboardTaken() and not inputHook.holdsKeyboard() else None
 
 
 def _noteSwitchEnd(window: Node) -> None:
 	"""window, not a switcher's, has said it is active: note it if a switch started in it. GTK says so
 	twice."""
-	global _switchedFrom, _switchedBackTo
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	if window != _switchedBackTo:
-		_switchedBackTo = window if window == _switchedFrom else None
+		# On X11 the keyboard grab alone is ambiguous. Wayland compositors can switch windows
+		# without exposing a switcher through AT-SPI.
+		_switchedBackTo = window if window == _switchedFrom and (_waylandRules or _switcherSeen) else None
 	_switchedFrom = None
+	_switcherSeen = False
 
 
 def _leaveFocusForSwitch() -> None:
@@ -2942,25 +2962,28 @@ def pumpAll() -> None:
 	# intermediate node; text-changed events still flush early so typedChars sees the right focus.
 	lastFocusIndex = -1
 	for index, event in enumerate(kept):
+		# A switcher's choice can arrive between deactivation and reactivation in one batch.
+		if event[0] in WINDOW_ACTIVATION_EVENTS or (
+			_switchedFrom is not None
+			and not _switcherSeen
+			and not _waylandRules
+			and event[0] == "object:property-change:accessible-name"
+		):
+			_trackWindow(event)
 		if (_isFocusEvent(event) or index in menuSelections) and index not in blurredAfter:
 			lastFocusIndex = index
+			if windowsChanged:
+				focusEvents.append(event)
 
 	if windowsChanged:
 		# Track every window event and flush the winning focus before queueing non-focus events in the
 		# same batch, so gainFocus (and its event_foreground -> speech.cancelSpeech()) runs before any
 		# stateChange/nameChange that arrived with the activation (e.g. GNOME Shell's Alt+Tab switcher,
 		# issue #104).
-		for index, event in enumerate(kept):
-			if event[0] in WINDOW_ACTIVATION_EVENTS:
-				_trackWindow(event)
-			if (_isFocusEvent(event) or index in menuSelections) and index not in blurredAfter:
-				focusEvents.append(event)
 		flushFocus()
 
 	for index, event in enumerate(kept):
 		eventType = event[0]
-		if not windowsChanged and eventType in WINDOW_ACTIVATION_EVENTS:
-			_trackWindow(event)
 		if _isBlur(event):
 			continue
 		if _isFocusEvent(event) or index in menuSelections:
