@@ -37,6 +37,8 @@ def test_sourceArchiveIncludesTheGuidesAndMatchesTheSpec():
 	fields = runpy.run_path(str(ROOT / "source" / "buildVersion.py"))
 	version = "{version_year}.{version_major}.{version_minor}".format_map(fields)
 	spec = (directory / "linda.spec").read_text(encoding="utf-8")
+	for requirement in ("BuildRequires", "Requires"):
+		assert re.search(rf"^{requirement}:\s+mathcat-for-c = 0\.7\.2$", spec, re.MULTILINE)
 	assert f"%define upstream_version {version}\n" in spec
 	assert re.search(r"^Version:\s+%\{upstream_version\}\+git\d{14}\.[0-9a-f]{7,}$", spec, re.MULTILINE)
 	with tarfile.open(directory / f"linda-{version}.tar.gz") as archive:
@@ -48,9 +50,26 @@ def test_sourceArchiveIncludesTheGuidesAndMatchesTheSpec():
 		)
 
 
-def test_vendoredCratesMatchTheLock():
-	vendor = Path(os.environ[SOURCES]) / "linda/vendor.tar.zst"
-	lock = tomllib.loads((ROOT / "engine/Cargo.lock").read_text(encoding="utf-8"))
+def test_mathcatIsAnIndependentSourcePackage():
+	directory = Path(os.environ[SOURCES]) / "mathcat-for-c"
+	package = ROOT / "packaging/mathcat"
+	source = json.loads((package / "source.json").read_text(encoding="utf-8"))
+	spec = (directory / "mathcat-for-c.spec").read_text(encoding="utf-8")
+	assert source["revision"] in spec
+	assert re.search(r"^Version:\s+(\S+)", spec, re.MULTILINE).group(1) == source["version"]
+	for name in ("Cargo.lock", "install.sh", "catch-panics.patch"):
+		assert (directory / name).read_bytes() == (package / name).read_bytes()
+	with (directory / f"MathCATForC-{source['version']}.tar.gz").open("rb") as stream:
+		assert hashlib.file_digest(stream, "sha256").hexdigest() == source["sha256"]
+
+
+@pytest.mark.parametrize(("name", "project"), [("linda", "engine"), ("mathcat-for-c", "packaging/mathcat")])
+def test_vendoredCratesMatchTheLock(name: str, project: str):
+	vendor = Path(os.environ[SOURCES]) / name / "vendor.tar.zst"
+	lock = tomllib.loads((ROOT / project / "Cargo.lock").read_text(encoding="utf-8"))
+	crates = {p["name"] for p in lock["package"]}
+	assert ("mathcat" in crates) == (name == "mathcat-for-c")
+	assert "linda-mathcat" not in crates
 	expected = {
 		f"vendor/{p['name']}-{p['version']}/.cargo-checksum.json": p["checksum"]
 		for p in lock["package"]

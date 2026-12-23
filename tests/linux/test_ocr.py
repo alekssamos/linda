@@ -324,21 +324,28 @@ ui.message = lambda text, *args, **kwargs: spoken.append(text)
 )
 
 
-def test_ocrIsNotOfferedInAWaylandSessionAndSaysWhy(tmp_path: Path):
+def test_ocrIsOfferedOnWaylandWithoutRequiringTesseract(tmp_path: Path):
 	done = harness.runChild(
 		tmp_path,
 		WAYLAND_CHILD
 		+ """
-assert not platformFeatures.isSupported(Feature.CONTENT_RECOGNITION)
-assert settingsDialogs.TesseractOcrPanel not in settingsDialogs.NVDASettingsDialog.categoryClasses
+assert platformFeatures.isSupported(Feature.CONTENT_RECOGNITION)
+assert settingsDialogs.TesseractOcrPanel in settingsDialogs.NVDASettingsDialog.categoryClasses
 commands = globalCommands.GlobalCommands
-# The key is kept, so that it says why nothing happens rather than reaching the program.
 assert commands._GlobalCommands__gestures["kb:NVDA+r"] == "recognizeWithTesseractOcr"
-for name in ("recognizeWithTesseractOcr", "cycleOcrLanguage", "toggleAutomaticRefreshOfRecogResult"):
-	getattr(commands, f"script_{name}")(None, None)
-assert spoken == [platformFeatures.WAYLAND_UNAVAILABLE_MESSAGE] * 3, spoken
+assert commands._GlobalCommands__gestures["kb:NVDA+shift+r"] == "recognizeWaylandForeground"
+assert commands._GlobalCommands__gestures["kb:NVDA+control+shift+r"] == "recognizeWaylandDesktop"
+
+from linuxPlatform import tesseract
+
+commands.script_recognizeWithTesseractOcr(None, None)
+commands.script_recognizeWaylandDesktop(None, None)
+assert spoken == [tesseract.getUnavailableReason()] * 2, spoken
 """,
-		env={"LINDA_SESSION_TYPE": "wayland"},
+		env={
+			"LINDA_SESSION_TYPE": "wayland",
+			"LINDA_TESSERACT": str(tmp_path / "missing"),
+		},
 	)
 	assert not done.problems(), done.problems()
 
@@ -379,5 +386,103 @@ assert len(pixels[0]) == 30 and len(pixels[0][0]) == 40
 # What is past the screen's edge is black.
 assert pixels[0][0][0].rgbRed == pixels[0][0][0].rgbGreen == pixels[0][0][0].rgbBlue == 0
 """,
+	)
+	assert not done.problems(), done.problems()
+
+
+def test_waylandRecognitionConstructionAndCancellation(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		CHILD
+		+ """
+from unittest.mock import Mock, patch
+from contentRecog import recogUi
+from linuxPlatform import portalScreenCast, sessionLock
+
+recognizer = Mock()
+result = Mock()
+spoken = []
+
+
+def construct(*, recognizer, capture, validateTarget, desktop=False):
+	assert recognizer is expectedRecognizer
+	assert capture is portalScreenCast.captureDesktop
+	assert validateTarget()
+	assert desktop
+	return result
+
+
+expectedRecognizer = recognizer
+
+with (
+	patch.object(sessionLock, "isLocked", return_value=False),
+	patch.object(recogUi.api, "getFocusObject", return_value=None),
+	patch.object(recogUi.ui, "message", side_effect=spoken.append),
+	patch.object(recogUi, "_activeRecog", None),
+	patch.object(recogUi, "WaylandRecogResult", side_effect=construct) as factory,
+):
+	recogUi.recognizeWayland(recognizer, desktop=True)
+	factory.assert_called_once()
+	result.start.assert_called_once()
+	assert recogUi._activeRecog is result
+	assert spoken == ["Recognizing"], spoken
+
+	recogUi.recognizeWayland(recognizer, desktop=True)
+	result.cancel.assert_called_once()
+	assert recogUi._activeRecog is None
+	factory.assert_called_once()
+	assert spoken[-1] == "Recognition cancelled", spoken
+""",
+		env={"LINDA_SESSION_TYPE": "wayland"},
+	)
+	assert not done.problems(), done.problems()
+
+
+def test_waylandPortalWithNoFrameReportsCaptureFailure(tmp_path: Path):
+	"""A portal can approve the request but never deliver a frame on a still desktop."""
+	done = harness.runChild(
+		tmp_path,
+		CHILD
+		+ """
+import os
+from unittest.mock import Mock, patch
+from contentRecog import recogUi
+from linuxPlatform import portalScreenCast as portal
+
+session = portal.ScreenCastSession()
+session.session = "/test/session"
+session.streams = [(1, {})]
+session.bus = Mock()
+reply, descriptors = Mock(), Mock()
+reply.unpack.return_value = (0,)
+descriptors.get.return_value = os.open(os.devnull, os.O_RDONLY)
+session.bus.call_with_unix_fd_list_sync.return_value = (reply, descriptors)
+gst = Mock(MSECOND=1_000_000)
+pipeline = gst.parse_launch.return_value
+sink = pipeline.get_by_name.return_value
+sink.emit.return_value = None
+result = Mock()
+result._targetIsCurrent.return_value = True
+with (
+	patch.object(portal.sessionLock, "isLocked", return_value=False),
+	patch.object(portal, "_loadGStreamer", return_value=(gst, Mock())),
+	patch.object(portal, "time") as clock,
+	patch.object(recogUi, "_activeRecog", result),
+	patch.object(recogUi.ui, "message") as message,
+):
+	clock.monotonic.side_effect = [0, 0, 11]
+	try:
+		session.capture()
+	except RuntimeError as error:
+		recogUi.WaylandRecogResult._deliverResult(result, error)
+	else:
+		raise AssertionError("A capture without a frame succeeded")
+	sink.emit.assert_called_once()
+	pipeline.set_state.assert_called_with(gst.State.NULL)
+	message.assert_called_once_with("The screen sharing portal did not send an image. Try again.")
+	assert recogUi._activeRecog is None
+	result._onFirstResult.assert_not_called()
+""",
+		env={"LINDA_SESSION_TYPE": "wayland"},
 	)
 	assert not done.problems(), done.problems()

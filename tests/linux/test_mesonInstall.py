@@ -1,14 +1,12 @@
 """The Meson build as a distribution would run it: configured with prefix /usr, built, installed into a
 DESTDIR, and the installed copy started from there.
 
-The build takes what the dev shell names as its options: the CLDR data, NVDA's pinned eSpeak NG, ICU's
-library directory and openevv's driver. Nothing is compiled in the rig, which has no compilers'
-environment, so the native libraries, MathCAT's rules and the key capture helper are the dev shell's, which the
-same build made with program=false, installed through prebuilt_libraries; the rest of the build, the
-catalogues, the CLDR dictionaries and the braille tables, runs here. The start unsets every LINDA_ variable
-an installation fixes, so that the installed copy finds its pieces through linuxPlatform.installPaths,
-and names only the libraries, which an installation keeps under /usr, where the rig has none of
-them. It speaks through eSpeak NG on the PipeWire fixture.
+The build takes its CLDR data, eSpeak NG, ICU, openevv and the external MathCATForC runtime from the
+dev shell. The rig has no compiler environment, so prebuilt_libraries supplies Linda's three native
+libraries and key capture helper. The catalogues, CLDR dictionaries and braille tables are built here.
+The start unsets every LINDA_ variable the installation fixes, so the installed copy finds its
+dependencies through linuxPlatform.installPaths. Redirect only the staged paths under /usr to
+DESTDIR. The installed reader speaks through eSpeak NG on the PipeWire fixture.
 
 	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_mesonInstall.py
 """
@@ -35,6 +33,8 @@ OPTIONS = {
 	"cldr_data": "LINDA_NVDA_CLDR_DIR",
 	"cldr_annotations": "LINDA_CLDR_ANNOTATIONS_DIR",
 	"louis_tables": "LINDA_LOUIS_TABLES_DIR",
+	"mathcat_library": "LINDA_MATHCAT_LIB",
+	"mathcat_data": "LINDA_MATHCAT_DIR",
 	"espeak_library": "LINDA_ESPEAK_LIB",
 	"espeak_data": "LINDA_ESPEAK_DATA_DIR",
 	"icu_lib_dir": "LINDA_ICU_LIB_DIR",
@@ -45,12 +45,7 @@ LIBRARIES = {
 	"libnvdaVbuf.so": "LINDA_VBUF_LIB",
 	"libpwsink.so": "LINDA_PWSINK_LIB",
 	"libbre_vbuf.so": "LINDA_VBUF_ENGINE",
-	"liblinda_mathcat.so": "LINDA_MATHCAT_LIB",
 }
-#: MathCAT's speech and braille rules, which the libraries' build installs beside them, and the program
-#: in its own tree, where NVDA looks; MathCAT's own test language is left out.
-MATHCAT_RULE = "mathcatAssets/Rules/Languages/en/SimpleSpeak_Rules.yaml"
-MATHCAT_TEST_LANGUAGE = "mathcatAssets/Rules/Languages/zz"
 #: The key capture helper, which the same build makes and installs beside the PipeWire sink.
 HELPERS = ("linda-keyd",)
 #: Seconds for a whole build; it takes about twenty.
@@ -86,7 +81,6 @@ def options(work: Path, *leftOut: str) -> list[str]:
 		libraries.mkdir()
 		for name, path in builtFiles().items():
 			(libraries / name).symlink_to(path)
-		(libraries / "mathcatAssets").symlink_to(os.environ["LINDA_MATHCAT_DIR"])
 	given = [
 		f"-D{name}={value}"
 		for name, variable in OPTIONS.items()
@@ -184,8 +178,11 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		assert not path.is_symlink() and path.read_bytes() == built.read_bytes(), name
 	for name in HELPERS:
 		assert os.access(installed.path(f"{PREFIX}/libexec/linda/{name}"), os.X_OK), name
-	assert (installed.appDir / MATHCAT_RULE).is_file()
-	assert not (installed.appDir / MATHCAT_TEST_LANGUAGE).exists()
+	assert not (installed.appDir / "mathcatAssets").exists()
+	values = installed.installPaths()
+	for name in ("LINDA_MATHCAT_LIB", "LINDA_MATHCAT_DIR"):
+		assert values[name] == os.environ[name]
+	assert (Path(values["LINDA_MATHCAT_DIR"]) / "Rules/Languages/en/SimpleSpeak_Rules.yaml").is_file()
 	for relative in (
 		"linda.py",
 		"contentRecog/tesseractOcr.py",
@@ -275,7 +272,7 @@ def installedEnvironment(installed: Installed) -> dict[str, str]:
 		for name, value in os.environ.items()
 		if name not in values
 		and name not in LIBRARIES.values()
-		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR", "LINDA_MATHCAT_DIR")
+		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR")
 		and name not in ("LINDA_TEST_HOOKS_DIR", "LINDA_AUDIO_CAPTURE_DIR")
 	}
 	environment["LINDA_LIB_DIR"] = str(installed.path(values["LINDA_LIB_DIR"]))
@@ -349,7 +346,13 @@ def test_installedCopyStartsSpeaksAndExits(installed: Installed, pipewire: Pipew
 			process.wait()
 	text = log.read_text(encoding="utf-8")
 	assert not harness.nvdaLogErrorRecords(text), text[-8000:]
-	for name in ("LINDA_ESPEAK_LIB", "LINDA_ICU_LIB_DIR", "LINDA_OPENEVV_DRIVER_DIR"):
+	for name in (
+		"LINDA_ESPEAK_LIB",
+		"LINDA_ICU_LIB_DIR",
+		"LINDA_OPENEVV_DRIVER_DIR",
+		"LINDA_MATHCAT_LIB",
+		"LINDA_MATHCAT_DIR",
+	):
 		assert name not in environment
 	assert "Loaded synthDriver espeak" in text, text[-8000:]
 	assert harness.changedPaths(before, harness.treeState(installed.destDir)) == []
@@ -418,6 +421,19 @@ def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: Pipe
 	assert done.returncode == 0, done
 	assert "espeak" in done.stderr and "through PipeWire" in done.stderr, done.stderr
 	assert monitor.soundAfter(started) >= started
+
+
+@pytest.mark.parametrize("option", ["mathcat_library", "mathcat_data"])
+def test_configureRejectsMissingMathcatDependency(tmp_path: Path, option: str):
+	done = meson(
+		"setup",
+		str(tmp_path / "build"),
+		str(ROOT),
+		*options(tmp_path, option),
+		f"-D{option}={tmp_path / 'missing'}",
+	)
+	assert done.returncode != 0
+	assert f"-D{option}" in done.stdout, done.stdout[-3000:]
 
 
 def test_systemEspeakIsTheLibraryBySonameAndItsOwnData(tmp_path: Path):
@@ -610,10 +626,7 @@ def test_keydServiceInstallsTheHelpersUnitUserAndAction(tmp_path: Path):
 	found = {"/" + str(p.relative_to(destDir)) for p in destDir.rglob("*") if p.is_file()}
 	native = {f"{PREFIX}/{libDir}/linda/{name}" for name in LIBRARIES}
 	native.add(f"{PREFIX}/libexec/linda/linda-keyd")
-	assets = f"{PREFIX}/{libDir}/linda/mathcatAssets/"
-	rules = {path for path in found if path.startswith(assets)}
-	assert f"{PREFIX}/{libDir}/linda/{MATHCAT_RULE}" in rules
-	assert found - rules == service | native, found
+	assert found == service | native, found
 	unit = destDir / PREFIX.lstrip("/") / "lib/systemd/system/linda-keyd.service"
 	assert f"ExecStart={PREFIX}/libexec/linda/linda-keyd" in unit.read_text(encoding="utf-8").splitlines()
 

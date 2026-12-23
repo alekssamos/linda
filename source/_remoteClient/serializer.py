@@ -186,7 +186,7 @@ def asSequence(dct: JSONDict) -> JSONDict:
 		name, values = item
 		cls = getattr(speech.commands, name, None)
 		if cls is None or not issubclass(cls, SEQUENCE_CLASSES):
-			log.warning("Unknown sequence type received: %r" % name)  # noqa: UP031
+			log.warning("Unknown sequence type received")
 			continue
 		cls = cls.__new__(cls)
 		cls.__dict__.update(values)

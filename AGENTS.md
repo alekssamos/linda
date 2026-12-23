@@ -53,6 +53,7 @@ native code.
 nix develop . -c bash -c 'meson setup build -Dcldr_data="$LINDA_NVDA_CLDR_DIR" \
   -Dlouis_tables="$LINDA_LOUIS_TABLES_DIR" -Despeak_library="$LINDA_ESPEAK_LIB" \
   -Despeak_data="$LINDA_ESPEAK_DATA_DIR" -Dicu_lib_dir="$LINDA_ICU_LIB_DIR" \
+  -Dmathcat_library="$LINDA_MATHCAT_LIB" -Dmathcat_data="$LINDA_MATHCAT_DIR" \
   -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" -Dcargo_vendor_dir="$LINDA_CARGO_VENDOR_DIR"'
 nix develop . -c meson compile -C build
 ```
@@ -94,6 +95,7 @@ nix develop . -c meson test -C build --suite lint
   nix develop .#python314 -c bash -c 'meson setup build-py314 -Dpython="$(command -v python3)" \
     -Dcldr_data="$LINDA_NVDA_CLDR_DIR" -Dlouis_tables="$LINDA_LOUIS_TABLES_DIR" \
     -Despeak_library="$LINDA_ESPEAK_LIB" -Despeak_data="$LINDA_ESPEAK_DATA_DIR" \
+    -Dmathcat_library="$LINDA_MATHCAT_LIB" -Dmathcat_data="$LINDA_MATHCAT_DIR" \
     -Dicu_lib_dir="$LINDA_ICU_LIB_DIR" -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" \
     -Dcargo_vendor_dir="$LINDA_CARGO_VENDOR_DIR"'
   nix develop .#python314 -c meson compile -C build-py314

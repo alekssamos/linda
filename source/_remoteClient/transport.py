@@ -533,28 +533,30 @@ class TCPTransport(Transport):
 		Deserializes message and routes to appropriate handler based on type.
 
 		:param line: Complete message line to parse
-		:raises ValueError: If message type is invalid
 		:note: Messages require 'type' field matching RemoteMessageType
-		:note: Handlers execute asynchronously on wx main thread
+		:note: Handlers other than keyboard input execute asynchronously on the wx main thread
 		"""
 		obj = self.serializer.deserialize(line)
-		if configuration._isDebugForRemoteClient():
-			log.debug(f"Received message: {obj!r}")
-		if "type" not in obj:
-			log.warning(f"Received message without type: {obj!r}")
+		# Payloads can contain keystrokes, clipboard contents and connection credentials.
+		# Only log a message type after matching it to a known protocol constant.
+		if not isinstance(obj, dict) or "type" not in obj:
+			log.warning("Received message without type")
 			return
 		try:
 			messageType = RemoteMessageType(obj["type"])
 		except ValueError:
-			log.warning(f"Received message with invalid type: {obj!r}")
+			log.warning("Received message with invalid type")
 			return
+		if messageType is not RemoteMessageType.KEY and configuration._isDebugForRemoteClient():
+			log.debug(f"Received message: {messageType}")
 		if messageType is RemoteMessageType.PING:
 			# No handling is required
 			return
 		del obj["type"]
 		extensionPoint = self.inboundHandlers.get(messageType)
 		if not extensionPoint:
-			log.warning(f"Received message with unhandled type: {messageType} {obj!r}")
+			if messageType is not RemoteMessageType.KEY:
+				log.warning(f"Received message with unhandled type: {messageType}")
 			return
 		if messageType is RemoteMessageType.KEY:
 			# A key goes to the keyboard from this reader thread instead of waiting for the main
@@ -577,8 +579,6 @@ class TCPTransport(Transport):
 		"""
 		while True:
 			item = self.queue.get()
-			if configuration._isDebugForRemoteClient():
-				log.debug(f"Sending outbound message: {item!r}")
 			if item is None:
 				return
 			try:
@@ -597,10 +597,10 @@ class TCPTransport(Transport):
 		"""
 		if self.connected:
 			obj = self.serializer.serialize(type=type, **kwargs)
-			if configuration._isDebugForRemoteClient():
-				log.debug(f"Enqueuing outbound message: {obj!r}")
+			if type != RemoteMessageType.KEY and configuration._isDebugForRemoteClient():
+				log.debug(f"Enqueuing outbound message: {type}")
 			self.queue.put(obj)
-		else:
+		elif type != RemoteMessageType.KEY:
 			log.debugWarning(f"Attempted to send message {type} while not connected")
 
 	def _disconnect(self) -> None:

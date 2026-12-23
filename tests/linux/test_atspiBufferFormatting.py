@@ -25,6 +25,7 @@ import NVDAHelper  # noqa: F401
 import config
 import languageHandler
 import textInfos
+from controlTypes.formatFields import TextPosition
 from linuxPlatform.atspi.client import NodeGone
 from NVDAObjects.AtSpi.textInfo import formatField
 from speech.commands import LangChangeCommand
@@ -218,6 +219,22 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		):
 			self.assertEqual(info.getTextWithFields({"reportFontName": True}), ["H"])
 
+	def test_malformedNumbersDoNotInterruptReading(self):
+		for bad in ("²", "--2", "9" * 500, "9" * 5000):
+			with self.subTest(length=len(bad)):
+				field = formatField({"weight": bad, "size": bad, "rise": bad, "style": "italic"})
+				self.assertTrue(field["italic"])
+				self.assertFalse(field["bold"])
+				self.assertNotIn("font-size", field)
+				self.assertNotIn("text-position", field)
+		field = formatField({"weight": "700", "size": "12288", "rise": "-2"})
+		self.assertTrue(field["bold"])
+		self.assertEqual(field["font-size"], "12pt")
+		self.assertEqual(field["text-position"], TextPosition.SUBSCRIPT)
+		self.assertEqual(formatField({"rise": "0"})["text-position"], TextPosition.BASELINE)
+		self.assertEqual(formatField({"size": "11.5pt"})["font-size"], "11.5pt")
+		self.assertEqual(formatField({"font-size": "20px"})["font-size"], "20px")
+
 	def test_metaLanguageTagsAreIgnoredWithoutError(self):
 		self.assertNotIn("language", formatField({"language": "x-western"}, None))
 		self.assertEqual(formatField({"language": "fr-CA"}, None)["language"], "fr_CA")
@@ -263,7 +280,7 @@ result = res.testsRun
 def test_atspiBufferFormattingUnitTests(tmp_path: Path):
 	done = harness.runChild(tmp_path, UNIT_TESTS_CHILD, timeout=60)
 	done.assertClean()
-	assert done.value == 6
+	assert done.value == 7
 
 
 def _step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:

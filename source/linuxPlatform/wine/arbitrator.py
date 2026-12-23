@@ -148,6 +148,29 @@ def _isExeWmClass(classes: tuple[str, ...]) -> bool:
 	return False
 
 
+def unbridgedSetupDialog(pid: int | None, classes: tuple[str, ...]) -> str | None:
+	"""Identify Wine's own setup prompts before the bridge can see their process.
+
+	Wine waits for wineboot to finish before starting a new process from the host, including
+	our bridge. Use the installer invocation since the window title is translated.
+	"""
+	if not pid or not any(c.lower() in ("wineboot.exe", "control.exe") for c in classes):
+		return None
+	if manager.getWineProcessInfo(pid) or not _procExeBasename(pid).lower().startswith("wine"):
+		return None
+	try:
+		with open(f"/proc/{pid}/cmdline", "rb") as f:
+			args = f.read(1024).lower().rstrip(b"\0").split(b"\0")
+	except OSError:
+		return None
+	program = args[0].replace(b"\\", b"/").rsplit(b"/", 1)[-1]
+	if program == b"wineboot.exe" and args[1:] in ([b"--init"], [b"--update"]):
+		return "wineboot"
+	if program == b"control.exe" and len(args) == 3 and args[1] == b"appwiz.cpl":
+		return {b"install_mono": "mono", b"install_gecko": "gecko"}.get(args[2])
+	return None
+
+
 def _getXDisplay(*, allowXWayland: bool = False) -> Any | None:
 	global _xDisplay
 	if displayServer.kind() != "x11" and not (

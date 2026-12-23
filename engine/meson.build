@@ -24,8 +24,6 @@ cargo_sources = files(
   'crates/keyd/src/server_tests.rs',
   'crates/keyd/src/session.rs',
   'crates/keyd/src/watchdog.rs',
-  'crates/mathcat/Cargo.toml',
-  'crates/mathcat/src/lib.rs',
   'crates/mirror/Cargo.toml',
   'crates/mirror/src/app.rs',
   'crates/mirror/src/client.rs',

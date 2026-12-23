@@ -258,10 +258,13 @@ class EditableTextBase(editableText.EditableText, NVDAObject):
 		super()._caretScriptPostMovedHelper(speakUnit, gesture, info)
 
 	def _reportErrorInPreviousWord(self):
+		if api.getFocusObject() is None:
+			return
 		try:
 			# self might be a descendant of the text control; e.g. Symphony.
 			# We want to deal with the entire text, so use the caret object.
-			info = api.getCaretObject().makeTextInfo(textInfos.POSITION_CARET)
+			caretObject = api.getCaretObject()
+			info = caretObject.makeTextInfo(textInfos.POSITION_CARET)
 			# This gets called for characters which might end a word; e.g. space.
 			# The character before the caret is the word end.
 			# The one before that is the last of the word, which is what we want.
@@ -278,6 +281,10 @@ class EditableTextBase(editableText.EditableText, NVDAObject):
 		# #12161: MS Word's UIA implementation certainly requires this delay.
 		def _delayedDetection():
 			try:
+				# TextInfo holds a weak reference. Keep its owner alive until the check,
+				# and never read or signal a spelling error in a field we have left.
+				if api.getFocusObject() is None or api.getCaretObject() is not caretObject:
+					return
 				fields = info.getTextWithFields()
 			except Exception:  # noqa: BLE001
 				log.debugWarning(

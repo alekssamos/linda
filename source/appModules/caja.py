@@ -11,6 +11,9 @@ import appModuleHandler
 import controlTypes
 import eventHandler
 import ui
+from controlTypes import State
+from linuxPlatform.atspi import client as atspiClient
+from linuxPlatform.atspi.client import NodeGone
 from NVDAObjects.AtSpi import AtSpi, IconItem
 
 
@@ -33,7 +36,32 @@ def _isIconOfFocusedView(obj) -> bool:
 	return focus.atspiParentNode == obj.atspiParentNode and focus != obj
 
 
+class CajaIcon(IconItem):
+	def _get_states(self) -> set[State]:
+		states = super().states
+		# Caja sends selection changes on the icon but only the view knows which icons are selected.
+		parent = self.atspiParentNode
+		index = self.indexInParent
+		if parent is None or index is None:
+			return states
+		client = atspiClient.client
+		try:
+			if "Selection" not in client.interfaces(parent):
+				return states
+			selected = client.isChildSelected(parent, index)
+		except NodeGone:
+			return states
+		states.add(State.SELECTABLE)
+		if selected:
+			states.add(State.SELECTED)
+		return states
+
+
 class AppModule(appModuleHandler.AppModule):
+	def chooseNVDAObjectOverlayClasses(self, obj, clsList):
+		if IconItem in clsList:
+			clsList.insert(0, CajaIcon)
+
 	def event_nameChange(self, obj, nextHandler):
 		if obj == api.getForegroundObject() and obj.role == controlTypes.Role.FRAME and obj.name:
 			ui.message(obj.name)
@@ -41,7 +69,7 @@ class AppModule(appModuleHandler.AppModule):
 		nextHandler()
 
 	def event_stateChange(self, obj, nextHandler):
-		# Caja never reports an icon selected, only focused, but sends no event for that.
+		# When the cursor moves, the newly focused icon may send only a selection change.
 		if (
 			_isIconOfFocusedView(obj)
 			and "focused" in obj.atspiStates

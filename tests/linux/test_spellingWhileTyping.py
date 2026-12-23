@@ -42,6 +42,35 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 """
 
 
+def test_delayedSpellingCheckStaysInTheOriginalField(tmp_path: Path):
+	code = """
+from unittest.mock import Mock, patch
+
+import eventHandler  # noqa: F401
+import api
+import core
+from NVDAObjects.behaviors import EditableTextBase
+
+field = Mock(treeInterceptor=None)
+read = field.makeTextInfo.return_value.getTextWithFields
+read.return_value = []
+result = []
+with patch.object(core, "callLater") as later, patch.object(api, "getFocusObject") as focus:
+	focus.return_value = None
+	EditableTextBase._reportErrorInPreviousWord(field)
+	later.assert_not_called()
+	for destination in (Mock(treeInterceptor=None), None, field):
+		focus.return_value = field
+		EditableTextBase._reportErrorInPreviousWord(field)
+		focus.return_value = destination
+		later.call_args.args[1]()
+		result.append(read.call_count)
+"""
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == [0, 0, 1]
+
+
 @pytest.mark.parametrize(("name", "spoken"), [("search", "search combo box"), ("note", "note section")])
 def test_misspeltWordIsSignalled(tmp_path: Path, name: str, spoken: str):
 	webSession.requireBrowseLibraries()

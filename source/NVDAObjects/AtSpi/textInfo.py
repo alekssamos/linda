@@ -9,6 +9,7 @@ word among others. Lines come from the toolkit, paragraphs from the newlines in 
 from ICU over the paragraph.
 """
 
+import re
 import unicodedata
 
 import languageHandler
@@ -40,8 +41,16 @@ DEFAULT_ATTRIBUTES_KEPT = 200
 _defaultLanguages: dict[tuple[str, str], str | None] = {}
 
 
+def _integerAttribute(value: str) -> int | None:
+	"""An integer text attribute, allowing a sign and up to ten decimal digits for Pango values."""
+	digits = value.removeprefix("-")
+	if len(digits) > 10 or not digits.isdecimal():
+		return None
+	return int(value)
+
+
 def _isBold(weight: str) -> bool:
-	return (weight.isdigit() and int(weight) >= 600) or weight.lower() in ("bold", "heavy", "ultrabold")
+	return (_integerAttribute(weight) or 0) >= 600 or weight.lower() in ("bold", "heavy", "ultrabold")
 
 
 def _colour(value: str) -> RGB:
@@ -62,11 +71,12 @@ def formatField(attributes: dict[str, str], defaultLanguage: str | None = None) 
 		# Qt quotes it. Giving font-family as well made NVDA say the name twice.
 		field["font-name"] = family.strip("'\"")
 	size = attributes.get("size") or attributes.get("font-size")
-	if size:
-		if size.isdigit() and int(size) >= 1024:
+	if size and re.fullmatch(r"\d{1,10}(?:\.\d{1,10})?(?:pt|px)?", size):
+		units = _integerAttribute(size)
+		if units is not None and units >= 1024:
 			# GTK gives a tag's size in Pango units, 1024 a point, and the default size in points.
-			size = str(round(int(size) / 1024))
-		field["font-size"] = size if size.endswith("pt") else f"{size}pt"
+			size = str(round(units / 1024))
+		field["font-size"] = size if size.endswith(("pt", "px")) else f"{size}pt"
 	weight = attributes.get("weight") or attributes.get("font-weight")
 	field["bold"] = bool(weight) and _isBold(weight)
 	style = attributes.get("style") or attributes.get("font-style")
@@ -91,7 +101,7 @@ def formatField(attributes: dict[str, str], defaultLanguage: str | None = None) 
 		try:
 			field[target] = _colour(value)
 		except (ValueError, TypeError):
-			log.debugWarning(f"Text attribute {key} has a colour NVDA cannot read: {value!r}")
+			log.debugWarning(f"Text attribute {key} has a colour NVDA cannot read")
 	invalid = attributes.get("invalid")
 	if invalid in ("spelling", "true"):
 		field["invalid-spelling"] = True
@@ -117,12 +127,12 @@ def formatField(attributes: dict[str, str], defaultLanguage: str | None = None) 
 	if textAlign is not None:
 		field["text-align"] = textAlign
 	pos = (attributes.get("text-position") or attributes.get("vertical-align") or "").lower()
-	rise = attributes.get("rise")
-	if pos in ("super", "superscript") or (rise and rise.lstrip("-").isdigit() and int(rise) > 0):
+	rise = _integerAttribute(attributes.get("rise", ""))
+	if pos in ("super", "superscript") or (rise is not None and rise > 0):
 		field["text-position"] = TextPosition.SUPERSCRIPT
-	elif pos in ("sub", "subscript") or (rise and rise.lstrip("-").isdigit() and int(rise) < 0):
+	elif pos in ("sub", "subscript") or (rise is not None and rise < 0):
 		field["text-position"] = TextPosition.SUBSCRIPT
-	elif pos in ("baseline", "0", "0%") or rise == "0":
+	elif pos in ("baseline", "0", "0%") or rise == 0:
 		field["text-position"] = TextPosition.BASELINE
 	return field
 
@@ -322,7 +332,11 @@ class AtspiTextInfo(OffsetsTextInfo):
 		line = self.__dict__.get("lineCache")
 		if self.encoding is not None or not line or not line[0] <= start < end <= line[1]:
 			return (start, end)
-		lineStart, _lineEnd, text = line
+		lineStart, lineEnd, text = line
+		if len(text) != lineEnd - lineStart:
+			# The toolkit's offsets and text disagree. Keep the segmenter's result
+			# without indexing a possibly shorter line for punctuation.
+			return (start, end)
 		first, last = start - lineStart, end - lineStart
 		word = (start, end)
 		if _isPathPunctuation(text[first]):

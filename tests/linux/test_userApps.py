@@ -12,6 +12,7 @@ import subprocess
 
 import desktopSession
 import harness
+import pytest
 from desktopSession import DesktopSession, step
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
@@ -84,13 +85,14 @@ def test_documentReader(desktop: DesktopSession):
 	assertQuitCleanly(desktop, nvda)
 
 
-def test_conferencingClient(desktop: DesktopSession):
+@pytest.mark.parametrize("fixtureMode", ["chat", "chat-browser"])
+def test_conferencingClient(desktop: DesktopSession, fixtureMode: str):
 	# Qt marks the current tab focused while the channel tree has the keyboard; the tree is what has it.
 	_app, nvda = startWith(
 		desktop,
 		"qtFixture",
 		"Qt chat window",
-		"chat",
+		fixtureMode,
 		expected=("Qt chat window", "Channel list tree view", "Lobby; Users: 2 collapsed"),
 	)
 	assert not any("Chat tab" in text for text in desktop.spokenSince(0))
@@ -107,6 +109,19 @@ def test_conferencingClient(desktop: DesktopSession):
 	step(desktop, "shift+Tab", "Send button Alt plus S")
 	step(desktop, "shift+Tab", "Message edit blank")
 	step(desktop, "shift+Tab", "History edit read only multi line Alice joined the channel.")
+	# A read-only transcript supports ordinary caret navigation.
+	step(desktop, "Down", "Bob: hello everyone")
+	step(desktop, "Up", "Alice joined the channel.")
+	step(desktop, "ctrl+End", "Bob: hello everyone")
+	# Up also has to reach the previous line when the caret is inside the last line.
+	step(desktop, "Up", "Alice joined the channel.")
+	step(desktop, "ctrl+Home", "Alice joined the channel.")
+	step(desktop, "Right", "l")
+	step(desktop, "Left", "A")
+	step(desktop, "ctrl+Right", "joined")
+	step(desktop, "ctrl+Left", "Alice")
+	step(desktop, "Right", "l")
+	step(desktop, "Home", "A")
 	# The menu opens on its first item that can be chosen, and closing it gives the focus back.
 	step(desktop, "alt+c", "Channels Alt plus C 1 of 2", "Channel Information I 2 of 3")
 	step(desktop, "Down", "Leave Channel L 3 of 3")

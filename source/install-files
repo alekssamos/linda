@@ -4,6 +4,7 @@ NVDAObjects/AtSpi/__init__.py
 NVDAObjects/AtSpi/chromium.py
 NVDAObjects/AtSpi/compoundText.py
 NVDAObjects/AtSpi/deletion.py
+NVDAObjects/AtSpi/qtText.py
 NVDAObjects/AtSpi/terminal.py
 NVDAObjects/AtSpi/textInfo.py
 NVDAObjects/AtSpi/typeAhead.py
@@ -117,6 +118,7 @@ appModules/obu.py
 appModules/openwith.py
 appModules/outlook.py
 appModules/pidgin.py
+appModules/konversation.py
 appModules/plasmashell.py
 appModules/poedit.py
 appModules/powerpnt.py
@@ -395,6 +397,8 @@ linuxPlatform/resourceMonitor/gui.py
 linuxPlatform/resourceMonitor/network.py
 linuxPlatform/resourceMonitor/system.py
 linuxPlatform/say.py
+linuxPlatform/kwinScreenshot.py
+linuxPlatform/portalScreenCast.py
 linuxPlatform/screenBitmap.py
 linuxPlatform/session.py
 linuxPlatform/sessionClient.py
@@ -660,6 +664,7 @@ textUtils/icu.py
 textUtils/segFlag.py
 textUtils/uniscribe.py
 tones.py
+touchHandler.py
 treeInterceptorHandler.py
 ui.py
 utils/__init__.py

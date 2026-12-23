@@ -53,6 +53,7 @@ import time
 
 import globalPluginHandler
 import globalVars
+import inputCore
 import nvwave
 import tones
 import _remoteClient
@@ -63,10 +64,20 @@ from scriptHandler import script
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	def __init__(self):
 		super().__init__()
+		self.pending = {"NVDA+t", "escape", "f5", "enter", "rightArrow", "alt+tab", "control+a"}
+		inputCore.decide_executeGesture.register(self._observe)
 		nvwave.decide_playWaveFile.register(self._logWave)
 
 	def terminate(self):
+		inputCore.decide_executeGesture.unregister(self._observe)
 		nvwave.decide_playWaveFile.unregister(self._logWave)
+
+	def _observe(self, gesture):
+		if self.pending:
+			self.pending.discard(gesture.identifiers[-1].removeprefix("kb:"))
+			if not self.pending:
+				log.info("remote probe: all test commands received")
+		return True
 
 	def _logWave(self, fileName, **kwargs):
 		log.info(f"remote probe: wave {fileName}")
@@ -247,8 +258,8 @@ def test_controlledComputerTypesTheLeadersKeys(desktop: DesktopSession, tmp_path
 		launch = controlled.close()
 	launch.assertClean(logNames=("nvda.log",))
 	log = launch.text("nvda.log")
-	for gesture in ("NVDA+t", "escape", "f5", "enter", "rightArrow", "alt+tab", "control+a"):
-		assert f"Input: kb(desktop):{gesture}\n" in log, gesture
+	assert "remote probe: all test commands received" in log
+	assert "Input: kb" not in log
 	assert "NoLinuxImplementation" not in log
 
 
@@ -613,6 +624,44 @@ result = {
 	assert done.value["keys"] == [{"vk_code": 40, "extended": False, "pressed": True, "scan_code": 116}]
 	assert done.value["other"] == []
 	assert done.value["queuedCount"] == 1
+
+
+def test_remoteDebugAndWarningsNeverIncludePayloads(tmp_path: Path):
+	code = """
+from unittest.mock import Mock, patch
+import NVDAHelper  # noqa: F401
+from _remoteClient import serializer as serializerModule, transport
+from _remoteClient.protocol import RemoteMessageType
+from _remoteClient.serializer import JSONSerializer
+
+serializer = JSONSerializer()
+client = transport.TCPTransport(serializer=serializer, address=("127.0.0.1", 0))
+client.serverSock = Mock()
+with (
+	patch.object(transport.configuration, "_isDebugForRemoteClient", return_value=True),
+	patch.object(transport, "log") as log,
+	patch.object(serializerModule, "log", log),
+):
+	client.parse(b'null')
+	client.parse(b'{"content":"privateMarker"}')
+	client.parse(b'{"type":"privateMarker"}')
+	client.parse(b'{"type":"speak","sequence":[["privateMarker",{}]]}')
+	client.parse(serializer.serialize(type=RemoteMessageType.SET_CLIPBOARD_TEXT, text="privateMarker"))
+	client.parse(serializer.serialize(type=RemoteMessageType.KEY, vk_code=40, pressed=True))
+	client.connected = True
+	client.send(RemoteMessageType.KEY, vk_code=40, pressed=True)
+	client.send(RemoteMessageType.SET_CLIPBOARD_TEXT, text="privateMarker")
+	client.queue.put(None)
+	client.sendQueue()
+	result = {
+		"private": any(field in str(log.mock_calls) for field in ("privateMarker", "vk_code", "pressed")),
+		"sent": client.serverSock.sendall.call_count,
+		"warnings": log.warning.call_count,
+	}
+"""
+	done = harness.runChild(tmp_path, code, timeout=60)
+	assert done.error is None, f"{done.error}\n{done.stderr[-4000:]}"
+	assert done.value == {"private": False, "sent": 2, "warnings": 6}
 
 
 def test_keycodeForUsesScanCodeForOemKeys(tmp_path: Path):

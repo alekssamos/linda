@@ -164,6 +164,8 @@ stdenv.mkDerivation {
       (lib.mesonOption "python" "${python}/bin/python3")
       (lib.mesonOption "cldr_data" "${nvdaCldr}")
       (lib.mesonOption "louis_tables" "${louisTables}")
+      (lib.mesonOption "mathcat_library" runtimeEnv.LINDA_MATHCAT_LIB)
+      (lib.mesonOption "mathcat_data" runtimeEnv.LINDA_MATHCAT_DIR)
       (lib.mesonOption "espeak_library" "${espeak}/lib/libespeak-ng.so.1")
       (lib.mesonOption "espeak_data" "${espeak}/share/espeak-ng-data")
       (lib.mesonOption "openevv_driver" "${openevvDriver}")

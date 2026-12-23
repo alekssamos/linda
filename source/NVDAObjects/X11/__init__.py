@@ -9,6 +9,7 @@ import api
 from controlTypes import Role
 from linuxPlatform import x11Windows
 from linuxPlatform.atspi import handler
+from linuxPlatform.wine import arbitrator
 from locationHelper import RectLTWH
 
 from NVDAObjects import NVDAObject
@@ -30,13 +31,32 @@ class X11Window(NVDAObject):
 	def __init__(self, windowId: int) -> None:
 		self.windowId = windowId
 		self._processID = x11Windows.processID(windowId)
+		self._wineSetup = arbitrator.unbridgedSetupDialog(self._processID, x11Windows.windowClass(windowId))
 		super().__init__()
 
 	def _isEqual(self, other) -> bool:
 		return self.windowId == other.windowId
 
-	role = Role.FRAME
 	isFocusable = True
+
+	def _get_role(self) -> Role:
+		return Role.DIALOG if self._wineSetup else Role.FRAME
+
+	def _get_description(self) -> str:
+		# X11 exposes only the top-level window. Describe the initial choices without guessing focus.
+		if self._wineSetup == "wineboot":
+			# Translators: Wine is preparing a Windows environment before the bridge starts.
+			return _("Wine is updating its configuration.")
+		if self._wineSetup == "mono":
+			# Translators: Wine offers to install the missing Mono runtime.
+			prompt = _("Wine can download and install Mono for .NET applications.")
+		elif self._wineSetup == "gecko":
+			# Translators: Wine offers to install the missing Gecko browser engine.
+			prompt = _("Wine can download and install Gecko for applications that display web content.")
+		else:
+			return super()._get_description()
+		# Translators: The initial choices in Wine's Mono and Gecko installation dialogs.
+		return prompt + " " + _("Install is the default button. Press Escape to cancel.")
 
 	def _get_name(self) -> str:
 		return x11Windows.title(self.windowId)

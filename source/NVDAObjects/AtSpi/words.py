@@ -1,4 +1,4 @@
-"""Word movement in toolkits whose caret stops at the end of a word on Linux."""
+"""Speech for word movement in AT-SPI editors."""
 
 import eventHandler
 import speech
@@ -6,8 +6,28 @@ import textInfos
 from controlTypes import OutputReason
 from scriptHandler import isScriptWaiting, willSayAllResume
 
+from .textInfo import _isPathPunctuation, _isPunctuationRun
 
-class EndOfWordMovement:
+
+class WordMovement:
+	"""Keep a caret stop on trailing punctuation from reading the attached word again."""
+
+	def _caretScriptPostMovedHelper(self, speakUnit, gesture, info=None) -> None:
+		if (
+			speakUnit == textInfos.UNIT_WORD
+			and info is not None
+			and getattr(gesture, "mainKeyName", None) in ("leftArrow", "rightArrow")
+			and not self.isProtected
+		):
+			punctuation = _punctuationAtCaret(info)
+			if punctuation is not None:
+				super()._caretScriptPostMovedHelper(None, gesture, info)
+				_speakWord(punctuation, gesture)
+				return
+		super()._caretScriptPostMovedHelper(speakUnit, gesture, info)
+
+
+class EndOfWordMovement(WordMovement):
 	"""A field whose Control+Right stops at the end of the word it moves over on Linux (Gecko,
 	Chromium/Electron, and GTK), where on Windows it stops at the start of the next word; Control+Left
 	stops at the start of a word on both. NVDA reads the word the caret comes to, which on Windows is
@@ -18,28 +38,21 @@ class EndOfWordMovement:
 	"""
 
 	def event_gainFocus(self) -> None:
-		self._lastWordMovementBookmark = None
+		self._lastWordMovementCaret = None
 		super().event_gainFocus()
 
 	def event_typedCharacter(self, ch: str) -> None:
-		self._lastWordMovementBookmark = None
+		self._lastWordMovementCaret = None
 		super().event_typedCharacter(ch=ch)
 
 	def event_textChange(self) -> None:
-		self._lastWordMovementBookmark = None
+		self._lastWordMovementCaret = None
 		super().event_textChange()
 
 	def _caretScriptPostMovedHelper(self, speakUnit, gesture, info=None) -> None:
-		bookmark = None
-		if info is not None:
-			# The caret's, taken before the upstream helper expands info to the unit it speaks.
-			try:
-				bookmark = info.bookmark
-			except (RuntimeError, NotImplementedError):
-				bookmark = None
+		# The upstream helper can expand info to the word it speaks.
+		self._lastWordMovementCaret = info.copy() if info is not None else None
 		super()._caretScriptPostMovedHelper(speakUnit, gesture, info)
-		if info is not None:
-			self._lastWordMovementBookmark = bookmark
 
 	def _caretMovementScriptHelper(self, gesture, unit) -> None:
 		if unit != textInfos.UNIT_WORD:
@@ -58,10 +71,15 @@ class EndOfWordMovement:
 		# On Linux the arrow key reaches the application in parallel with NVDA, so the caret may
 		# already have moved before `before` was read (in MonacoEditor, GTK, Chromium, or Gecko);
 		# compare against the last caret position seen by a caret script when _hasCaretMoved sees no move.
+		previous = before
 		alreadyMoved = False
-		if not moved and info is not None and getattr(self, "_lastWordMovementBookmark", None) is not None:
+		lastCaret = getattr(self, "_lastWordMovementCaret", None)
+		if info is not None and lastCaret is not None:
 			try:
-				alreadyMoved = info.bookmark != self._lastWordMovementBookmark
+				current = info.bookmark
+				if current == bookmark and current != lastCaret.bookmark:
+					previous = lastCaret
+					alreadyMoved = True
 			except (RuntimeError, NotImplementedError):
 				alreadyMoved = False
 		passed = (
@@ -74,12 +92,56 @@ class EndOfWordMovement:
 			return
 		# The review cursor and braille follow the caret; the word passed is spoken.
 		self._caretScriptPostMovedHelper(None, gesture, info)
-		if not isScriptWaiting() and not willSayAllResume(gesture):
-			speech.speakTextInfo(passed, unit=unit, reason=OutputReason.CARET)
+		punctuation = None if self.isProtected else _punctuationPassed(previous, info, passed)
+		_speakWord(passed if punctuation is None else punctuation, gesture)
 
 
 #: Backwards-compatible alias for earlier callers.
 GeckoWordMovement = EndOfWordMovement
+
+
+def _speakWord(info: textInfos.TextInfo, gesture) -> None:
+	if not isScriptWaiting() and not willSayAllResume(gesture):
+		speech.speakTextInfo(info, unit=textInfos.UNIT_WORD, reason=OutputReason.CARET)
+
+
+def _punctuationAtCaret(caret: textInfos.TextInfo) -> textInfos.TextInfo | None:
+	character = caret.copy()
+	character.expand(textInfos.UNIT_CHARACTER)
+	char = character.text
+	if not char or not _isPathPunctuation(char[0]):
+		return None
+	word = caret.copy()
+	word.expand(textInfos.UNIT_WORD)
+	if word.compareEndPoints(character, "startToStart") < 0:
+		word.setEndPoint(character, "startToStart")
+		if _onlyPunctuation(word.text):
+			return character
+	return None
+
+
+def _punctuationPassed(
+	previous: textInfos.TextInfo,
+	caret: textInfos.TextInfo,
+	word: textInfos.TextInfo,
+) -> textInfos.TextInfo | None:
+	# A forward move from inside a word may cross just its trailing punctuation, for example
+	# moving from before the final period to the end of a GTK text field.
+	if not (
+		previous.compareEndPoints(word, "startToStart") > 0
+		and previous.compareEndPoints(caret, "startToStart") < 0
+	):
+		return None
+	crossed = previous.copy()
+	crossed.setEndPoint(caret, "endToStart")
+	if _onlyPunctuation(crossed.text):
+		return crossed
+	return None
+
+
+def _onlyPunctuation(text: str) -> bool:
+	text = text.rstrip()
+	return bool(text) and _isPathPunctuation(text[0]) and all(_isPunctuationRun(ch) for ch in text)
 
 
 def _wordPassed(caret: textInfos.TextInfo) -> textInfos.TextInfo | None:

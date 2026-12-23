@@ -94,6 +94,8 @@ class Node:
 	path: str
 	#: libatspi's proxy; the engine would hold its own handle here.
 	ref: object = dataclasses.field(repr=False, compare=False)
+	#: The proxy was reconstructed from a buffer, which can still name an object being removed.
+	fromBuffer: bool = False
 
 	@property
 	def key(self) -> tuple[str, str]:
@@ -295,6 +297,23 @@ def knownToolkit(busName: str) -> str | None:
 	return _toolkits.get(busName)
 
 
+def _bufferRole(node: Node) -> Atspi.Role:
+	"""Ask by bus name and path. In libatspi 2.62, GetRole can return to _atspi_dbus_call
+	after disposal cleared the proxy's app, which it then dereferences (#213). A check
+	before the call alone cannot protect it."""
+	from . import batch
+
+	if node.ref.app is None:
+		return Atspi.Role.INVALID
+	(role,) = batch.roles([node.key], TIMEOUT_MS / 1000)
+	if not role or node.ref.app is None:
+		return Atspi.Role.INVALID
+	try:
+		return Atspi.Role(role)
+	except (ValueError, OverflowError):
+		return Atspi.Role.INVALID
+
+
 def heardFrom(busName: str) -> None:
 	"""An event came from busName, so it answers again unless we are inside a synchronous call
 	(re-entrant signal dispatch) or busName already timed out consecutively despite signals."""
@@ -376,11 +395,11 @@ class Client:
 		NodeGone, and the desktop has no children."""
 		return not _hasNoBus
 
-	def node(self, acc) -> Node | None:
+	def node(self, acc, *, fromBuffer: bool = False) -> Node | None:
 		if acc is None:
 			return None
 		try:
-			return Node(acc.app.bus_name if acc.app else "", acc.path, acc)
+			return Node(acc.app.bus_name, acc.path, acc, fromBuffer=fromBuffer)
 		except AttributeError:
 			return None
 
@@ -422,7 +441,7 @@ class Client:
 
 	def role(self, node: Node) -> str:
 		# GTK 4 and Qt give their own names from GetRoleName; the number is AT-SPI's.
-		role = call(node, Atspi.Accessible.get_role)
+		role = call(node, _bufferRole, node) if node.fromBuffer else call(node, Atspi.Accessible.get_role)
 		if role == Atspi.Role.INVALID:
 			# What libatspi answers, without asking, for an accessible it has seen go.
 			raise NodeGone(node.path)
@@ -620,6 +639,9 @@ class Client:
 
 	def selectedCount(self, node: Node) -> int:
 		return call(node, Atspi.Selection.get_n_selected_children)
+
+	def isChildSelected(self, node: Node, index: int) -> bool:
+		return call(node, Atspi.Selection.is_child_selected, index)
 
 	def selectChild(self, node: Node, index: int) -> bool:
 		"""Add the child at index to the selection of a container that has the Selection interface."""

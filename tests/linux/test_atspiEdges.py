@@ -61,8 +61,31 @@ def test_aShortcutOfSpacesIsNoShortcut(tmp_path: Path):
 	assert done.value["one"], done.value
 
 
+def test_wordReviewWhenTheLineIsShorterThanItsReportedRange(tmp_path: Path):
+	"""A stale line end can still encompass a word offset beyond the text the toolkit returned."""
+	code = """
+from types import SimpleNamespace
+
+import eventHandler  # noqa: F401
+from NVDAObjects.AtSpi.textInfo import AtspiTextInfo
+
+info = object.__new__(AtspiTextInfo)
+info.textSourceCache = SimpleNamespace(
+	unit="codepoints",
+	stringAtOffset=lambda offset, unit: (2, 8, "hi"),
+	characterCount=lambda: 8,
+)
+info._shown = lambda text: text
+info._getEffectiveWordSegFlag = lambda: None
+result = info._getOwnWordOffsets(6)
+"""
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == [6, 7]
+
+
 #: A Chromium editor's text with a child whose text reaches the limit of what is read, and more after it.
-EDITOR_LIMIT_CHILD = """
+EDITOR_CHILD = """
 # First, which settles the import cycle that api's own imports enter.
 import eventHandler  # noqa: F401
 from linuxPlatform.atspi.client import Node, NodeGone
@@ -98,9 +121,70 @@ def refused(*args):
 
 chromium.handler.client = StandIn
 chromium.call = refused
+"""
+
+
+def test_editorLooksUpFallbackChildrenAtMostOnce(tmp_path: Path):
+	code = (
+		EDITOR_CHILD
+		+ """
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+client = StandIn()
+client.children = Mock(wraps=client.children)
+client.role = Mock(wraps=client.role)
+client.node = lambda ref: ref
+chromium.handler.client = lambda: client
+
+def linkCall(node, func, *args):
+	if func == chromium.Atspi.Hypertext.get_link_index:
+		return args[0]
+	if func == chromium.Atspi.Hypertext.get_link:
+		return SimpleNamespace(get_object=lambda index: first if args[0] == 3 else second)
+	return func()
+
+chromium.call = linkCall
+linked = chromium.EditorText(root)
+result = [linked.text, client.children.call_count]
+chromium.call = refused
+fallback = chromium.EditorText(root)
+result.extend((fallback.text, client.children.call_count, client.role.call_count))
+
+# A stale hyperlink back to a node already in the tree must not reparent it.
+texts[first] = "one" + chromium.EMBEDDED_OBJECT
+client.children = lambda node: [first, second] if node == root else [first]
+editor = chromium.EditorText(root)
+result.append(editor.parents[first] == (root, 3))
+"""
+	)
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	expected = "abc0123456789xyzdefsecondghi"
+	assert done.value == [expected, 0, expected, 1, 2, True]
+
+
+def test_chromiumAppModuleCanStillResolveAnEmbeddedChild(tmp_path: Path):
+	code = (
+		EDITOR_CHILD
+		+ """
+from appModules import chromium as appModule
+
+result = appModule._embeddedChild(root, 3, [second, first], 0) == second
+"""
+	)
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value is True
+
+
+EDITOR_LIMIT_CHILD = (
+	EDITOR_CHILD
+	+ """
 chromium.MAX_CHARACTERS = 10
 result = chromium.EditorText(root).text
 """
+)
 
 
 def test_anEditorIsReadUpToTheLimitAndNoFurther(tmp_path: Path):
@@ -109,6 +193,61 @@ def test_anEditorIsReadUpToTheLimitAndNoFurther(tmp_path: Path):
 	done = harness.runChild(tmp_path, EDITOR_LIMIT_CHILD, prepare="config", timeout=60)
 	done.assertClean()
 	assert done.value == "abc0123456789xyz", done.value
+
+
+def test_editorCaretAtEndOfFirstLineBeforeEmbeddedBlock(tmp_path: Path):
+	"""At the end of the editor's own text the caret precedes the synthetic paragraph break."""
+	code = (
+		EDITOR_CHILD
+		+ """
+client = StandIn()
+chromium.handler.client = lambda: client
+client.caretOffset = lambda node: 3 if node == root else -1
+client.attributes = lambda node: {"display": "block"}
+client.characterCount = lambda node: len(texts[node])
+texts[root] = "one" + chromium.EMBEDDED_OBJECT
+texts[first] = "two"
+editor = chromium.EditorText(root)
+result = [editor.text, editor.caret()]
+"""
+	)
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == ["one\ntwo", 3]
+
+
+def test_editorCaretAtEmptyAndEmbeddedTextBoundaries(tmp_path: Path):
+	code = (
+		EDITOR_CHILD
+		+ """
+client = StandIn()
+chromium.handler.client = lambda: client
+client.caretOffset = lambda node: offsets.get(node, -1)
+offsets = {root: 0}
+texts[root] = ""
+result = [chromium.EditorText(root).caret()]
+
+# The editor reports a caret either side of the embedded paragraphs, and neither
+# paragraph reports one. Prefer a paragraph's own offset once it has one.
+texts[root] = chromium.EMBEDDED_OBJECT * 2
+texts[first] = "one"
+texts[second] = "two"
+editor = chromium.EditorText(root)
+for offset in (0, 1, 2):
+	offsets[root] = offset
+	result.append(editor.caret())
+offsets[first] = 2
+result.append(editor.caret())
+offsets.clear()
+try:
+	editor.caret()
+except RuntimeError:
+	result.append("absent")
+"""
+	)
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == [0, 0, 3, 6, 2, "absent"]
 
 
 #: A program that draws its own cursor, whose typed-in row was cleared by a key NVDA does not follow, as

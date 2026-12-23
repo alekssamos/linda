@@ -681,7 +681,7 @@ class AtSpiBuffer(VirtualBuffer):
 		log.info(
 			f"Buffer rendered by the engine in {renderedAt - start:.3f} s, built in "
 			f"{time.perf_counter() - renderedAt:.4f} s, {vbufLib.lib().VBuf_getTextLength(handle)} "
-			f"code units: {rendered.info}",
+			f"code units: {vbufEngine.infoForLog(rendered.info)}",
 		)
 		queueHandler.queueFunction(queueHandler.eventQueue, self._engineLoadDone, handle, rendered.info)
 

@@ -294,3 +294,52 @@ result = [checkbox.checked, config.conf["general"]["playStartAndExitSounds"], le
 	)
 	assert done.error is None, done.error
 	assert done.value == [True, False, 1]
+
+
+def test_greeterFocusInterruptsSpeechWithinTheSameWindow(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+from types import SimpleNamespace
+import eventHandler
+from linuxPlatform import session
+
+previous = SimpleNamespace(treeInterceptor=None, name="previous")
+nextControl = SimpleNamespace(treeInterceptor=None, name="next")
+ancestor = SimpleNamespace(name="panel")
+foreground = SimpleNamespace(name="window")
+calls = []
+
+eventHandler.objectBelowLockScreenAndWindowsIsLocked = lambda obj, shouldLog: False
+eventHandler.api.getFocusObject = lambda: previous
+eventHandler.api.setFocusObject = lambda obj: True
+eventHandler.api.getDesktopObject = lambda: SimpleNamespace(objectInForeground=lambda: foreground)
+eventHandler.api.setForegroundObject = lambda obj: True
+eventHandler.api.getFocusAncestors = lambda: [None] * eventHandler.api.getFocusDifferenceLevel() + [ancestor]
+eventHandler.speech.manager._shouldCancelExpiredFocusEvents = lambda: False
+eventHandler.speech.cancelSpeech = lambda: calls.append("cancelSpeech")
+eventHandler.executeEvent = lambda event, obj: calls.append(f"{event}:{obj.name}")
+
+result = []
+for greeter, target, level, sleepMode in (
+	(True, nextControl, 2, False),
+	(False, nextControl, 2, False),
+	(True, previous, 2, False),
+	(True, nextControl, 1, False),
+	(True, nextControl, 2, True),
+):
+	session.isGdmGreeter = lambda: greeter
+	eventHandler.api.getFocusDifferenceLevel = lambda: level
+	calls.clear()
+	assert eventHandler.doPreGainFocus(target, sleepMode=sleepMode)
+	result.append(list(calls))
+""",
+	)
+	done.assertClean()
+	assert done.value == [
+		["cancelSpeech", "focusEntered:panel"],
+		["focusEntered:panel"],
+		["focusEntered:panel"],
+		["foreground:window", "focusEntered:panel"],
+		[],
+	]

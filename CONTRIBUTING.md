@@ -21,6 +21,8 @@ For other large changes, use an existing issue or [open one](https://github.com/
 
 ## Report a problem
 
+Linda does not and will not officially support Windows add-ons, third-party synthesizer add-ons or third-party voice packages. Report compatibility problems to the developer of the add-on or package. If you can reproduce the problem in Linda itself, for example with add-ons disabled and the built-in eSpeak NG synthesizer, we'd like to hear about it.
+
 [Open a Linda issue](https://github.com/getlinda/linda/issues/new) and include as many of these details as you can.
 
 * What you did, starting from a point somebody else can reproduce.
@@ -38,6 +40,7 @@ For a keyboard problem, mention your layout and which key you use as the Linda k
 * Give each PR one purpose. If a packaging test uncovers a browser bug, send the browser fix separately so we can test and review it on its own.
 * Keep Linux platform code in [source/linuxPlatform](source/linuxPlatform/). Keep changes to shared NVDA files small and explain why they are needed.
 * Follow the existing Python style, including tabs for indentation. Run Ruff through Meson's lint suite.
+* For native Linux work, follow the [C++ guidelines](docs/cpp-guidelines.md) on ownership, interface compatibility and testing.
 * **Never add logging of key presses, key names, key codes or typed characters at any log level.** Leave NVDA's own speech debug logging as upstream provides it.
 
 ### Using AI tools

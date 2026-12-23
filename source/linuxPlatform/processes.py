@@ -43,6 +43,7 @@ portedAppModules: frozenset[str] = frozenset(
 		"wnck_applet",
 		"soffice",
 		"pidgin",
+		"konversation",
 		"telegram",
 	},
 )

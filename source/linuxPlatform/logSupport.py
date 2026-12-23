@@ -32,7 +32,7 @@ _crashDumpFile: TextIO | None = None
 def stateDirectory() -> str:
 	"""Linda's directory under the XDG state home, created when missing.
 
-	The log records every key typed at the input log levels, so the directory is the user's alone.
+	Speech debugging can include private text, so the directory is the user's alone.
 	"""
 	path = xdg.userStateDir()
 	try:
@@ -201,19 +201,23 @@ def stopErrorSoundRequests(timeout: float = ERROR_SOUND_STOP_TIMEOUT) -> None:
 	_errorSound.close(timeout)
 
 
-def _openCrashDump(directory: str) -> TextIO:
-	path = os.path.join(directory, crashDumpFileName)
-	mode = "w"
+def rotateLog(path: str, backup: str) -> str:
+	"""Keep the last nonempty run and return the mode for opening the new log."""
 	try:
-		if os.path.getsize(path) > 0:
-			try:
-				os.replace(path, os.path.join(directory, oldCrashDumpFileName))
-			except OSError:
-				# The dump holds the last crash and cannot be kept as the old one, so the next crash
-				# is written after it.
-				mode = "a"
+		info = os.stat(path)
+		if stat.S_ISREG(info.st_mode) and info.st_size:
+			os.replace(path, backup)
 	except FileNotFoundError:
 		pass
+	except OSError:
+		# If the previous log cannot be moved, opening it for writing would destroy it.
+		return "a"
+	return "w"
+
+
+def _openCrashDump(directory: str) -> TextIO:
+	path = os.path.join(directory, crashDumpFileName)
+	mode = rotateLog(path, os.path.join(directory, oldCrashDumpFileName))
 	return openPrivately(path, mode, "utf-8", None)
 
 

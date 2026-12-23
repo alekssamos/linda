@@ -20,6 +20,10 @@ option('louis_tables', type: 'string', value: '',
   description: 'The liblouis tables directory; empty takes the tables of the liblouis pkg-config finds')
 option('icu_lib_dir', type: 'string', value: '',
   description: 'The directory holding ICU\'s libicuuc.so.MAJOR; empty takes the library directory pkg-config gives for icu-uc')
+option('mathcat_library', type: 'string', value: '',
+  description: 'Absolute path to the MathCATForC 0.7.2 shared library; defaults to libdir/libmathcat_c.so.0.7.2')
+option('mathcat_data', type: 'string', value: '',
+  description: 'Absolute path to the matching MathCATForC data directory containing Rules; defaults to datadir/mathcat')
 option('espeak_library', type: 'string', value: '',
   description: 'The eSpeak NG library to load, by path; empty loads the system libespeak-ng.so.1 by its soname, which is unproven')
 option('espeak_data', type: 'string', value: '',

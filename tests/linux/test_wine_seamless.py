@@ -880,9 +880,71 @@ def test_discoveryActivationGate(monkeypatch: pytest.MonkeyPatch) -> None:
 	assert discovery.shouldEnableDiscovery() is True
 
 
+def test_onlyUnbridgedWineSetupGetsTheX11Fallback(tmp_path: Path) -> None:
+	done = harness.runChild(
+		tmp_path,
+		r"""
+		from unittest.mock import patch, mock_open
+		from linuxPlatform.wine import arbitrator
+
+		def identify(program, *args):
+			command = b"\0".join([b"C:\\windows\\system32\\" + program.encode(), *args]) + b"\0\0"
+			with patch.object(arbitrator, "open", mock_open(read_data=command), create=True):
+				return arbitrator.unbridgedSetupDialog(42, (program,))
+
+		with (
+			patch.object(arbitrator, "_procExeBasename", return_value="wine-preloader") as loader,
+			patch.object(arbitrator.manager, "getWineProcessInfo", return_value=None) as bridge,
+		):
+			assert identify("wineboot.exe", b"--init") == "wineboot"
+			assert identify("control.exe", b"appwiz.cpl", b"install_gecko") == "gecko"
+			assert identify("control.exe", b"appwiz.cpl") is None
+			assert identify("game.exe", b"appwiz.cpl", b"install_mono") is None
+			loader.return_value = "native"
+			assert identify("control.exe", b"appwiz.cpl", b"install_mono") is None
+			loader.return_value = "wine"
+			bridge.return_value = object()
+			assert identify("control.exe", b"appwiz.cpl", b"install_mono") is None
+		result = True
+		""",
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value
+
+
 # ---------------------------------------------------------------------------
 # Live Seamless Tests: Fresh Prefix Zero-Wiring (x64 & x86, Marco & Sway)
 # ---------------------------------------------------------------------------
+@pytest.mark.rigSession("x11")
+def test_wineMonoPromptBeforeBridgeStarts(tmp_path: Path, desktop: DesktopSession) -> None:
+	"""Wine waits for this prompt to close before starting the bridge in a fresh prefix."""
+	prefix = tmp_path / "new"
+	env = {**os.environ, "WINEPREFIX": str(prefix), "WINEDLLOVERRIDES": "mshtml=", "WINEDEBUG": "-all"}
+	nvda = desktop.startNVDA(SESSION_CONFIG)
+	nvda.waitForLog("NVDA initialized", 60)
+	mark = desktop.mark()
+	proc = subprocess.Popen(["wine", "wineboot", "--init"], env=env)
+	try:
+		deadline = time.monotonic() + 30
+		while "Wine Mono Installer" not in _wineWindowTitles():
+			if proc.poll() == 0:
+				pytest.skip("This Wine installation initializes without prompting for Mono")
+			assert proc.poll() is None and time.monotonic() < deadline, _wineWindowTitles()
+			time.sleep(0.1)
+		_waitForSpoken(desktop, "Wine Mono Installer dialog", since=mark, timeout=6)
+		_waitForSpoken(
+			desktop, "Install is the default button. Press Escape to cancel", since=mark, timeout=3
+		)
+		desktop.press("Escape")
+		assert proc.wait(timeout=30) == 0
+	finally:
+		_killWineserver(prefix, env)
+		_stopProc(proc)
+	desktop.close()
+	nvda.assertClean()
+
+
 @pytest.mark.parametrize("arch", ["x64", "x86"])
 def test_freshPrefixZeroWiringAccessibilityAndBrowse(
 	arch: str,

@@ -184,7 +184,8 @@ def test_bothClientsNumberThingsAsTheHelperDoes(client: types.ModuleType, guest:
 		assert getattr(client, name) == rust[name], name
 		if hasattr(guest, name):
 			assert getattr(guest, name) == rust[name], name
-	for name in ("TYPE", "LATE_PASS", "TYPED", "VIRTUAL", "FEATURE_TYPING", "FEATURE_LATE_PASS"):
+	# The VM client sends TYPE and decodes replies, but leaves feature negotiation to its caller.
+	for name in ("TYPE", "TYPED", "VIRTUAL", "CONTROLLER_INPUT"):
 		assert hasattr(guest, name), name
 	assert rust["TYPED_WAITING_LIMIT"] == 64
 	assert (rust["TYPED_PER_SECOND"], rust["TYPED_BURST"]) == (100, 200)
@@ -193,6 +194,10 @@ def test_bothClientsNumberThingsAsTheHelperDoes(client: types.ModuleType, guest:
 	assert {f"TYPED_{name}": value for value, name in guest.TYPED_OUTCOMES.items()} == outcomes
 	statuses = {name: value for name, value in rust.items() if name.startswith("VIRTUAL_") and value < 4}
 	assert {f"VIRTUAL_{name}": value for value, name in guest.VIRTUAL_STATUSES.items()} == statuses
+	assert guest.CONTROLLER_KINDS == {
+		rust["CONTROLLER_KIND_BUTTON"]: "BUTTON",
+		rust["CONTROLLER_KIND_AXIS"]: "AXIS",
+	}
 	assert set(client.TYPED_NAMES) == set(outcomes.values())
 	# The helper grants FEATURE_WAIT, FEATURE_TYPING, FEATURE_LATE_PASS, FEATURE_VIRTUAL_SEEN,
 	# and FEATURE_CONTROLLER.
@@ -204,15 +209,14 @@ def test_bothClientsNumberThingsAsTheHelperDoes(client: types.ModuleType, guest:
 	)
 
 
-def test_theNewMessagesAreBuiltAndReadByBothClients(client: types.ModuleType, guest: types.ModuleType):
+def test_typedKeysAndControllerMessagesMatchTheWireFormat(client: types.ModuleType, guest: types.ModuleType):
 	typed = bytes([0x06, 7, 0, 0, 0, 30, 0, 1, 1])
 	assert client.typeKey(7, 30, True, client.TYPE_INJECT) == typed
 	assert guest.typeKey(7, 30, True, 1) == typed
 	assert client.typeKey(-1, 30, False, client.TYPE_DECIDE) == bytes([0x06, 255, 255, 255, 255, 30, 0, 0, 0])
-	late = bytes([0x07, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0])
-	assert client.latePass(1, 2) == guest.latePass(1, 2) == late
-	ctrl = bytes([0x08, 1, 25])
-	assert client.setController(client.CONTROLLER_BUTTONS, 25) == guest.setController(1, 25) == ctrl
+	# Only Linda sends LATE_PASS and SET_CONTROLLER. Check their bytes independently of its encoders.
+	assert client.latePass(1, 2) == struct.pack("<BQQ", 0x07, 1, 2)
+	assert client.setController(client.CONTROLLER_BUTTONS, 25) == bytes([0x08, 1, 25])
 
 	answer = struct.pack("<BIQB", 0x89, 7, 12, 6)
 	assert client.decode(answer) == client.Typed(tag=7, seq=12, outcome=client.TYPED_NOT_DOWN)

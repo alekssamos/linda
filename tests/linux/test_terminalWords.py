@@ -71,9 +71,7 @@ PARTITIONED_LINES = (
 #: The words of a path, which the shell's word movement stops between.
 PATH_WORDS = ["/", "usr/", "bin/", "bash\n"]
 
-#: Run under harness.runChild with LINES set: for each line, the word AtspiTextInfo gives each offset,
-#: and where moving by word from the start stops.
-WORDS_CHILD = r"""
+LINE_SOURCE_CHILD = r"""
 # Enters NVDA's import cycle where core.main does.
 import NVDAHelper  # noqa: F401
 import textInfos
@@ -100,8 +98,12 @@ class LineSource:
 
 class TextObject:
 	isProtected = False
+"""
 
-
+#: For each line, the word AtspiTextInfo gives each offset and where moving by word from its start stops.
+WORDS_CHILD = (
+	LINE_SOURCE_CHILD
+	+ """
 result = []
 for line in LINES:
 
@@ -117,6 +119,7 @@ for line in LINES:
 		stops.append(info._startOffset)
 	result.append({"words": words, "stops": stops})
 """
+)
 
 
 def test_terminalWordsPartitionEachLine(tmp_path: Path):
@@ -215,6 +218,9 @@ class Caret:
 	def bookmark(self):
 		return (self.start, self.end)
 
+	def copy(self):
+		return Caret(self.start)
+
 	def expand(self, unit):
 		self.end = self.start + 5
 
@@ -231,7 +237,7 @@ class Field(words.EndOfWordMovement, Upstream):
 
 field = Field()
 field._caretScriptPostMovedHelper(textInfos.UNIT_WORD, None, Caret(11))
-result = list(field._lastWordMovementBookmark)
+result = list(field._lastWordMovementCaret.bookmark)
 """
 
 
@@ -242,3 +248,85 @@ def test_wordMovementRemembersTheCaretNotTheWordSpoken(tmp_path: Path):
 	done = harness.runChild(tmp_path, BOOKMARK_CHILD, prepare="config", timeout=60)
 	done.assertClean()
 	assert done.value == [11, 11], done.value
+
+
+PUNCTUATION_CHILD = """
+from NVDAObjects.AtSpi import words
+
+line = "this is my example, example frase."
+class LineInfo(AtspiTextInfo):
+	def _get_textSource(self):
+		return LineSource(line)
+
+
+class Gesture:
+	mainKeyName = "rightArrow"
+
+	def send(self):
+		pass
+
+
+class Upstream(TextObject):
+	shouldFireCaretMovementFailedEvents = False
+
+	def makeTextInfo(self, position):
+		return self.caret(self.before)
+
+	def caret(self, offset):
+		return LineInfo(self, Offsets(offset, offset))
+
+	def _hasCaretMoved(self, bookmark):
+		return self.before != self.after, self.caret(self.after)
+
+	def _caretScriptPostMovedHelper(self, unit, gesture, info=None):
+		if unit:
+			info.expand(unit)
+			words.speech.speakTextInfo(info)
+
+
+class EndBased(words.EndOfWordMovement, Upstream):
+	pass
+
+
+class StartBased(words.WordMovement, Upstream):
+	pass
+
+
+spoken = []
+words.speech.speakTextInfo = lambda info, **kwargs: spoken.append(info.text.strip())
+words.isScriptWaiting = words.willSayAllResume = lambda *args: False
+gesture = Gesture()
+comma = line.index(",")
+period = line.index(".")
+editor = EndBased()
+# The application processes the keystroke before Linda reads the caret on alternate moves.
+firstWord = line.index("example")
+secondWord = line.index("example", comma)
+lastWord = line.index("frase")
+secondWordEnd = lastWord - 1
+for before, after in (
+	(firstWord, comma),
+	(comma + 1, comma + 1),
+	(comma + 1, secondWordEnd),
+	(secondWordEnd, period),
+	(period + 1, period + 1),
+):
+	editor.before, editor.after = before, after
+	editor._caretMovementScriptHelper(gesture, textInfos.UNIT_WORD)
+forward = spoken[:]
+spoken.clear()
+gesture.mainKeyName = "leftArrow"
+editor = StartBased()
+for offset in (period, lastWord, secondWord, comma, firstWord):
+	editor._caretScriptPostMovedHelper(textInfos.UNIT_WORD, gesture, editor.caret(offset))
+result = {"forward": forward, "backward": spoken}
+"""
+
+
+def test_wordMovementReadsTrailingPunctuationWithoutRepeatingWords(tmp_path: Path):
+	done = harness.runChild(tmp_path, LINE_SOURCE_CHILD + PUNCTUATION_CHILD, timeout=120)
+	done.assertClean()
+	assert done.value == {
+		"forward": ["example,", ",", "example", "frase.", "."],
+		"backward": [".", "frase.", "example", ",", "example,"],
+	}

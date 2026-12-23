@@ -39,6 +39,15 @@ from . import VIRTUAL_KEYBOARD, CaptureMode, GestureKey, KeyEvent, KeySource, ke
 #: The routes the configuration names: the helper when it admits NVDA, and the X display otherwise; the
 #: X display alone.
 ROUTES = ("auto", "x11")
+#: What the route asks the helper for. The helper grants those it knows, so this never has to change
+#: as it learns more.
+FEATURES = (
+	keydClient.FEATURE_WAIT
+	| keydClient.FEATURE_TYPING
+	| keydClient.FEATURE_LATE_PASS
+	| keydClient.FEATURE_VIRTUAL_SEEN
+	| keydClient.FEATURE_CONTROLLER
+)
 #: Seconds between looks for the helper while it is not in use and may be.
 RETRY_INTERVAL = 2.0
 #: Seconds the route's own thread waits for the helper's answer: beyond the five the helper allows
@@ -119,6 +128,9 @@ class RoutedKeySource:
 		#: .source: the source whose key NVDA has on this thread, for what NVDA asks while it has it.
 		self._from = threading.local()
 		self._consumed: tuple[int, bool] | None = None
+		#: (virtual-key code, extended): the source a key typed by the computer controlling this one went
+		#: down through, whose release must go through the same source.
+		self._typedDown: dict[tuple[int, bool], KeySource] = {}
 		self._gestures: tuple[frozenset[GestureKey], frozenset[GestureKey]] | None = None
 		self._bound: frozenset[GestureKey] = frozenset()
 		self._capture: tuple[CaptureMode, int | None] = ("off", None)
@@ -199,6 +211,7 @@ class RoutedKeySource:
 			self._kernel = self._x = None
 			self._isKernel = False
 			self._decidedUntil = 0.0
+			self._typedDown.clear()
 		for source in sources:
 			source.stop()
 
@@ -314,16 +327,55 @@ class RoutedKeySource:
 		if (source := self._sender()) is not None:
 			source.inject(vkCode, scanCode, extended, isUp)
 
+	def _typer(self) -> KeySource | None:
+		"""The source a key typed by the computer controlling this one goes out through: the kernel
+		source where the helper holds the keyboard and can type, so that the key comes back to NVDA as
+		any key does and NVDA's grabs take it, as on Windows the hook has a key another program sends;
+		the X source otherwise."""
+		kernel = self._kernel
+		if (
+			kernel is not None
+			and getattr(kernel, "canType", False)
+			and (self._isKernel or (self._gamescope and getattr(kernel, "isVirtualReady", False)))
+		):
+			return kernel
+		return self._x
+
+	def _typingSource(self, source: KeySource) -> bool:
+		"""Whether source can still take the release of a key typed down through it."""
+		if source is self._x:
+			return True
+		return source is self._kernel and getattr(source, "canType", False)
+
 	def typeKey(self, vkCode: int, extended: bool, isUp: bool, scanCode: int | None = None) -> None:
-		if (source := self._sender()) is not None:
+		key = (vkCode, extended)
+		source = None
+		with self._lock:
+			held = self._typedDown.get(key)
+			if held is not None and not self._typingSource(held):
+				# The helper it went down through has let go: it released the key itself, and a new press
+				# after that goes through whichever source types now.
+				del self._typedDown[key]
+				held = None
+			if isUp:
+				if held is not None:
+					source = held
+					del self._typedDown[key]
+			else:
+				source = held
+				if source is None:
+					source = self._typer()
+					if source is not None:
+						self._typedDown[key] = source
+		if source is not None:
 			source.typeKey(vkCode, extended, isUp, scanCode)
 
 	def releaseTypedKeys(self) -> None:
-		if self._gamescope:
-			for source in self._both():
-				source.releaseTypedKeys()
-			return
-		if (source := self._sender()) is not None:
+		# Both sources: a key typed while the route was on one may outlive the switch to the other.
+		with self._lock:
+			self._typedDown.clear()
+			sources = self._both()
+		for source in sources:
 			source.releaseTypedKeys()
 
 	def keyState(self, vkCode: int) -> int:
@@ -430,12 +482,7 @@ class RoutedKeySource:
 
 		:raise keydClient.Refused: When the helper does not admit NVDA.
 		"""
-		features = keydClient.FEATURE_WAIT | keydClient.FEATURE_CONTROLLER
-		if self._gamescope:
-			features |= (
-				keydClient.FEATURE_TYPING | keydClient.FEATURE_LATE_PASS | keydClient.FEATURE_VIRTUAL_SEEN
-			)
-		return keydClient.connect(self._socketPath, wait, features)
+		return keydClient.connect(self._socketPath, wait, FEATURES)
 
 	def _refused(self, error: keydClient.Refused) -> None:
 		"""The helper did not admit NVDA. The X display has the keys meanwhile and the log says why; only
@@ -580,6 +627,9 @@ class RoutedKeySource:
 			wasKernel, self._isKernel = self._isKernel, False
 			self._heldAt = self._unreadySince = None
 			self._decidedUntil = min(self._decidedUntil, time.monotonic() + DECIDED_GRACE)
+			for key, source in list(self._typedDown.items()):
+				if source is kernel:
+					del self._typedDown[key]
 		if kernel is not None:
 			kernel.stop()
 			self._releaseLeft(kernel)

@@ -276,6 +276,8 @@ liveRegions.forget()
 config.conf = {"presentation": {"reportDynamicContentChanges": True}}
 
 reported = []
+messages = []
+liveRegions.log.debug = messages.append
 liveRegions._report = lambda text, politeness: reported.append((text, politeness))
 liveRegions._isInForegroundPage = lambda node: True
 
@@ -330,6 +332,7 @@ liveRegions._textInserted(("object:text-changed:insert", childNode, 0, 4, "Done"
 afterDiff = list(reported)
 
 result = {
+	"messages": messages,
 	"afterDup": afterDup,
 	"afterOtherBus": afterOtherBus,
 	"afterWindow": afterWindow,
@@ -338,6 +341,7 @@ result = {
 """,
 	)
 	assert value["afterDup"] == [["Saved", "polite"]]
+	assert not any("Saved" in message or "Done" in message for message in value["messages"])
 	assert value["afterOtherBus"] == [["Saved", "polite"], ["Saved", "polite"]]
 	assert value["afterWindow"] == [["Saved", "polite"], ["Saved", "polite"], ["Saved", "polite"]]
 	assert value["afterDiff"] == [
@@ -346,6 +350,66 @@ result = {
 		["Saved", "polite"],
 		["Done", "polite"],
 	]
+
+
+def test_liveRegionBoundsEvenMissingAndCyclicChildren(tmp_path: Path):
+	"""Count every child lookup, including links that have gone or point back at the parent."""
+	value = _run(
+		tmp_path,
+		r"""
+from linuxPlatform.atspi import client, liveRegions
+from linuxPlatform.atspi.client import Node
+
+root = Node(":1.40", "/live", None)
+child = Node(":1.40", "/live/child", None)
+liveRegions.TEXT_NODE_LIMIT = 4
+lookups = []
+
+def linked(node, offset):
+	lookups.append(offset)
+	return None
+
+liveRegions._linkedObject = linked
+gatherer = liveRegions._Gatherer()
+gatherer.gather(root, text=liveRegions.EMBEDDED * 100 + "Done")
+result = [len(lookups), gatherer.text().endswith("Done")]
+
+class Client:
+	def interfaces(self, node):
+		return {"Text"} if node == child else set()
+
+	def states(self, node):
+		return set()
+
+	def attributes(self, node):
+		return {}
+
+	def text(self, node):
+		return "Received"
+
+	def childAt(self, node, index):
+		lookups.append(index)
+		return (root, child, None)[index % 3]
+
+	def childCount(self, node):
+		return 100
+
+	def children(self, node, limit):
+		return [self.childAt(node, i) for i in range(limit)]
+
+	def name(self, node):
+		return ""
+
+	description = name
+
+client.client = Client()
+lookups.clear()
+gatherer = liveRegions._Gatherer()
+gatherer.gather(root)
+result.extend((len(lookups), gatherer.text()))
+""",
+	)
+	assert value == [3, True, 3, "Received"]
 
 
 def test_focusFloodAndDuplicateWindowEventsCoalesced(tmp_path: Path):
@@ -582,22 +646,28 @@ from linuxPlatform import vbufLib, vbufUpdates
 
 built = []
 queued = []
+messages = []
+vbufUpdates.log.debug = messages.append
+vbufUpdates.log.debugWarning = messages.append
 fakeReplacement = object()
 vbufLib.buildReplacement = lambda stream: built.append(stream) or fakeReplacement
 queueHandler.queueFunction = lambda q, fn, *args: queued.append((fn.__name__, args))
 
-buf = types.SimpleNamespace(busName=":1.90", docPath="/doc/spa")
+buf = types.SimpleNamespace(busName=":1.90", docPath="/doc/spa", VBufHandle=1, applyUpdate=lambda stream: False)
+vbufUpdates._requestResync = lambda *args: None
+vbufUpdates._release = lambda *args, **kwargs: None
 stream = types.SimpleNamespace(replacement=None)
 batch = types.SimpleNamespace(
 	busName=":1.90",
 	docPath="/doc/spa",
 	events=("urlChanged",),
 	stream=stream,
-	info={"docURL": "https://example.com/next"},
+	info={"docURL": "https://example.com/next", "objects": 42, "signals": ["reconcile"]},
 )
 vbufUpdates._buffers[(":1.90", "/doc/spa")] = buf
 try:
 	vbufUpdates._apply(batch)
+	vbufUpdates._applyToBuffer(buf, batch)
 finally:
 	vbufUpdates._buffers.pop((":1.90", "/doc/spa"), None)
 
@@ -605,12 +675,19 @@ result = {
 	"builtCount": len(built),
 	"replacementSet": stream.replacement is fakeReplacement,
 	"queued": [name for name, _args in queued],
+	"messages": messages,
+	"url": batch.info.get("docURL"),
 }
 """,
 	)
 	assert value["builtCount"] == 1
 	assert value["replacementSet"]
 	assert value["queued"] == ["_applyToBuffer"]
+	assert value["url"] == "https://example.com/next"
+	assert len(value["messages"]) == 2
+	for message in value["messages"]:
+		assert "example.com" not in message
+		assert "42" in message and "reconcile" in message
 
 
 def test_gtk414FocusRetriesAndX11ActiveWindowFallback(tmp_path: Path):

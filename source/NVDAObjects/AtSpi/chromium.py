@@ -64,25 +64,37 @@ class Run:
 		return self.nodeStart + (self.nodeLength if flatOffset >= self.flatEnd else 0)
 
 
-def _embeddedChild(node: Node, offset: int, children: list[Node], index: int) -> Node | None:
-	"""The child the embedded object character at offset in node's text stands for, by its
-	hyperlink, or else as the index-th child that is not a run of text."""
-	client = handler.client()
+def _linkedChild(node: Node, offset: int) -> Node | None:
+	"""The child Chromium links to the embedded object character at offset."""
 	try:
 		link = call(node, Atspi.Hypertext.get_link_index, offset)
 		if link >= 0:
 			hyperlink = call(node, Atspi.Hypertext.get_link, link)
 			if hyperlink is not None:
-				child = client.node(call(node, lambda: hyperlink.get_object(0)))
-				if child is not None:
-					return child
+				return handler.client().node(call(node, lambda: hyperlink.get_object(0)))
 	except NodeGone:
 		pass
+	return None
+
+
+def _embeddedChildren(node: Node, children: list[Node] | None = None) -> list[Node]:
+	"""The children in embedded object order, leaving out runs of static text."""
+	client = handler.client()
 	try:
-		others = [c for c in children if not (client.role(c) == "static" and client.childCount(c) == 0)]
+		if children is None:
+			children = client.children(node)
+		return [c for c in children if not (client.role(c) == "static" and client.childCount(c) == 0)]
 	except NodeGone:
-		return None
-	return others[index] if index < len(others) else None
+		return []
+
+
+def _embeddedChild(node: Node, offset: int, children: list[Node], index: int) -> Node | None:
+	"""Single lookup retained for app modules importing it through appModules.chromium."""
+	child = _linkedChild(node, offset)
+	if child is not None:
+		return child
+	others = _embeddedChildren(node, children)
+	return others[index] if 0 <= index < len(others) else None
 
 
 def _isBlock(node: Node) -> bool:
@@ -104,10 +116,10 @@ class EditorText:
 		self.length = 0
 		#: The line break owed after a paragraph, given once something follows it, as (its node, its length).
 		self._break: tuple[Node, int] | None = None
-		#: Each object inside the editor, as the object whose text holds its embedded object character and
-		#: that character's offset there; and where in the whole text its own text starts.
+		#: Each object's parent and the offset of its embedded object character there.
 		self.parents: dict[Node, tuple[Node, int]] = {}
-		self.childStarts: dict[tuple[Node, int], int] = {}
+		#: Caret positions with no text run of their own, in the whole editor's offsets.
+		self.boundaries: dict[tuple[Node, int], int] = {}
 		#: The objects that are paragraphs, which say where the screen breaks their lines: the editor
 		#: itself, and each block inside it.
 		self.blocks: set[Node] = {root}
@@ -135,13 +147,13 @@ class EditorText:
 			text = client.text(node)
 		except NodeGone:
 			return
+		if not text:
+			self.boundaries[node, 0] = self.length
+			return
 		if EMBEDDED_OBJECT not in text or depth >= MAX_DEPTH:
 			self._append(text, node, 0)
 			return
-		try:
-			children = client.children(node)
-		except NodeGone:
-			children = []
+		children = None
 		runStart = 0
 		index = 0
 		for offset, character in enumerate(text):
@@ -153,8 +165,18 @@ class EditorText:
 				continue
 			self._append(text[runStart:offset], node, runStart)
 			runStart = offset + 1
-			child = _embeddedChild(node, offset, children, index)
+			child = _linkedChild(node, offset)
+			if child is None:
+				# Enumerating and classifying the whole paragraph takes several round trips
+				# per child. Do it once, and only when a hyperlink did not give the answer.
+				if children is None:
+					children = _embeddedChildren(node)
+				if index < len(children):
+					child = children[index]
 			index += 1
+			if child in self.depths:
+				# A stale link must not introduce a cycle in the parents followed by shownLine.
+				child = None
 			try:
 				hasText = child is not None and "Text" in client.interfaces(child)
 			except NodeGone:
@@ -174,8 +196,9 @@ class EditorText:
 			if block:
 				self.blocks.add(child)
 			before = self.length
-			self.childStarts[(node, offset)] = before
+			self.boundaries[node, offset] = before
 			self._add(child, depth + 1)
+			self.boundaries[node, offset + 1] = self.length
 			if block and self.length > before:
 				try:
 					self._break = (child, client.characterCount(child))
@@ -208,14 +231,13 @@ class EditorText:
 				return run.flatStart
 			if nodeOffset == run.nodeStart + run.nodeLength:
 				ending = run.flatEnd
-		if ending is not None:
-			return ending
-		return None
+		# A caret at the end of the parent's own text precedes the line break
+		# we inserted before the next embedded paragraph.
+		return ending if ending is not None else self.boundaries.get((node, nodeOffset))
 
 	def _flatOffset(self, node: Node, nodeOffset: int) -> int | None:
-		"""The offset in the whole text of node's own nodeOffset, an embedded object character's among
-		them: where the text of the object it stands for starts."""
-		start = self.childStarts.get((node, nodeOffset))
+		"""For a screen line, an embedded paragraph starts after its inserted break."""
+		start = self.boundaries.get((node, nodeOffset))
 		return start if start is not None else self.offsetOf(node, nodeOffset)
 
 	def shownLine(self, offset: int) -> tuple[int, int] | None:

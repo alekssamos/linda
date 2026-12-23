@@ -1,0 +1,47 @@
+%define revision @REVISION@
+Name:           mathcat-for-c
+Version:        @VERSION@
+Release:        0
+Summary:        MathCAT C interface and rules for mathematical speech, braille and navigation
+License:        MIT
+URL:            https://github.com/daisy/MathCATForC
+Source0:        https://codeload.github.com/daisy/MathCATForC/tar.gz/%{revision}#/MathCATForC-%{version}.tar.gz
+Source1:        vendor.tar.zst
+Source2:        Cargo.lock
+Source3:        install.sh
+Patch0:         catch-panics.patch
+BuildRequires:  cargo
+BuildRequires:  gcc
+BuildRequires:  rust
+BuildRequires:  zstd
+
+%description
+The MathCAT shared library converts MathML to speech and braille. Its rules
+and C interface are installed together for use by assistive technologies.
+
+%prep
+%setup -q -n MathCATForC-%{revision} -a 1
+%patch -P 0 -p1
+cp %{SOURCE2} Cargo.lock
+mkdir -p .cargo
+cat > .cargo/config.toml <<EOF_CONFIG
+[source.crates-io]
+replace-with = "vendored-sources"
+[source.vendored-sources]
+directory = "vendor"
+EOF_CONFIG
+
+%build
+cargo build --frozen --release -j %{_smp_build_ncpus}
+
+%check
+cargo test --frozen --release -j %{_smp_build_ncpus} --lib
+
+%install
+sh %{SOURCE3} target/release/liblibmathcat_c.so vendor/mathcat-%{version} \
+    %{buildroot}%{_libdir} %{buildroot}%{_datadir}
+
+%files
+%license %{_defaultlicensedir}/mathcat-for-c
+%{_libdir}/libmathcat_c.so.%{version}
+%{_datadir}/mathcat

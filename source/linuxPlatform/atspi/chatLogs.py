@@ -53,6 +53,89 @@ _histories: collections.OrderedDict[tuple[str, str], bool] = collections.Ordered
 _typingSpoken: collections.OrderedDict[tuple[str, str], float] = collections.OrderedDict()
 
 
+#: Highest processed insertion position in each Qt conversation.
+#: Only offsets are retained, not message contents.
+_qtEnds: collections.OrderedDict[tuple[str, str], int] = collections.OrderedDict()
+
+
+def _qtText(text: str) -> str:
+	return text.replace("\u2029", "\n").replace("\u2028", "\n")
+
+
+def _handleKonversation(event) -> None:
+	"""Speak new paragraphs, not Qt's formatting replacements."""
+	import config
+
+	from . import handler
+
+	eventType, node, offset, length, inserted = event
+	if offset < 0 or length <= 0:
+		return
+	c = _client()
+	try:
+		states = c.states(node)
+		if (
+			c.role(node) != "label"
+			or not {"focusable", "multi-line", "read-only"} <= states
+			or "editable" in states
+			or not {"Text", "EditableText"} <= c.interfaces(node)
+		):
+			return
+		parent = c.parent(node)
+		if parent is None or c.role(parent) != "filler":
+			return
+
+		key = node.key
+		count = c.characterCount(node)
+		previousEnd = _qtEnds.get(key, 0)
+
+		if eventType.startswith("object:text-changed:delete"):
+			# Qt includes the document's terminating character when
+			# clearing a transcript. Formatting replacements do not.
+			if offset == 0 and length > previousEnd:
+				_remember(_qtEnds, key, 0)
+			elif count < previousEnd:
+				_remember(_qtEnds, key, count)
+			return
+
+		if not eventType.startswith("object:text-changed:insert"):
+			return
+		if not isinstance(inserted, str) or not inserted.strip():
+			return
+
+		end = offset + length
+		if offset < previousEnd:
+			return
+
+		# Qt reports an append at its original position even when
+		# scrollback removal has already shifted the accessible text.
+		# Only accept the shifted range when its contents agree.
+		if end > count:
+			if offset < count and offset != previousEnd:
+				return
+			offset = count - length
+			end = count
+			if offset < 0:
+				return
+
+		# Qt uses paragraph separators in events but newlines in GetText.
+		if _qtText(c.text(node, offset, end)) != _qtText(inserted):
+			return
+
+		_remember(_qtEnds, key, end)
+
+		if "showing" not in states:
+			return
+		if not config.conf["presentation"]["reportDynamicContentChanges"]:
+			return
+		if handler._isWithheldWhileLocked(node):
+			return
+
+		_queue(inserted, node, "a message", visibleOnly=True)
+	except (AppHung, NodeGone):
+		return
+
+
 def _client():
 	from . import client
 
@@ -153,6 +236,13 @@ def handle(obj, event) -> None:
 	import config
 
 	eventType, source, offset, _length, inserted = event
+	appModule = getattr(obj, "appModule", None)
+	if (
+		getattr(appModule, "speakChatHistory", False)
+		and getattr(appModule, "chatHistoryKind", None) == "konversation"
+	):
+		_handleKonversation(event)
+		return
 	if not eventType.startswith("object:text-changed:insert"):
 		return
 	if not getattr(getattr(obj, "appModule", None), "speakChatHistory", False):
@@ -183,7 +273,7 @@ def handle(obj, event) -> None:
 		_queue(notice, source, "a typing notice")
 
 
-def _queue(text: str, node, kind: str) -> None:
+def _queue(text: str, node, kind: str, visibleOnly: bool = False) -> None:
 	import queueHandler
 
 	# What it says is left out: a message the user sent is written into the history as well.
@@ -193,10 +283,11 @@ def _queue(text: str, node, kind: str) -> None:
 		_speak,
 		" ".join(text.split())[:TEXT_LIMIT],
 		node,
+		visibleOnly,
 	)
 
 
-def _speak(text: str, node) -> None:
+def _speak(text: str, node, visibleOnly: bool = False) -> None:
 	import api
 	import config
 	import ui
@@ -211,9 +302,18 @@ def _speak(text: str, node) -> None:
 	focus = api.getFocusObject()
 	if focus is not None and focus.sleepMode == focus.SLEEP_FULL:
 		return
+	if visibleOnly:
+		try:
+			if "showing" not in _client().states(node):
+				return
+			if not handler._shouldAccept("textInsert", node):
+				return
+		except (AppHung, NodeGone):
+			return
 	ui.message(text)
 
 
 def forget() -> None:
 	_histories.clear()
 	_typingSpoken.clear()
+	_qtEnds.clear()

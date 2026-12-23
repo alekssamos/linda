@@ -1028,7 +1028,7 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 		 * as a live region with a numeric kind. Keep the cross-bitness wire layout. */
 		bool notification = msg->uia_event_id == 20035 /* UIA_NotificationEventId */ ||
 			(msg->uia_event_id == 20024 && msg->has_num);
-		if (notification && (!msg->str_val[0] || !msg->win_pid)) {
+		if (notification && !msg->win_pid) {
 			uia_discard_lres(msg->provider_lres);
 			return;
 		}
@@ -1068,7 +1068,8 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg) {
 					} else if (!snap.live_politeness[0]) {
 						snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "polite");
 					}
-					if (msg->str_val[0]) {
+					/* An empty notification can mean stop. Never substitute provider text for it. */
+					if (notification || msg->str_val[0]) {
 						wcsncpy(snap.live_text, msg->str_val, BRIDGE_VALUE_MAX - 1);
 						snap.live_text[BRIDGE_VALUE_MAX - 1] = L'\0';
 						if (snap.is_password) bridge_mask_wstr(snap.live_text);

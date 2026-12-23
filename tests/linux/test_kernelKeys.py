@@ -16,7 +16,7 @@ import harness
 import pytest
 from desktopSession import DesktopSession
 from kernelChild import LET_GO_MESSAGE, runBesideStandIn, runKernelChild
-from keydStandIn import StandIn, code, virtualKeyboardName
+from keydStandIn import FEATURE_LATE_PASS, FEATURE_TYPING, FEATURE_WAIT, StandIn, code, virtualKeyboardName
 from keySession import ENTRY_TEXT, LAYOUTS, STARTUP_TIMEOUT, configText, entryState, waitForEntry
 
 #: Seconds within which the helper must have a verdict, which it passes a press on after.
@@ -1053,6 +1053,95 @@ def test_typedKeysComeToNVDAAndThenTheApplication(tmp_path: Path):
 	assert value["released"] == [[46, True], [46, False]]
 
 
+TYPED_BY_HELPER_CHILD = r"""
+source = startSource()
+kernel = source._kernel
+result = {"kernel": source.isKernel, "canType": kernel.canType}
+source.typeKey(ord("B"), False, False)
+source.typeKey(ord("B"), False, True)
+time.sleep(0.3)
+result["plain"] = windowKeys()
+source.typeKey(ord("C"), False, False)
+time.sleep(0.2)
+source.releaseTypedKeys()
+time.sleep(0.3)
+result["released"] = windowKeys()
+result["typed"] = [list(entry) for entry in keyboard.typed]
+source.stop()
+keyboard.close()
+"""
+
+
+def test_remoteAccessTypesThroughTheHelperWhenItCanType(tmp_path: Path):
+	"""With linda-keyd holding the keyboard on the X route, Remote Access's keys go through its virtual
+	keyboard, not XTEST, where a window manager's grabs would take a chord before NVDA's."""
+	value = runKernelChild(
+		tmp_path,
+		TYPED_BY_HELPER_CHILD,
+		standIn={"features": FEATURE_WAIT | FEATURE_TYPING | FEATURE_LATE_PASS},
+	)
+	assert value["kernel"] and value["canType"], value
+	assert value["plain"] == [[48, True], [48, False]], value
+	assert value["released"] == [[46, True], [46, False]], value
+	assert value["typed"], value
+
+
+#: Another program holds Ctrl+Alt+Down on the root window, as a window manager holds a workspace switch;
+#: Remote Access types that chord in browse mode, where it is one of NVDA's table navigation gestures.
+ROOT_GRAB_CHILD = r"""
+other = display.Display()
+otherRoot = other.screen().root
+otherRoot.change_attributes(event_mask=X.KeyPressMask | X.KeyReleaseMask)
+otherRoot.grab_key(
+	other.keysym_to_keycode(XK.XK_Down),
+	X.ControlMask | X.Mod1Mask,
+	False,
+	X.GrabModeAsync,
+	X.GrabModeAsync,
+)
+other.sync()
+time.sleep(0.2)
+source = startSource()
+mode["now"] = "browse"
+source.setCapture("browse", None)
+source.setCaptureGestures(frozenset({(frozenset({"control", "alt"}), 0x28, True)}), frozenset())
+time.sleep(0.3)
+windowKeys()
+source.typeKey(0xA2, False, False)
+source.typeKey(0xA4, False, False)
+source.typeKey(0x28, True, False)
+time.sleep(0.3)
+source.typeKey(0x28, True, True)
+source.typeKey(0xA4, False, True)
+source.typeKey(0xA2, False, True)
+time.sleep(0.4)
+grabbed = []
+while other.pending_events():
+	event = other.next_event()
+	if event.type in (X.KeyPress, X.KeyRelease):
+		grabbed.append([event.detail - 8, event.type == X.KeyPress])
+result = {
+	"grabbed": grabbed,
+	"window": [code for code, _down in windowKeys()],
+	"down": [[e["vk"], e["up"], e["captured"], e["reached"], e["injected"]] for e in delivered if e["vk"] == 0x28],
+}
+source.stop()
+keyboard.close()
+other.close()
+"""
+
+
+def test_typedTableNavigationChordIsNVDAsNotTheWindowManagers(tmp_path: Path):
+	value = runKernelChild(
+		tmp_path,
+		ROOT_GRAB_CHILD,
+		standIn={"features": FEATURE_WAIT | FEATURE_TYPING | FEATURE_LATE_PASS},
+	)
+	assert value["grabbed"] == [], f"the root window's grab took the typed chord: {value}"
+	assert 108 not in value["window"], value
+	assert value["down"] == [[0x28, False, True, False, True], [0x28, True, False, False, True]], value
+
+
 ROUTE_CHILD = r"""
 source = startSource("x11")
 x11Only = {"kernel": source.isKernel, "admitted": keyboard.admitted.is_set()}
@@ -1509,8 +1598,7 @@ def test_kernelNvdaChordReachesNVDAAlone(desktop: DesktopSession, keyboard: Stan
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
 	log = launch.text("nvda.log")
-	assert f"Input: kb({keys.layout}):NVDA+t" in log
-	assert f"Input: kb({keys.layout}):(typing key)" in log
+	assert "Input: kb" not in log
 	assert "linda-keyd was given up" not in log
 
 

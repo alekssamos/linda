@@ -283,6 +283,7 @@ other.change_property(pidAtom, Xatom.CARDINAL, 32, [2])
 other.map()
 app.sync()
 source = startSource(ROUTE)
+focusDocument()
 source.setBoundKeys(frozenset({(frozenset(), F12, False)}))
 mode["now"] = "browse"
 source.setCapture("browse", 1)

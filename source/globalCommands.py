@@ -3551,7 +3551,54 @@ class GlobalCommands(ScriptableObject):
 		except LookupError:
 			ui.message(tesseract.getUnavailableReason())
 			return
-		recogUi.recognizeNavigatorObject(recognizer)
+		from linuxPlatform import displayServer
+
+		if displayServer.saysWayland():
+			recogUi.recognizeWayland(recognizer)
+		else:
+			recogUi.recognizeNavigatorObject(recognizer)
+
+	@script(
+		# Translators: Describes the foreground window OCR command.
+		description=_("Recognizes the foreground window with Tesseract OCR on KDE Wayland"),
+		category=SCRCAT_TOOLS,
+		gesture="kb:NVDA+shift+r",
+		speakOnDemand=True,
+	)
+	def script_recognizeWaylandForeground(self, gesture):
+		from contentRecog import recogUi, tesseractOcr
+		from linuxPlatform import displayServer, tesseract
+
+		if not displayServer.saysWayland() or displayServer.compositor() != "kde":
+			ui.message(_("This command requires KDE Wayland"))
+			return
+		try:
+			recognizer = tesseractOcr.TesseractOcr()
+		except LookupError:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		recogUi.recognizeWayland(recognizer, foreground=True)
+
+	@script(
+		# Translators: Describes the Wayland desktop OCR command.
+		description=_("Recognizes the Wayland desktop with Tesseract OCR"),
+		category=SCRCAT_TOOLS,
+		gesture="kb:NVDA+control+shift+r",
+		speakOnDemand=True,
+	)
+	def script_recognizeWaylandDesktop(self, gesture):
+		from contentRecog import recogUi, tesseractOcr
+		from linuxPlatform import displayServer, tesseract
+
+		if not displayServer.saysWayland():
+			ui.message(_("This command is only available on Wayland"))
+			return
+		try:
+			recognizer = tesseractOcr.TesseractOcr()
+		except LookupError:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		recogUi.recognizeWayland(recognizer, desktop=True)
 
 	@script(
 		# Translators: Describes a command.

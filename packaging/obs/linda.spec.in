@@ -20,6 +20,7 @@ BuildRequires:  gettext-tools
 BuildRequires:  libclang13
 BuildRequires:  liblouis-data
 BuildRequires:  linda-python >= 4.3.2
+BuildRequires:  mathcat-for-c = 0.7.2
 BuildRequires:  meson >= 1.4
 BuildRequires:  ninja
 BuildRequires:  pkgconfig(atspi-2)
@@ -53,6 +54,7 @@ Requires:       at-spi2-core
 Requires:       libespeak-ng1 = %(pkg-config --modversion espeak-ng)
 Requires:       libicuuc.so.%(pkg-config --modversion icu-uc | cut -d. -f1)()(%{__isa_bits}bit)
 Requires:       linda-python >= 4.3.2
+Requires:       mathcat-for-c = 0.7.2
 Requires:       python3-louis
 Requires:       python313
 Requires:       python313-Markdown
@@ -126,7 +128,8 @@ done > linda.lang
 %check
 meson test -C build --no-rebuild --print-errorlogs --suite portable --suite packaging
 %{_bindir}/python3.13 -I -B %{buildroot}%{_datadir}/linda/linda.py --help >/dev/null
-test -s %{buildroot}%{_datadir}/linda/mathcatAssets/Rules/Languages/en/SimpleSpeak_Rules.yaml
+test -s %{_datadir}/mathcat/Rules/Languages/en/SimpleSpeak_Rules.yaml
+test ! -e %{buildroot}%{_datadir}/linda/mathcatAssets
 test -s %{buildroot}%{_datadir}/linda/cldr/en.dic
 test -s %{buildroot}%{_datadir}/locale/af_ZA/LC_MESSAGES/linda.mo
 test -s %{buildroot}%{_datadir}/doc/linda/en/userGuide.html

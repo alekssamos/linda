@@ -176,6 +176,17 @@ def render(
 	return Rendered(Stream(pointer.value, length.value), details)
 
 
+def infoForLog(info: dict) -> dict:
+	"""Keep engine measurements and the calls and signals behind them. The full metadata
+	includes the document URL, which browse mode needs but which can contain private data.
+	"""
+	return {
+		key: value
+		for key, value in info.items()
+		if isinstance(value, (int, float)) or key in ("signals", "slowestCall")
+	}
+
+
 def logTransport(log, busName: str, info: dict) -> None:
 	"""Say in log how the engine reaches the application, when info, of a render or a batch, says the
 	engine has just decided it: once for each application, and again if it moves to the bus. Reading

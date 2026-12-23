@@ -384,3 +384,332 @@ def test_pidginGetsItsAppModule(tmp_path: Path) -> None:
 	)
 	done.assertClean()
 	assert done.value == ["appModules.pidgin", True], done.value
+
+
+KONVERSATION = (
+	CHAT.split("\tTYPING =")[0]
+	+ r"""
+	appModules[PIDGIN].chatHistoryKind = "konversation"
+	Client.toolkit = lambda self, n: "Qt"
+	Client.interfaces = lambda self, n: frozenset({"Accessible", "Text", "EditableText"})
+	Client.characterCount = lambda self, n: len(texts.get(n.key, ""))
+	atspiClient._toolkits[PIDGIN] = "Qt"
+
+	channel = node(
+		PIDGIN, "/channel", shownFiller, "label",
+		"focusable", "multi-line", "read-only", "showing", "visible",
+	)
+	private = node(
+		PIDGIN, "/private", shownFiller, "label",
+		"focusable", "multi-line", "read-only", "showing", "visible",
+	)
+	hidden = node(
+		PIDGIN, "/hidden", behindFiller, "label",
+		"focusable", "multi-line", "read-only",
+	)
+
+	def qtInsert(n, text):
+		offset = end(n)
+		appended(n, text.replace("\u2029", "\n"))
+		return announced(n, offset, text)
+
+	def formatting(event):
+		_, n, offset, length, text = event
+		return (
+			("object:text-changed:delete", n, offset, length, " " * length),
+			event,
+		)
+
+	focusOn(entry, window)
+	result = {}
+
+	first = qtInsert(channel, "Alice: First message")
+	result["first"] = pump(first)
+	result["first formatting"] = pump(*formatting(first))
+
+	second = qtInsert(channel, "\u2029Bob: Identical message")
+	result["second with formatting"] = pump(second, *formatting(second))
+
+	third = qtInsert(channel, "\u2029Bob: Identical message")
+	result["identical third"] = pump(third, *formatting(third))
+
+	pm = qtInsert(private, "Carol: Private message")
+	result["first private"] = pump(pm, *formatting(pm))
+
+	result["clear"] = pump(removed(channel, 0, end(channel)))
+	fresh = qtInsert(channel, "Alice: First message")
+	result["after clear"] = pump(fresh, *formatting(fresh))
+
+	invisible = qtInsert(hidden, "Hidden: Silent message")
+	result["hidden"] = pump(invisible, *formatting(invisible))
+	states[hidden.key].add("showing")
+	result["hidden formatting after showing"] = pump(*formatting(invisible))
+
+	config.conf["presentation"]["reportDynamicContentChanges"] = False
+	muted = qtInsert(channel, "\u2029Alice: Muted message")
+	result["muted"] = pump(muted)
+	config.conf["presentation"]["reportDynamicContentChanges"] = True
+	result["muted formatting"] = pump(*formatting(muted))
+
+	result["editable"] = pump(inserted(entry, 0, "Typed text"))
+
+	focusOn(otherLog, otherWindow)
+	result["background"] = pump(qtInsert(channel, "\u2029Alice: Background message"))
+	focusOn(entry, window)
+
+	handler._isWithheldWhileLocked = lambda n: True
+	locked = qtInsert(channel, "\u2029Alice: Locked message")
+	result["locked"] = pump(locked)
+	handler._isWithheldWhileLocked = lambda n: False
+	result["locked formatting"] = pump(*formatting(locked))
+
+	globalVars.focusObject.sleepMode = "full"
+	result["sleep"] = pump(qtInsert(channel, "\u2029Alice: Sleeping message"))
+	globalVars.focusObject.sleepMode = False
+"""
+)
+
+
+def test_konversationMessages(tmp_path: Path) -> None:
+	done = harness.runChild(tmp_path, KONVERSATION, prepare="config", timeout=120, recordLevel=0)
+	done.assertClean()
+	assert done.value == {
+		"first": ["Alice: First message"],
+		"first formatting": [],
+		"second with formatting": ["Bob: Identical message"],
+		"identical third": ["Bob: Identical message"],
+		"first private": ["Carol: Private message"],
+		"clear": [],
+		"after clear": ["Alice: First message"],
+		"hidden": [],
+		"hidden formatting after showing": [],
+		"muted": [],
+		"muted formatting": [],
+		"editable": [],
+		"background": [],
+		"locked": [],
+		"locked formatting": [],
+		"sleep": [],
+	}, done.value
+	for text in (
+		"First message",
+		"Identical message",
+		"Private message",
+		"Silent message",
+		"Muted message",
+		"Locked message",
+	):
+		assert not any(text in record for record in done.logRecords), done.logRecords
+
+
+def test_konversationGetsItsAppModule(tmp_path: Path) -> None:
+	done = harness.runChild(
+		tmp_path,
+		"""
+		import appModuleHandler
+
+		module = appModuleHandler._importAppModuleForExecutable("konversation")
+		result = [
+			module.__name__,
+			module.AppModule.speakChatHistory,
+			module.AppModule.chatHistoryKind,
+		]
+		""",
+		prepare="config",
+		timeout=120,
+	)
+	done.assertClean()
+	assert done.value == ["appModules.konversation", True, "konversation"]
+
+
+KONVERSATION_QUEUED = (
+	KONVERSATION.split("	result = {}")[0]
+	+ r"""
+	result = {}
+
+	def queueMessage(text):
+		spoken.clear()
+		event = qtInsert(channel, text)
+		with handler._queueLock:
+			handler._queue.append(event)
+		handler.pumpAll()
+
+	def finish():
+		queueHandler.flushQueue(queueHandler.eventQueue)
+		return list(spoken)
+
+	queueMessage("Alice: Visible message")
+	result["visible"] = finish()
+
+	queueMessage("\u2029Alice: Hidden before speech")
+	states[channel.key].discard("showing")
+	result["hidden before speech"] = finish()
+	states[channel.key].add("showing")
+
+	queueMessage("\u2029Alice: Background before speech")
+	focusOn(otherLog, otherWindow)
+	result["background before speech"] = finish()
+	focusOn(entry, window)
+
+	queueMessage("\u2029Alice: Locked before speech")
+	handler._isWithheldWhileLocked = lambda n: True
+	result["locked before speech"] = finish()
+	handler._isWithheldWhileLocked = lambda n: False
+
+	queueMessage("\u2029Alice: Muted before speech")
+	config.conf["presentation"]["reportDynamicContentChanges"] = False
+	result["muted before speech"] = finish()
+	config.conf["presentation"]["reportDynamicContentChanges"] = True
+
+	queueMessage("\u2029Alice: Sleep before speech")
+	globalVars.focusObject.sleepMode = "full"
+	result["sleep before speech"] = finish()
+"""
+)
+
+
+def test_konversationQueuedSpeechSafeguards(tmp_path: Path) -> None:
+	done = harness.runChild(tmp_path, KONVERSATION_QUEUED, prepare="config", timeout=120, recordLevel=0)
+	done.assertClean()
+	assert done.value == {
+		"visible": ["Alice: Visible message"],
+		"hidden before speech": [],
+		"background before speech": [],
+		"locked before speech": [],
+		"muted before speech": [],
+		"sleep before speech": [],
+	}, done.value
+
+
+KONVERSATION_EDGE_CASES = (
+	KONVERSATION.split("	result = {}")[0]
+	+ r"""
+	result = {}
+
+	def units(text):
+		return len(text.encode("utf-16-le")) // 2
+
+	def qtSlice(self, n, start=0, end=-1):
+		data = texts.get(n.key, "").encode("utf-16-le")
+		return data[start * 2 : None if end == -1 else end * 2].decode(
+			"utf-16-le", errors="replace"
+		)
+
+	Client.text = qtSlice
+	Client.characterCount = lambda self, n: units(texts.get(n.key, ""))
+
+	def appendQt(n, text):
+		offset = units(texts.get(n.key, ""))
+		appended(n, text.replace("\u2029", "\n"))
+		return ("object:text-changed:insert", n, offset, units(text), text)
+
+	def trimQt(n):
+		text = texts[n.key]
+		length = text.index("\n") + 1
+		removedText = text[:length]
+		texts[n.key] = text[length:]
+		fonts[n.key] = fonts[n.key][length:]
+		return (
+			"object:text-changed:delete",
+			n, 0, units(removedText), " " * units(removedText),
+		)
+
+	result["accent"] = pump(appendQt(channel, "Alice: Café"))
+	result["emoji"] = pump(appendQt(channel, "\u2029Bob: Hello 🐻"))
+	result["after emoji"] = pump(appendQt(channel, "\u2029Carol: After emoji"))
+
+	message = appendQt(channel, "\u2029Bob: Repeated message")
+	deletion = trimQt(channel)
+	result["scrollback"] = pump(message, deletion)
+
+	message = appendQt(channel, "\u2029Bob: Repeated message")
+	deletion = trimQt(channel)
+	result["identical after scrollback"] = pump(message, deletion)
+
+	length = units(texts[channel.key]) + 1
+	texts[channel.key] = ""
+	fonts[channel.key] = []
+	deletion = ("object:text-changed:delete", channel, 0, length, " " * length)
+	message = appendQt(channel, "Alice: Fresh message")
+	result["clear and append"] = pump(deletion, message)
+
+	result["after clear"] = pump(appendQt(channel, "\u2029Alice: Another message"))
+
+	length = units(texts[channel.key]) + 1
+	texts[channel.key] = ""
+	fonts[channel.key] = []
+	deletion = ("object:text-changed:delete", channel, 0, length, " " * length)
+	message = appendQt(channel, "Alice: Fresh message")
+	result["clear again"] = pump(deletion, message, *formatting(message))
+"""
+)
+
+
+def test_konversationUnicodeAndScrollback(tmp_path: Path) -> None:
+	done = harness.runChild(tmp_path, KONVERSATION_EDGE_CASES, prepare="config", timeout=120, recordLevel=0)
+	done.assertClean()
+	assert done.value == {
+		"accent": ["Alice: Café"],
+		"emoji": ["Bob: Hello 🐻"],
+		"after emoji": ["Carol: After emoji"],
+		"scrollback": ["Bob: Repeated message"],
+		"identical after scrollback": ["Bob: Repeated message"],
+		"clear and append": ["Alice: Fresh message"],
+		"after clear": ["Alice: Another message"],
+		"clear again": ["Alice: Fresh message"],
+	}, done.value
+
+
+KONVERSATION_RAPID = (
+	KONVERSATION.split("	result = {}")[0]
+	+ r"""
+	result = {}
+
+	first = qtInsert(channel, "Alice: Rapid message")
+	second = qtInsert(channel, "\u2029Alice: Rapid message")
+	third = qtInsert(channel, "\u2029Bob: Another message")
+
+	result["rapid messages"] = pump(
+		first, *formatting(first),
+		second, *formatting(second),
+		third, *formatting(third),
+	)
+
+	result["delayed formatting"] = pump(
+		*formatting(first), *formatting(second), *formatting(third),
+	)
+
+	message = qtInsert(private, "Carol: First private")
+	result["private after channel"] = pump(message, *formatting(message))
+
+	nextMessage = qtInsert(channel, "\u2029Bob: Still here")
+	result["return to channel"] = pump(nextMessage, *formatting(nextMessage))
+
+	states[channel.key].add("editable")
+	result["editable label"] = pump(qtInsert(channel, "\u2029Not a chat message"))
+	states[channel.key].discard("editable")
+
+	otherLabel = node(
+		PIDGIN, "/otherLabel", window, "label",
+		"focusable", "multi-line", "read-only", "showing", "visible",
+	)
+	result["unrelated label"] = pump(qtInsert(otherLabel, "Not a transcript"))
+"""
+)
+
+
+def test_konversationRapidMessages(tmp_path: Path) -> None:
+	done = harness.runChild(tmp_path, KONVERSATION_RAPID, prepare="config", timeout=120, recordLevel=0)
+	done.assertClean()
+	assert done.value == {
+		"rapid messages": [
+			"Alice: Rapid message",
+			"Alice: Rapid message",
+			"Bob: Another message",
+		],
+		"delayed formatting": [],
+		"private after channel": ["Carol: First private"],
+		"return to channel": ["Bob: Still here"],
+		"editable label": [],
+		"unrelated label": [],
+	}, done.value

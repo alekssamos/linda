@@ -10,7 +10,6 @@ LINDA_KEYS is off, nothing reads the keyboard, and whatever needs the live layou
 states raises NoLinuxImplementation.
 """
 
-import logging
 import os
 import re
 import string
@@ -123,7 +122,6 @@ def _startSource() -> None:
 	# The greeter gets navigation keys directly from the compositor and reports focus over AT-SPI.
 	if session.isGdmGreeter():
 		return
-	_installLogMask()
 	source = keys.createSource(_configuredRoute(), _announce)
 	if source is None:
 		return
@@ -941,37 +939,3 @@ def getKeyNameText(scanCode: int, extended: bool) -> str:
 	if _source is not None:
 		return _source.keyName(scanCode, extended)
 	raise NoLinuxImplementation("key names", "naming a key by its position needs the live keyboard")
-
-
-#: An "Input:" record of inputCore, split into what stays and the key names.
-_INPUT_RECORD = re.compile(r"^(Input: kb(?:\([^)]*\))?:)(.*)$", re.DOTALL)
-#: Modifiers that make a chord a command, which is logged by name.
-_COMMAND_MODIFIERS = frozenset(("nvda", "control", "alt", "windows"))
-
-
-class _TypedKeyMask(logging.Filter):
-	"""Hides, in inputCore's "Input:" records, keys that typed text."""
-
-	def filter(self, record: logging.LogRecord) -> bool:
-		if not keys.MASK_TYPED_KEYS_IN_LOG or not isinstance(record.msg, str):
-			return True
-		match = _INPUT_RECORD.match(record.msg)
-		event = deliveringKey()
-		if match is None or event is None or not event.typing:
-			return True
-		names = match.group(2).split("+")
-		if any(name.lower() in _COMMAND_MODIFIERS for name in names[:-1]):
-			return True
-		record.msg = f"{match.group(1)}(typing key)"
-		record.args = ()
-		return True
-
-
-_typedKeyMask = _TypedKeyMask()
-
-
-def _installLogMask() -> None:
-	from logHandler import log
-
-	if _typedKeyMask not in log.filters:
-		log.addFilter(_typedKeyMask)

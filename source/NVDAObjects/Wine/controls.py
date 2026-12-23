@@ -284,6 +284,15 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 class WineDialog(Dialog):
 	"""Win32 #32770 / UIA dialog overlay using NVDA's Dialog.getDialogText."""
 
+	@classmethod
+	def getDialogText(cls, obj, allowFocusedDescendants=True):
+		text = super().getDialogText(obj, allowFocusedDescendants)
+		# Wine exposes the Mono and Gecko installer message as the name of a SysLink pane.
+		# Prefer text from its children when available. None means a focused child suppressed it.
+		if text == "" and obj.role == controlTypes.Role.PANE and obj.windowClassName.lower() == "syslink":
+			return obj.name or ""
+		return text
+
 
 class WineProgressBar(ProgressBar):
 	"""Progress bar overlay announcing percentage updates."""

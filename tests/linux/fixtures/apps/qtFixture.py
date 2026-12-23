@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
 	QTableWidget,
 	QTableWidgetItem,
 	QTabWidget,
+	QTextBrowser,
 	QTextEdit,
 	QTreeWidget,
 	QTreeWidgetItem,
@@ -37,7 +38,7 @@ from PyQt6.QtWidgets import (
 app = QApplication(sys.argv)
 
 
-def buildChat() -> QMainWindow:
+def buildChat(browser: bool = False) -> QMainWindow:
 	"""A conferencing client's window, laid out as TeamTalk's is: tabs whose current tab Qt keeps marking
 	focused, a read-only history, a channel tree with columns that has the focus at start, a grid, a
 	group box whose controls Qt also labels by the box, and a menu whose first item is disabled."""
@@ -53,7 +54,7 @@ def buildChat() -> QMainWindow:
 	tabs = QTabWidget()
 	chatPage = QWidget()
 	chatLayout = QVBoxLayout(chatPage)
-	history = QTextEdit()
+	history = QTextBrowser() if browser else QTextEdit()
 	history.setReadOnly(True)
 	history.setAccessibleName("History")
 	history.setPlainText("Alice joined the channel.\nBob: hello everyone")
@@ -93,8 +94,8 @@ def buildChat() -> QMainWindow:
 	return chat
 
 
-if sys.argv[1:] == ["chat"]:
-	win = buildChat()
+if sys.argv[1:] in (["chat"], ["chat-browser"]):
+	win = buildChat(browser=sys.argv[1:] == ["chat-browser"])
 
 	def announceChat():
 		win.activateWindow()

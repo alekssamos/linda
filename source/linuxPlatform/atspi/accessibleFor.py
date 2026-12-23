@@ -19,7 +19,7 @@ def nodeFor(busName: str, path: str) -> Node | None:
 	if not ptr:
 		return None
 	try:
-		return atspiClient.client.node(_pygobjectNew()(ptr))
+		return atspiClient.client.node(_pygobjectNew()(ptr), fromBuffer=True)
 	finally:
 		_gObjectUnref()(ptr)
 

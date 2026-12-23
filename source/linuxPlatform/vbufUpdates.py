@@ -329,7 +329,9 @@ def _apply(batch, *, hold: bool = True, stop: threading.Event | None = None) -> 
 			batch.stream.replacement = vbufLib.buildReplacement(batch.stream)
 		if stop is not None and stop.is_set():
 			return
-		log.debug(f"Update for {batch.busName} {batch.docPath}: {batch.events} {batch.info}")
+		log.debug(
+			f"Update for {batch.busName} {batch.docPath}: {batch.events} {vbufEngine.infoForLog(batch.info)}"
+		)
 		queueHandler.queueFunction(queueHandler.eventQueue, _applyToBuffer, buffer, batch)
 		kept = True
 	finally:
@@ -380,7 +382,8 @@ def _applyToBuffer(buffer: "AtSpiBuffer", batch) -> None:
 				applied = vbufLib.update(buffer.VBufHandle, batch.stream)
 			if not applied:
 				log.debugWarning(
-					f"Update for {batch.busName} {batch.docPath} not wholly applied: {batch.info}",
+					f"Update for {batch.busName} {batch.docPath} not wholly applied: "
+					f"{vbufEngine.infoForLog(batch.info)}",
 				)
 				if "resync" not in batch.events:
 					_requestResync(batch.busName, batch.docPath)

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Builds the engine's libraries and the key capture helper for the Meson build and copies them where
-Meson expects them; with --rules copies MathCAT's speech and braille rules from its crate to
-OUT_DIR/mathcatAssets/Rules; or with --test runs the tests of the crates that need no D-Bus and no
-PipeWire.
+Meson expects them. With --test runs the tests of the crates that need no D-Bus and no PipeWire.
 
-cargo-libraries [--test | --pwmon | --rules] [--vendor-dir DIR] CARGO TARGET_DIR [OUT_DIR]
+cargo-libraries [--test | --pwmon] [--vendor-dir DIR] CARGO TARGET_DIR [OUT_DIR]
 
 Cargo builds from an existing cache or from --vendor-dir, as cargo vendor writes it. Run from the
 build directory, so that engine/.cargo, whose runner puts the engine's tests in the test rig, is not
@@ -25,14 +23,11 @@ BUILT = {
 	"linda-pwsink": "libpwsink.so",
 	"linda-vbufengine": "libbre_vbuf.so",
 	"linda-keyd": "linda-keyd",
-	"linda-mathcat": "liblinda_mathcat.so",
 }
 #: The ring, the position and the clock of the PipeWire sink, the key capture helper's logic, socket
-#: and watchdog against its mocked devices, and MathCAT's C interface; the other crates' tests speak
-#: D-Bus or PipeWire and run only in the rig.
-TESTED = ("linda-pwsink-core", "linda-keyd", "linda-mathcat")
-#: MathCAT's own test language, which is not to be offered.
-MATHCAT_TEST_LANGUAGE = Path("Languages") / "zz"
+#: and watchdog against its mocked devices. The other crates' tests speak D-Bus or PipeWire
+#: and run only in the rig.
+TESTED = ("linda-pwsink-core", "linda-keyd")
 
 
 def vendorFlags(vendorDir: str | None) -> list[str]:
@@ -48,34 +43,6 @@ def vendorFlags(vendorDir: str | None) -> list[str]:
 	]
 
 
-def copyMathcatRules(command: list[str], environment: dict[str, str], outDir: Path) -> None:
-	"""Copy the Rules directory of the mathcat crate Cargo built with to outDir/mathcatAssets/Rules, with
-	MathCAT's licence, which goes with copies of its files."""
-	result = subprocess.run(
-		[*command, "--format-version", "1"], check=False, env=environment, capture_output=True, text=True
-	)
-	if result.returncode != 0:
-		sys.exit(f"cargo-libraries: error: cargo metadata exited with status {result.returncode}")
-	packages = json.loads(result.stdout)["packages"]
-	manifest = next(Path(package["manifest_path"]) for package in packages if package["name"] == "mathcat")
-	rules = manifest.parent / "Rules"
-	assets = outDir / "mathcatAssets"
-	temp = outDir / "mathcatAssets.tmp"
-	shutil.rmtree(temp, ignore_errors=True)
-	for directory, _subdirectories, files in os.walk(rules):
-		relative = Path(directory).relative_to(rules)
-		if relative.is_relative_to(MATHCAT_TEST_LANGUAGE):
-			continue
-		(temp / "Rules" / relative).mkdir(parents=True)
-		for name in files:
-			# Copied without the modes of a read-only source, such as a vendored crate in the Nix store,
-			# so that a later build can replace them.
-			shutil.copyfile(Path(directory) / name, temp / "Rules" / relative / name)
-	shutil.copyfile(manifest.parent / "LICENSE", temp / "LICENSE")
-	shutil.rmtree(assets, ignore_errors=True)
-	temp.replace(assets)
-
-
 def main() -> None:
 	parser = argparse.ArgumentParser()
 	mode = parser.add_mutually_exclusive_group()
@@ -83,7 +50,6 @@ def main() -> None:
 	mode.add_argument(
 		"--pwmon", action="store_true", help="build and copy only Linda's PipeWire test recorder"
 	)
-	mode.add_argument("--rules", action="store_true", help="copy only MathCAT's rules, from its crate")
 	parser.add_argument("--vendor-dir")
 	parser.add_argument("cargo")
 	parser.add_argument("targetDir")
@@ -95,9 +61,6 @@ def main() -> None:
 	if args.vendor_dir:
 		# A package builder using supplied sources need not have a writable home.
 		environment.setdefault("CARGO_HOME", str(Path(args.targetDir).parent / "cargo-home"))
-	if args.rules:
-		copyMathcatRules([args.cargo, "metadata", *common], environment, Path(args.outDir))
-		return
 	command = [args.cargo, "test" if args.test else "build", "--release", *common]
 	command += ["--target-dir", args.targetDir]
 	artifacts = tuple(BUILT.values())

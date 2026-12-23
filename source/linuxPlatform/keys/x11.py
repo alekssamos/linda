@@ -2050,7 +2050,7 @@ class X11KeySource:
 				repeat=repeat,
 				reachedApplication=not self._held and (not underGrab if isUp else ticket is None),
 				text=text,
-				# A dead key types its accent into the next character, and is masked in the log as it is.
+				# A dead key counts as typing. Its accent goes into the next character.
 				typing=(bool(text) and text.isprintable() or dead) and not effective & COMMAND_MODS,
 				time=arrival,
 				captured=ticket is not None,

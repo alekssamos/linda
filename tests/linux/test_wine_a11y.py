@@ -1314,6 +1314,14 @@ static LRESULT CALLBACK uia_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 		return 0;
 	}
 	if (msg == WM_KEYDOWN && wp == VK_F3) {
+		// Prism stops speech with an explicitly empty notification before its next message.
+		BSTR stop = SysAllocString(L"");
+		BSTR activity = SysAllocString(L"Inventory");
+		UiaRaiseNotificationEvent(
+			g_root, NotificationKind_ActionCompleted, NotificationProcessing_ImportantMostRecent, stop, activity
+		);
+		SysFreeString(activity);
+		SysFreeString(stop);
 		HANDLE worker = CreateThread(nullptr, 0, notify_without_window, nullptr, 0, nullptr);
 		if (worker) CloseHandle(worker);
 		return 0;
@@ -2284,7 +2292,7 @@ class _WineTestHarness:
 			assert time.monotonic() < deadline, "Linda did not write wine-bridge.json"
 			time.sleep(0.05)
 
-	def spawnWine(self, exe: Path) -> subprocess.Popen[str]:
+	def spawnWine(self, exe: Path, *args: str) -> subprocess.Popen[str]:
 		env = {
 			**os.environ,
 			**WINE_ENV_DEFAULTS,
@@ -2292,7 +2300,7 @@ class _WineTestHarness:
 			"LINDA_WINE_BRIDGE_INFO": str(self.infoFile),
 		}
 		proc = subprocess.Popen(
-			["wine", str(exe)],
+			["wine", str(exe), *args],
 			env=env,
 			stdout=subprocess.PIPE,
 			stderr=subprocess.PIPE,
@@ -2385,6 +2393,33 @@ def test_setupDialogWithoutKeyboardFocus(wineRig: _WineTestHarness, tmp_path: Pa
 	children = wineRig.query("inspectChildren")["children"]
 	assert any(c["role"] == "PROGRESSBAR" and c["value"] == "35%" for c in children), children
 	assert any(c["role"] == "BUTTON" and c["name"] == "Install" for c in children), children
+	wineRig.finishClean()
+
+
+def test_geckoInstallerPresentsDialogTextAndButtons(wineRig: _WineTestHarness) -> None:
+	"""Wine puts the installer explanation and a link in one SysLink pane."""
+	wineRig.startBridge()
+	mark = wineRig.desktop.mark()
+	installer = wineRig.spawnWine(Path("control"), "appwiz.cpl,,install_gecko")
+	deadline = time.monotonic() + 30
+	while time.monotonic() < deadline:
+		focus = wineRig.query("inspectFocus")["focus"]
+		if focus["isWine"] and focus["role"] == "BUTTON" and focus["name"] == "Install":
+			break
+		if installer.poll() == 0:
+			pytest.skip("Wine did not need to ask for Gecko")
+		assert installer.poll() is None
+		time.sleep(0.1)
+	else:
+		raise AssertionError("The Gecko installer did not focus Install")
+	message = "Wine could not find a Gecko package"
+	assert message in (focus["fgDescription"] or "")
+	wineRig.desktop.expect("Install button Alt plus I", since=mark)
+	assert any(message in line for line in wineRig.desktop.spokenSince(mark))
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.press("Tab")
+	wineRig.desktop.expect("Cancel button", since=mark)
+	wineRig.desktop.press("Escape")
 	wineRig.finishClean()
 
 
@@ -2978,6 +3013,7 @@ def test_customUiaProviderAndEvents(
 	else:
 		raise AssertionError(f"Expected an Inventory updated notification, got {evs!r}")
 	notifEv = next(e for e in notif if e.get("liveText") == "Inventory updated")
+	assert any(e.get("liveText") == "" and e["notificationProcessing"] == 1 for e in notif), notif
 	assert notifEv["api"] == "uia"
 	assert notifEv["notificationKind"] == 4  # NotificationKind_Other
 	assert notifEv["notificationProcessing"] == 2  # NotificationProcessing_All
@@ -3704,14 +3740,24 @@ def test_notificationDeliveryChecksForegroundAndProcessing(tmp_path: Path) -> No
 		):
 			reading.isRunning.return_value = False
 			obj.event_UIA_notification(4, 1, "Background")
+			obj.event_UIA_notification(2, 1, "")
 			foreground.return_value = True
 			obj.event_UIA_notification(4, 3, " ")
+			obj.event_UIA_notification(2, 1, None)
+			obj.event_UIA_notification(2, 2, "")
 			present.assert_not_called()
 			cancel.assert_not_called()
+			for processing in (1, 3):
+				obj.event_UIA_notification(2, processing, "")
+				cancel.assert_called_once()
+				present.assert_not_called()
+				cancel.reset_mock()
 			obj.event_UIA_notification(4, 3, "Ready")
 			cancel.assert_called_once()
 			present.assert_called_once_with("Ready", speechPriority=None)
 			reading.isRunning.return_value = True
+			obj.event_UIA_notification(2, 1, "")
+			present.assert_called_once()
 			obj.event_UIA_notification(4, 1, "Turn left")
 			present.assert_called_with("Turn left", speechPriority=speech.priorities.Spri.NOW)
 			cancel.assert_called_once()

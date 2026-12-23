@@ -670,8 +670,8 @@ INACCESSIBLE_WINDOW_SECONDS = 0.2
 
 def _x11ActiveApplicationWindow() -> tuple[int, int | None] | None:
 	"""The window the X server says is active, and the process it says it belongs to, when it is an
-	application's own window, not the desktop's or a panel's, nor a Windows program's under Wine, which
-	is reached through Wine, nor Linda's own."""
+	application's own window. Wine windows go through the bridge except for setup prompts that
+	block the bridge itself from starting."""
 	from linuxPlatform import x11Windows
 	from linuxPlatform.wine import arbitrator as wineArbitrator
 
@@ -679,11 +679,12 @@ def _x11ActiveApplicationWindow() -> tuple[int, int | None] | None:
 	if not windowId or not x11Windows.isApplicationWindow(windowId):
 		return None
 	pid = x11Windows.processID(windowId)
+	if pid == os.getpid():
+		return None
+	classes = x11Windows.windowClass(windowId)
 	if (
-		pid == os.getpid()
-		or wineArbitrator.isWineLinuxPid(pid)
-		or wineArbitrator._isExeWmClass(x11Windows.windowClass(windowId))
-	):
+		wineArbitrator.isWineLinuxPid(pid) or wineArbitrator._isExeWmClass(classes)
+	) and not wineArbitrator.unbridgedSetupDialog(pid, classes):
 		return None
 	return windowId, pid
 

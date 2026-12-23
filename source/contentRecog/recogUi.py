@@ -22,6 +22,7 @@ import controlTypes
 import browseMode
 import cursorManager
 import eventHandler
+import exceptions
 import textInfos
 from locationHelper import RectLTWH
 from logHandler import log
@@ -273,6 +274,158 @@ class RefreshableRecogResultNVDAObject(RecogResultNVDAObject, LiveText):
 		self._recognize(self._onFirstResult)
 
 
+class WaylandRecogResult(RefreshableRecogResultNVDAObject):
+	"""Present a one-shot Wayland capture using the existing recognizer."""
+
+	def __init__(self, recognizer, capture, validateTarget, *, desktop=False):
+		self._capture = capture
+		self._validateTarget = validateTarget
+		self._cancelled = threading.Event()
+		self._desktopCapture = desktop
+		self._captureComplete = False
+		super().__init__(recognizer, None)
+
+	def cancel(self):
+		self._cancelled.set()
+		super().cancel()
+
+	def event_loseFocus(self):
+		self.cancel()
+		super().event_loseFocus()
+
+	def script_activatePosition(self, gesture):
+		# Translators: Reported when activating OCR text on Wayland.
+		ui.message(_("Activating recognized text is not yet supported on Wayland"))
+
+	script_activatePosition.__doc__ = RecogResultNVDAObject.script_activatePosition.__doc__
+
+	def script_refreshBuffer(self, gesture):
+		# Translators: Reported when refreshing a Wayland OCR result.
+		ui.message(_("Dismiss the result and start recognition again to refresh"))
+
+	def start(self):
+		threading.Thread(
+			target=self._captureWayland,
+			name="waylandOCRCapture",
+			daemon=True,
+		).start()
+
+	def _scheduleRecognize(self):
+		# Portal authorization is deliberately limited to a single capture.
+		pass
+
+	def _recognize(self, onResult):
+		# Never fall back to the X11 refresh implementation.
+		pass
+
+	def startMonitoring(self):
+		# Automatic refresh is not supported for this result.
+		pass
+
+	def _captureWayland(self):
+		import wx
+
+		try:
+			image = self._capture(self._cancelled)
+			width, height = image.GetWidth(), image.GetHeight()
+			factor = self.recognizer.getResizeFactor(width, height)
+			if int(width * factor) * int(height * factor) > 16_000_000:
+				factor = 1
+			info = RecogImageInfo(0, 0, width, height, factor)
+			if (width, height) != (info.recogWidth, info.recogHeight):
+				image = image.Scale(
+					info.recogWidth,
+					info.recogHeight,
+					wx.IMAGE_QUALITY_BICUBIC,
+				)
+			rgb = image.GetData()
+			data = bytearray(info.recogWidth * info.recogHeight * 4)
+			for channel in range(3):
+				data[2 - channel :: 4] = rgb[channel::3]
+			pixels = ((screenBitmap.PixelQuad * info.recogWidth) * info.recogHeight).from_buffer_copy(data)
+		except Exception as error:  # noqa: BLE001
+			queueHandler.queueFunction(queueHandler.eventQueue, self._deliverResult, error)
+			return
+		queueHandler.queueFunction(queueHandler.eventQueue, self._recognizeCapture, pixels, info)
+
+	def _targetIsCurrent(self):
+		from linuxPlatform import sessionLock
+
+		if _activeRecog is not self or self._cancelled.is_set() or sessionLock.isLocked():
+			return False
+
+		# The portal's permission dialog may temporarily take focus.
+		if self._desktopCapture and not self._captureComplete:
+			return True
+
+		try:
+			return api.getFocusObject() is self.parent and self._validateTarget()
+		except (RuntimeError, LookupError, exceptions.CallCancelled):
+			return False
+
+	def _recognizeCapture(self, pixels, info):
+		if not self._targetIsCurrent():
+			self._discard()
+			return
+		if self._desktopCapture:
+			# Once authorization and capture finish, retain the current
+			# focus and reject subsequent focus changes during recognition.
+			parent = api.getFocusObject()
+			if parent is None or isinstance(parent, RecogResultNVDAObject):
+				self._discard()
+				return
+			self.parent = parent
+			self.processID = parent.processID
+		self._captureComplete = True
+		self.imageInfo = info
+		try:
+			self.recognizer.recognize(
+				pixels,
+				info,
+				lambda result: queueHandler.queueFunction(
+					queueHandler.eventQueue, self._deliverResult, result
+				),
+			)
+		except Exception as error:  # noqa: BLE001
+			self._deliverResult(error)
+
+	def _discard(self):
+		global _activeRecog
+		self.cancel()
+		if _activeRecog is self:
+			_activeRecog = None
+
+	def _deliverResult(self, result):
+		global _activeRecog
+		from linuxPlatform.portalScreenCast import (
+			CaptureAuthorizationError,
+			CaptureDependencyError,
+			CaptureFrameTimeout,
+		)
+
+		if not self._targetIsCurrent():
+			self._discard()
+			return
+		if isinstance(result, CaptureDependencyError):
+			_activeRecog = None
+			log.error(f"Wayland capture unavailable: {result}")
+			# Translators: Reported when portal OCR dependencies are missing.
+			ui.message(
+				_("Screen capture requires GStreamer, its introspection bindings and PipeWire support")
+			)
+			return
+		if isinstance(result, CaptureAuthorizationError):
+			_activeRecog = None
+			ui.message(_("Screen capture permission denied or cancelled"))
+			return
+		if isinstance(result, CaptureFrameTimeout):
+			_activeRecog = None
+			# Translators: The Wayland portal approved screen sharing but sent no image for OCR.
+			ui.message(_("The screen sharing portal did not send an image. Try again."))
+			return
+		self._onFirstResult(result)
+
+
 #: Keeps track of the recognition in progress, if any.
 _activeRecog = None
 # Register the fake NVDA object class.
@@ -315,4 +468,112 @@ def recognizeNavigatorObject(recognizer: ContentRecognizer):
 	# Translators: Reporting when content recognition (e.g. OCR) begins.
 	ui.message(_("Recognizing"))
 	_activeRecog = RefreshableRecogResultNVDAObject(recognizer=recognizer, imageInfo=imgInfo)
+	_activeRecog.start()
+
+
+def _waylandObjectGeometry(obj):
+	"""Resolve and validate object geometry on the main thread."""
+	from NVDAObjects.AtSpi import WindowRect
+
+	try:
+		foreground = api.getForegroundObject()
+		if foreground is None or obj is None:
+			return None
+
+		location = obj.location
+		windowLocation = foreground.location
+
+		if not isinstance(location, WindowRect) or not isinstance(windowLocation, WindowRect):
+			return None
+
+		window = location.window
+		if window is None or window != windowLocation.window:
+			return None
+
+		if obj.processID != foreground.processID:
+			return None
+
+		if controlTypes.State.INVISIBLE in obj.states or controlTypes.State.OFFSCREEN in obj.states:
+			return None
+
+		wx, wy, ww, wh = windowLocation
+		x, y, width, height = location
+
+		if min(ww, wh, width, height) <= 0:
+			return None
+
+		if not (wx <= x < x + width <= wx + ww and wy <= y < y + height <= wy + wh):
+			return None
+
+		caption = foreground.name
+		if not caption or foreground.processID <= 0:
+			return None
+
+		return window, tuple(windowLocation), tuple(location), foreground.processID, caption
+	except (RuntimeError, ValueError, TypeError, LookupError, exceptions.CallCancelled):
+		return None
+
+
+def recognizeWayland(recognizer, *, desktop=False, foreground=False):
+	"""Start recognition using a Wayland capture backend."""
+	global _activeRecog
+	from linuxPlatform import displayServer, sessionLock
+
+	if sessionLock.isLocked():
+		ui.message(_("Recognition unavailable while the session is locked"))
+		return
+
+	if isinstance(api.getFocusObject(), RecogResultNVDAObject):
+		ui.message(_("Already in a content recognition result"))
+		return
+
+	if _activeRecog is not None:
+		_activeRecog.cancel()
+		_activeRecog = None
+		ui.message(_("Recognition cancelled"))
+		return
+
+	if desktop:
+		from linuxPlatform import portalScreenCast
+
+		capture = portalScreenCast.captureDesktop
+
+		def validateTarget():
+			return True
+	else:
+		if displayServer.compositor() != "kde":
+			ui.message(_("Navigator object OCR requires KWin on Wayland; use desktop OCR instead"))
+			return
+
+		from linuxPlatform import kwinScreenshot
+
+		obj = api.getForegroundObject() if foreground else api.getNavigatorObject()
+		if not recognizer.validateObject(obj):
+			return
+
+		geometry = _waylandObjectGeometry(obj)
+		if geometry is None:
+			ui.message(_("Navigator object is not visible in the foreground window"))
+			return
+
+		def validateTarget():
+			return _waylandObjectGeometry(obj) == geometry
+
+		def capture(cancelled):
+			_window, windowBounds, objectBounds, pid, caption = geometry
+			image, metadata, info = kwinScreenshot.captureActiveWindow(
+				cancelled,
+				includeDecoration=False,
+				withMetadata=True,
+			)
+			kwinScreenshot.validateWindowIdentity(metadata, info, windowBounds, pid, caption)
+			return kwinScreenshot.cropObject(image, metadata, windowBounds, objectBounds)
+
+	ui.message(_("Recognizing"))
+	_activeRecog = WaylandRecogResult(
+		recognizer=recognizer,
+		capture=capture,
+		validateTarget=validateTarget,
+		desktop=desktop,
+	)
 	_activeRecog.start()

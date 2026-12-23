@@ -1,10 +1,10 @@
-"""Exercise Linda's MathCAT with the Linux runtime: NVDA's MathCAT provider over source/libmathcat_py.py,
-which loads the C interface of the build's own MathCAT (engine/crates/mathcat) with ctypes, so that
-math is read on any Python version."""
+"""Exercise the NVDA MathCAT provider over the separately packaged MathCATForC runtime."""
 
+import os
 from pathlib import Path
 
 import harness
+import pytest
 
 
 def test_mathcatRegistersAndPresentsMath(tmp_path: Path):
@@ -61,12 +61,18 @@ def test_theInterfaceIsMathCATForPythons(tmp_path: Path):
 		result["zoomIn"] = mathcat.DoNavigateCommand("ZoomIn")
 		node, offset = mathcat.GetNavigationMathMLId()
 		result["navigation"] = [type(node).__name__, type(offset).__name__, bool(node)]
-		result["navigationMathML"] = mathcat.GetNavigationMathML()[0]
+		markup, markupOffset = mathcat.GetNavigationMathML()
+		assert offset == markupOffset
+		assert node in markup
+		result["navigationMathML"] = markup
 		result["braille"] = bool(mathcat.GetBraille(node)) and bool(mathcat.GetNavigationBraille())
 		try:
 			mathcat.SetMathML("<math><mn>1</mn>")
 		except OSError:
 			result["mathmlError"] = True
+		# GetError must be consumed so a failed parse cannot poison subsequent operations.
+		mathcat.SetMathML("<math><mn>9</mn></math>")
+		result["recovered"] = mathcat.GetSpokenText()
 		""",
 	)
 	done.assertClean()
@@ -80,11 +86,51 @@ def test_theInterfaceIsMathCATForPythons(tmp_path: Path):
 	assert "π" in done.value["navigationMathML"]
 	assert done.value["braille"]
 	assert done.value.get("mathmlError")
+	assert done.value["recovered"] == "9"
 
 
-def test_withoutTheLibraryImportingFailsAndMathIsLeftOut(tmp_path: Path):
+def test_ownedStringsAndNonzeroOffsets(tmp_path: Path):
+	"""Real rules usually return zero offsets. Exercise nonzero offsets and both error strings."""
+	done = harness.runChild(
+		tmp_path,
+		"""
+		import ctypes
+		from unittest.mock import Mock
+		import libmathcat_py as mathcat
+
+		buffers = [ctypes.create_string_buffer(value) for value in (b"node", b"<mi>x</mi>", b"", b"bad")]
+		node, markup, empty, error = map(ctypes.addressof, buffers)
+		library = mathcat._library = Mock()
+		library.GetNavigationLocation.return_value = mathcat._NavigationLocation(node, 7)
+		library.GetNavigationMathML.return_value = markup
+		library.GetNavigationMathMLOffset.return_value = 7
+		library.GetPreference.return_value = empty
+		library.GetError.return_value = error
+		assert mathcat.GetNavigationMathMLId() == ("node", 7)
+		assert mathcat.GetNavigationMathML() == ("<mi>x</mi>", 7)
+		try:
+			mathcat.GetPreference("missing")
+		except OSError as exc:
+			assert str(exc) == "bad"
+		else:
+			raise AssertionError("MathCAT failure went unreported")
+		result = [call.args[0] for call in library.FreeMathCATString.call_args_list] == [
+			node, markup, empty, error
+		]
+		""",
+	)
+	done.assertClean()
+	assert done.value
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "incompatible"])
+def test_withoutTheLibraryImportingFailsAndMathIsLeftOut(tmp_path: Path, missing: bool):
 	"""Without MathCAT's library, importing libmathcat_py fails as for a binding not installed, and the
 	settings dialog leaves out the Math panel it cannot make."""
+	path = tmp_path / "mathcat.so"
+	if not missing:
+		# A library that loads but does not implement the C interface.
+		path = Path(os.environ["LINDA_VBUF_LIB"])
 	done = harness.runChild(
 		tmp_path,
 		"""
@@ -97,7 +143,7 @@ def test_withoutTheLibraryImportingFailsAndMathIsLeftOut(tmp_path: Path):
 
 		result["hasMathCAT"] = ownGui._hasMathCAT()
 		""",
-		env={"LINDA_MATHCAT_LIB": str(tmp_path / "missing.so")},
+		env={"LINDA_MATHCAT_LIB": str(path)},
 	)
 	done.assertClean()
 	assert done.value == {"importError": True, "hasMathCAT": False}

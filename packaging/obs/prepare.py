@@ -1,4 +1,4 @@
-"""Prepare both OBS source directories from a configured Git checkout without uploading them."""
+"""Prepare the OBS source directories from a configured Git checkout without uploading them."""
 
 import argparse
 import hashlib
@@ -40,6 +40,28 @@ def pythonSources(destination: Path) -> None:
 			raise ValueError(f"{archive.name} does not match uv.lock")
 
 
+def mathcatSources(destination: Path) -> None:
+	"""Build the C library and its rules from a separate upstream archive and lock file."""
+	package = ROOT / "packaging/mathcat"
+	source = json.loads((package / "source.json").read_text(encoding="utf-8"))
+	version, revision = source["version"], source["revision"]
+	template = (HERE / "mathcat-for-c.spec.in").read_text(encoding="utf-8")
+	spec = template.replace("@VERSION@", version).replace("@REVISION@", revision)
+	(destination / "mathcat-for-c.spec").write_text(spec, encoding="utf-8")
+	for name in ("Cargo.lock", "install.sh", "catch-panics.patch"):
+		shutil.copyfile(package / name, destination / name)
+	archive = destination / f"MathCATForC-{version}.tar.gz"
+	url = f"https://codeload.github.com/daisy/MathCATForC/tar.gz/{revision}"
+	subprocess.run(["curl", "-fLsS", "-o", archive, url], check=True)
+	with archive.open("rb") as stream:
+		if hashlib.file_digest(stream, "sha256").hexdigest() != source["sha256"]:
+			raise ValueError(f"{archive.name} does not match the pinned MathCATForC source")
+	with tempfile.TemporaryDirectory() as work:
+		subprocess.run(["tar", "-xf", archive, "--strip-components=1", "-C", work], check=True)
+		shutil.copyfile(package / "Cargo.lock", Path(work) / "Cargo.lock")
+		vendorCrates(destination, Path(work) / "Cargo.toml")
+
+
 def lindaSources(destination: Path, build: Path) -> None:
 	"""Ship Meson's prebuilt documentation and Cargo's locked crates for the offline worker."""
 	commit = subprocess.check_output(["git", "log", "-1", "--format=%ct %h"], cwd=ROOT, text=True)
@@ -52,6 +74,10 @@ def lindaSources(destination: Path, build: Path) -> None:
 	template = (HERE / "linda.spec.in").read_text(encoding="utf-8")
 	spec = template.replace("@VERSION@", version).replace("@SNAPSHOT@", snapshot(int(timestamp), revision))
 	(destination / "linda.spec").write_text(spec, encoding="utf-8")
+	vendorCrates(destination, ROOT / "engine/Cargo.toml")
+
+
+def vendorCrates(destination: Path, manifest: Path) -> None:
 	with tempfile.TemporaryDirectory() as work:
 		subprocess.run(
 			[
@@ -60,7 +86,7 @@ def lindaSources(destination: Path, build: Path) -> None:
 				"--locked",
 				"--versioned-dirs",
 				"--manifest-path",
-				ROOT / "engine/Cargo.toml",
+				manifest,
 				Path(work) / "vendor",
 			],
 			check=True,
@@ -99,6 +125,8 @@ def main() -> None:
 		stage = Path(temp) / "sources"
 		(stage / "linda").mkdir(parents=True)
 		(stage / "linda-python").mkdir()
+		(stage / "mathcat-for-c").mkdir()
+		mathcatSources(stage / "mathcat-for-c")
 		pythonSources(stage / "linda-python")
 		lindaSources(stage / "linda", build)
 		stage.rename(output)

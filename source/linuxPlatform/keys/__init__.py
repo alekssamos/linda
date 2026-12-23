@@ -18,11 +18,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-#: Whether keys that type text are hidden in the debug log's "Input:" lines. NVDA logs every key at
-#: debug level, and a password typed while debug logging is on would otherwise be in the log. Command
-#: keys and chords with the NVDA key, Control, Alt or Super are logged by name either way.
-MASK_TYPED_KEYS_IN_LOG: bool = True
-
 #: Set to "off" in the environment, no key source is started.
 SWITCH_VARIABLE = "LINDA_KEYS"
 

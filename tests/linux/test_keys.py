@@ -57,9 +57,7 @@ def test_nvdaChordReachesNVDAAlone(desktop: DesktopSession, tmp_path: Path, layo
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
 	log = launch.text("nvda.log")
-	assert f"Input: kb({keys.layout}):NVDA+t" in log
-	assert f"Input: kb({keys.layout}):(typing key)" in log
-	assert f"Input: kb({keys.layout}):a\n" not in log
+	assert "Input: kb" not in log
 
 
 @pytest.fixture
@@ -103,7 +101,7 @@ def test_nvdaChordWithoutACommandReachesTheApplication(
 	assert entryState()[0].lower() == "zya"
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
-	assert f"Input: kb({keys.layout}):NVDA+z" in launch.text("nvda.log")
+	assert "Input: kb" not in launch.text("nvda.log")
 
 
 def passedTwice(keyboard: Keyboard, key: str) -> None:
@@ -415,7 +413,7 @@ def test_nvdaKeyReleasedWhileNVDAWasStoppedIsReleased(
 	assert "Fixture window" not in desktop.spokenSince(mark)
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
-	assert f"Input: kb({keys.layout}):NVDA+t" not in launch.text("nvda.log")
+	assert "Input: kb" not in launch.text("nvda.log")
 
 
 #: A window with a text field that prints what the field holds each time it changes.
@@ -572,7 +570,9 @@ def test_inputHelpHoldsTheKeyboardFromTheNextKey(desktop: DesktopSession, keyboa
 	desktop.expect(on, "b", "input help off", since=mark)
 	keyboard.press("c")
 	waitForEntry("c")
-	keys.quit().assertClean(logNames=("nvda.log",))
+	launch = keys.quit()
+	launch.assertClean(logNames=("nvda.log",))
+	assert "Input help: gesture" not in launch.text("nvda.log")
 
 
 def test_keysTypedWhileNVDATakesTheKeyboardAreNotLeftForTheApplication(
@@ -634,7 +634,7 @@ def test_polishAltGrLettersAreTyping(desktop: DesktopSession, tmp_path: Path):
 		launch = keys.quit()
 		launch.assertClean(logNames=("nvda.log",))
 		log = launch.text("nvda.log")
-		assert log.count("Input: kb(desktop):(typing key)") >= 2
+		assert "Input: kb" not in log
 		assert "alt+a" not in log and "alt+l" not in log
 	finally:
 		subprocess.run(["setxkbmap", "us"], check=True)
@@ -642,7 +642,7 @@ def test_polishAltGrLettersAreTyping(desktop: DesktopSession, tmp_path: Path):
 
 def test_deadKeysAreTyping(desktop: DesktopSession, tmp_path: Path):
 	"""A dead key, as the apostrophe of us(intl), types nothing itself but puts its accent into the next
-	character, and is masked in the log as typing, as that character is."""
+	character. Neither should appear in the input log."""
 	subprocess.run(["setxkbmap", "us", "-variant", "intl"], check=True)
 	try:
 		keys = KeySession(desktop, tmp_path, "desktop")
@@ -651,11 +651,7 @@ def test_deadKeysAreTyping(desktop: DesktopSession, tmp_path: Path):
 		assert entryState()[0] == "éô"
 		launch = keys.quit()
 		launch.assertClean(logNames=("nvda.log",))
-		inputs = [line for line in launch.text("nvda.log").splitlines() if "Input: kb(" in line]
-		# Tab, which the session presses to reach the field, is a command and is named.
-		typed = [line for line in inputs if line.endswith("Input: kb(desktop):(typing key)")]
-		named = [line for line in inputs if line not in typed and not line.endswith(":tab")]
-		assert named == [] and len(typed) >= 4, inputs
+		assert "Input: kb" not in launch.text("nvda.log")
 	finally:
 		subprocess.run(["setxkbmap", "us"], check=True)
 

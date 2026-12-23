@@ -13,6 +13,7 @@ Each function below gives, for each call, what it asks for, None where the call 
 where it got no answer in time.
 """
 
+import os
 import time
 from collections.abc import Sequence
 
@@ -61,18 +62,21 @@ def _bus() -> Gio.DBusConnection | None:
 	if _connection is not None and not _connection.is_closed():
 		return _connection
 	try:
-		session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-		(address,) = session.call_sync(
-			LAUNCHER,
-			LAUNCHER_PATH,
-			LAUNCHER,
-			"GetAddress",
-			None,
-			GLib.VariantType("(s)"),
-			Gio.DBusCallFlags.NONE,
-			CALL_TIMEOUT_MS,
-			None,
-		).unpack()
+		# Object paths and unique names must be resolved on the same bus as libatspi.
+		address = os.environ.get("AT_SPI_BUS_ADDRESS")
+		if not address:
+			session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+			(address,) = session.call_sync(
+				LAUNCHER,
+				LAUNCHER_PATH,
+				LAUNCHER,
+				"GetAddress",
+				None,
+				GLib.VariantType("(s)"),
+				Gio.DBusCallFlags.NONE,
+				CALL_TIMEOUT_MS,
+				None,
+			).unpack()
 		_connection = Gio.DBusConnection.new_for_address_sync(
 			address,
 			Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,

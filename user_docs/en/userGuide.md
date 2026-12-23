@@ -1753,9 +1753,11 @@ For example, if you move the browse mode cursor to a graphic, recognition will r
 However, you may wish to use object navigation directly to, for example, recognize the content of an entire application window.
 
 Once recognition is complete, the result will be presented in a document similar to browse mode, allowing you to read the information with cursor keys, etc.
-Pressing enter or space will activate (normally click) the text at the cursor if possible.
+On X11, pressing enter or space will activate (normally click) the text at the cursor if possible.
+Activation of recognized text is not currently supported on Wayland.
 Pressing escape dismisses the recognition result.
-Pressing `NVDA+f5` refreshes the recognition result.
+On X11, pressing `NVDA+f5` refreshes the recognition result.
+On Wayland, dismiss the result and start recognition again to refresh it.
 
 ### Tesseract OCR {#Win10Ocr}
 
@@ -1766,18 +1768,47 @@ Tesseract is not part of NVDA: install it with your distribution's package manag
 You can set the language to use for text recognition in the [Tesseract OCR category](#Win10OcrSettings) of the [NVDA Settings](#NVDASettings) dialog.
 Additional languages are separate packages, such as `tesseract-langpack-fra` on Fedora or `tesseract-ocr-fra` on Debian and Ubuntu for French.
 
-When you want to monitor constantly changing content, such as when watching a video with subtitles, you can optionally enable automatic refresh of the recognized content.
+On X11, when you want to monitor constantly changing content, such as when watching a video with subtitles, you can optionally enable automatic refresh of the recognized content.
 This can also be done in the [Tesseract OCR category](#Win10OcrSettings) of the [NVDA Settings](#NVDASettings) dialog.
 
 Recognition reads what is on the screen, so the content must be visible and not covered by another window.
-It is only available in X11 sessions, and can be used while [Screen Curtain](#VisionScreenCurtain) is enabled.
+On X11, recognition can be used while [Screen Curtain](#VisionScreenCurtain) is enabled.
+On Wayland, navigator object and foreground window recognition require KDE Plasma's KWin compositor.
+Desktop recognition uses the ScreenCast desktop portal and requires a compatible portal backend, PipeWire, GStreamer, the Gst and GstVideo introspection bindings, and the pipewiresrc, videoconvert and appsink GStreamer elements.
+These additional dependencies are optional and are not required for X11 or KWin window recognition.
+Wayland recognition is unavailable while the session is locked.
 On screens whose contents are scaled up, such as with `GDK_SCALE=2`, the area that is recognized may not be the one of the navigator object.
 
 If Tesseract is not installed, or has no language data, NVDA says so when you press the recognition command, and the Tesseract OCR category of the settings dialog says so too.
 
 <!-- KC:beginInclude -->
 To recognize the text in the current navigator object using Tesseract OCR, press NVDA+r.
+On KDE Plasma Wayland, press NVDA+shift+r to recognize the foreground window.
+On Wayland, press NVDA+control+shift+r to recognize the desktop using the ScreenCast portal.
 <!-- KC:endInclude -->
+
+#### Desktop recognition on Wayland
+
+When you start desktop recognition, the desktop portal may ask you to select and share one or more monitors.
+Select the monitors you want to recognize and approve the request.
+Linda captures the selected content, closes the capture session and presents the recognized text.
+Linda does not save portal authorization tokens or request persistent permission.
+
+To decline recognition, cancel or deny the portal request.
+You can also repeat the recognition command while recognition is pending to request cancellation.
+A denied or cancelled portal request does not produce a recognition result.
+
+If the required GStreamer components are missing, Linda announces the missing capture dependencies.
+On some Wayland desktops, including Sway with the wlroots portal, a still screen can delay the first image.
+If Linda says the portal did not send an image, press NVDA+control+shift+r to try again.
+You may need to approve sharing again.
+
+Automatic refresh, manual refresh and activation of recognized text are not supported on Wayland.
+The existing recognition language and automatically say all settings apply to Wayland recognition.
+
+KWin window recognition requires a visible navigator object within the foreground window.
+Linda rejects captures when it cannot validate the target window.
+If window recognition is unavailable, try desktop recognition instead.
 
 ## Application Specific Features {#ApplicationSpecificFeatures}
 
@@ -4126,7 +4157,8 @@ To cycle through available languages from anywhere, please assign a custom gestu
 
 ##### Periodically refresh recognized content {#Win10OcrSettingsAutoRefresh}
 
-When this checkbox is enabled, NVDA will automatically refresh the recognized content when a recognition result has focus.
+On X11, when this checkbox is enabled, NVDA will automatically refresh the recognized content when a recognition result has focus.
+This option does not apply to Wayland recognition.
 This can be very useful when you want to monitor constantly changing content, such as when watching a video with subtitles.
 The refresh takes place every one and a half seconds.
 This option is disabled by default.

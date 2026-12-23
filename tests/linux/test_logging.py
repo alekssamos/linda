@@ -10,6 +10,56 @@ from pathlib import Path
 import harness
 
 
+def test_gestureDetailsStayOutOfInputHelpAndScriptErrors(tmp_path: Path):
+	code = """
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import eventHandler  # noqa: F401
+import api
+import inputCore
+import scriptHandler
+from logHandler import log
+
+manager = object.__new__(inputCore.InputManager)
+manager._captureFunc = lambda gesture: False
+manager.lastModifierWasInSayAll = False
+gesture = SimpleNamespace(
+	identifiers=("kb(desktop):privateMarker",),
+	displayName="privateMarker",
+	inputHelpCharacter=None,
+	script=None,
+	isModifier=False,
+	wasInSayAll=False,
+	shouldPreventSystemIdle=False,
+	speechEffectWhenExecuted=None,
+	SPEECHEFFECT_CANCEL=1,
+	SPEECHEFFECT_PAUSE=2,
+	SPEECHEFFECT_RESUME=3,
+)
+api.getFocusObject = lambda: SimpleNamespace(sleepMode=False, SLEEP_FULL=2)
+inputCore.sayAll.SayAllHandler = SimpleNamespace(isRunning=lambda: False)
+
+def broken(gesture):
+	raise RuntimeError("script failed")
+
+with (
+	patch.object(log, "isEnabledFor", return_value=True),
+	patch.object(log, "io") as io,
+	patch.object(log, "info") as info,
+	patch.object(log, "exception") as error,
+):
+	manager.executeGesture(gesture)
+	manager._handleInputHelp(gesture, onlyLog=True)
+	scriptHandler.executeScript(broken, gesture)
+	error.assert_called_once()
+	result = ["privateMarker" in str(method.call_args_list) for method in (io, info, error)]
+"""
+	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
+	done.assertClean()
+	assert done.value == [False, False, False]
+
+
 def startLog(logFileName: Path | None, debugLogging: bool = True) -> str:
 	"""Code that starts NVDA's log the way nvda.pyw does, with -f when logFileName is given."""
 	return f"""
@@ -275,6 +325,36 @@ def test_logFilesAreTheUsersAlone(tmp_path: Path):
 	assert mode(chosen / "nvda_crash.log") == 0o600
 	# A file that exists keeps the mode it was given.
 	assert mode(chosen / "shared.log") == 0o644
+
+
+def test_missingOrEmptyLogKeepsTheLastUsefulRun(tmp_path: Path):
+	log = tmp_path / "nvda.log"
+	backup = tmp_path / "nvda-old.log"
+	backup.write_text("last useful run\n")
+	for empty in (False, True):
+		if empty:
+			log.write_text("")
+		done = harness.runChild(tmp_path, startLog(log))
+		done.assertClean()
+		assert log.is_file()
+		assert backup.read_text() == "last useful run\n"
+
+
+def test_failedRotationAppendsToThePreviousLog(tmp_path: Path):
+	log = tmp_path / "nvda.log"
+	log.write_text("last useful run\n")
+	(tmp_path / "nvda-old.log").mkdir()
+	done = harness.runChild(
+		tmp_path,
+		startLog(log)
+		+ """
+		log.info("new session")
+		result = logText()
+		""",
+	)
+	done.assertClean()
+	assert done.value.startswith("last useful run\n")
+	assert "new session" in done.value
 
 
 def test_logFileOptionAndRedirection(tmp_path: Path):

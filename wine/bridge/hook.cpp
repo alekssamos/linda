@@ -373,7 +373,7 @@ static HRESULT WINAPI My_UiaRaiseNotificationEvent(
 	BSTR activityId
 ) {
 	(void)activityId;
-	if (get_sink_hwnd()) {
+	if (displayString && get_sink_hwnd()) {
 		linda_hook_uia_msg_t msg;
 		memset(&msg, 0, sizeof(msg));
 		msg.event_kind = LINDA_UIA_EV_AUTOMATION;
@@ -385,7 +385,7 @@ static HRESULT WINAPI My_UiaRaiseNotificationEvent(
 		msg.has_num = 1;
 		msg.num_val = (double)notificationKind;
 		bool is_pw = fill_provider_basic(pProvider, &msg);
-		if (displayString && displayString[0]) {
+		if (displayString[0]) {
 			wcsncpy(msg.str_val, displayString, 511);
 			msg.str_val[511] = L'\0';
 			if (is_pw) {
