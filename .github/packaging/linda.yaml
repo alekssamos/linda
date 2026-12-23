@@ -66,6 +66,9 @@ overrides:
       - libxkbcommon0
       - libx11-6
       - libwayland-client0
+      # The key capture helper links libevdev and libdbus directly.
+      - libevdev2
+      - libdbus-1-3t64 | libdbus-1-3
       # wxGTK's GTK port links these: X session management, XTest, the XF86 video-mode
       # extension, the notification daemon and SDL2's joystick support.
       - libsm6
@@ -99,6 +102,9 @@ overrides:
       - libxkbcommon
       - libX11
       - libwayland-client
+      # The key capture helper links libevdev and libdbus directly.
+      - libevdev
+      - dbus-libs
       # What wxGTK's GTK port links beyond GTK itself.
       - libSM
       - libXtst

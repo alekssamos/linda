@@ -138,14 +138,6 @@ uv pip install --python "$python" --no-progress "wxPython==4.3.2"
 "$python" -c 'import wx; print("wxPython", wx.version())' ||
 	fail "wxPython 4.3.2 was built but does not import"
 
-# bindgen, which the PipeWire bindings use, looks for libclang where the distribution keeps it.
-if [ -z "${LIBCLANG_PATH:-}" ]; then
-	libclang="$(find /usr/lib /usr/lib64 -maxdepth 4 -name 'libclang.so' 2>/dev/null | head -n 1 || true)"
-	if [ -n "$libclang" ]; then
-		export LIBCLANG_PATH="$(dirname "$libclang")"
-	fi
-fi
-
 step "eSpeak NG"
 # The fork NVDA pins, built as NVDA builds it (nix/espeak-ng.nix): sonic linked in statically, Klatt
 # and speechPlayer on, and no audio output of its own, so the library holds no code that could open
@@ -227,7 +219,7 @@ LD_LIBRARY_PATH="$louis_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 step "MathCATForC 0.7.2"
 # The C interface and its matching rules are one runtime, built as packaging/mathcat/README.md says:
 # the upstream archive at the revision source.json pins, the catch-panics patch and the locked crate
-# that carries the rules, independent of the engine's Cargo workspace.
+# that carries the rules, a runtime of its own beside Linda's native build.
 mathcat_prefix="$pkgdir/mathcat"
 mathcat_rev=d6b7ecce8e83ea11775fb1cc3c92b386de1957cb
 mathcat_sha256=2849c4a21312ac8e84401a33334a2ae077557d19f48e54b764cc32eed2689be9
@@ -382,15 +374,9 @@ if [ -n "${LINDA_PREBUILT_WINE:-}" ]; then
 	[ -d "$LINDA_PREBUILT_WINE/bin" ] || fail "$LINDA_PREBUILT_WINE holds no bin directory"
 	prebuilt_wine=("-Dprebuilt_wine=$LINDA_PREBUILT_WINE")
 fi
-# The Rust crates come from a vendor directory: tools/cargo-libraries builds offline, and a fresh
-# rustup has no cache to build from.
-rust_vendor="$work/cargo-vendor"
-step "Rust crates"
-cargo vendor --locked --manifest-path engine/Cargo.toml "$rust_vendor"
 meson setup "$builddir" \
 	--prefix="$prefix" \
 	-Dpython="$python" \
-	-Dcargo_vendor_dir="$rust_vendor" \
 	--buildtype=release \
 	-Dcldr_data="$cldr" \
 	-Dkeyd_service=true \
