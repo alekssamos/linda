@@ -156,6 +156,28 @@ def main() -> int:
 
 	print("liblouis", louis.version())
 
+	# MathCATForC, the runtime the math speech, braille and navigation open: its library and the
+	# matching rules are named by the installation, and the interface loads them the way the
+	# program does.
+	mathcat_library = installSettings.get("LINDA_MATHCAT_LIB")
+	mathcat_data = installSettings.get("LINDA_MATHCAT_DIR")
+	if not mathcat_library or not mathcat_data:
+		problems.append("the installation names no MathCAT runtime")
+	else:
+		mathcat_library = staged(arguments.root, mathcat_library)
+		mathcat_data = staged(arguments.root, mathcat_data)
+		if not os.path.isfile(mathcat_library):
+			problems.append(f"{mathcat_library} is missing")
+		elif not os.path.isfile(os.path.join(mathcat_data, "Rules", "prefs.yaml")):
+			problems.append(f"{mathcat_data} holds no MathCAT rules")
+		else:
+			os.environ["LINDA_MATHCAT_LIB"] = mathcat_library
+			os.environ["LINDA_MATHCAT_DIR"] = mathcat_data
+			import libmathcat_py
+
+			libmathcat_py.SetRulesDir(os.path.join(mathcat_data, "Rules"))
+			print("MathCATForC", libmathcat_py.GetVersion())
+
 	# ICU, whose two libraries the program loads from its own directory.
 	lib_dir = installSettings.get("LINDA_ICU_LIB_DIR")
 	major = installSettings.get("LINDA_ICU_VERSION_MAJOR")

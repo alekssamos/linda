@@ -11,8 +11,8 @@
 #
 # Everything whose version the program's behaviour depends on travels inside the package: CPython
 # 3.13 from python-build-standalone, the Python packages (wxPython 4.3.2, PyGObject, the rest),
-# eSpeak NG with its data, liblouis with its tables, ICU, and BRLTTY's BrlAPI client with its
-# Python binding. What stays the system's is what
+# eSpeak NG with its data, liblouis with its tables, MathCATForC with its rules, ICU, and BRLTTY's
+# BrlAPI client with its Python binding. What stays the system's is what
 # cannot sensibly leave it: GTK and its typelibs, AT-SPI, the PipeWire client, X11 and Wayland,
 # libstdc++. So the package does not care which Python, ICU or liblouis its distribution has, or
 # whether it has them at all, and one build serves every distribution whose glibc is 2.36 or newer.
@@ -224,6 +224,36 @@ LD_LIBRARY_PATH="$louis_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 	"$python" -c 'import louis; assert hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_freeTableInfo")' ||
 	fail "the louis binding lacks getTableInfo"
 
+step "MathCATForC 0.7.2"
+# The C interface and its matching rules are one runtime, built as packaging/mathcat/README.md says:
+# the upstream archive at the revision source.json pins, the catch-panics patch and the locked crate
+# that carries the rules, independent of the engine's Cargo workspace.
+mathcat_prefix="$pkgdir/mathcat"
+mathcat_rev=d6b7ecce8e83ea11775fb1cc3c92b386de1957cb
+mathcat_sha256=2849c4a21312ac8e84401a33334a2ae077557d19f48e54b764cc32eed2689be9
+rm -rf "$work/mathcat" "$work/mathcat.tar.gz" "$mathcat_prefix"
+mkdir -p "$work/mathcat"
+curl -fsSL -o "$work/mathcat.tar.gz" \
+	"https://codeload.github.com/daisy/MathCATForC/tar.gz/$mathcat_rev"
+echo "${mathcat_sha256}  $work/mathcat.tar.gz" | sha256sum -c -
+tar -xzf "$work/mathcat.tar.gz" -C "$work/mathcat" --strip-components=1
+patch -p1 -d "$work/mathcat" <packaging/mathcat/catch-panics.patch
+cp packaging/mathcat/Cargo.lock "$work/mathcat/Cargo.lock"
+(
+	cd "$work/mathcat"
+	mkdir -p .cargo
+	cargo vendor --locked --versioned-dirs vendor >.cargo/config.toml
+	cargo build --frozen --release
+)
+sh packaging/mathcat/install.sh \
+	"$work/mathcat/target/release/liblibmathcat_c.so" \
+	"$work/mathcat/vendor/mathcat-0.7.2" \
+	"$mathcat_prefix/lib" "$mathcat_prefix/share"
+mathcat_library="$mathcat_prefix/lib/libmathcat_c.so.0.7.2"
+mathcat_data="$mathcat_prefix/share/mathcat"
+test -f "$mathcat_library" || fail "the MathCATForC build installed no libmathcat_c.so.0.7.2"
+test -s "$mathcat_data/Rules/prefs.yaml" || fail "$mathcat_data holds no MathCAT rules"
+
 step "ICU"
 # The program loads libicuuc and libicui18n by name from a directory it is told; a distribution's
 # ICU changes its soname with every release, so the build carries its own, data library included.
@@ -361,6 +391,8 @@ meson setup "$builddir" \
 	-Dcldr_data="$cldr" \
 	-Dkeyd_service=true \
 	-Dlouis_tables="$louis_tables" \
+	-Dmathcat_library="$mathcat_library" \
+	-Dmathcat_data="$mathcat_data" \
 	-Despeak_library="$espeak_lib" \
 	-Despeak_data="$espeak_data" \
 	-Dicu_lib_dir="$lib_dir" \
@@ -377,6 +409,7 @@ cp -a "$pythondir" "$staging$pkgdir/python"
 cp -a "$venv" "$staging$pkgdir/venv"
 cp -a "$espeak_dir" "$staging$pkgdir/espeak"
 cp -a "$louis_prefix" "$staging$pkgdir/liblouis"
+cp -a "$mathcat_prefix" "$staging$pkgdir/mathcat"
 cp -a "$lib_dir" "$staging$pkgdir/lib"
 # NVDA's Windows build writes this beside buildVersion.py; without it the program reports the
 # development version, since it runs from a folder that has no git checkout above it.
@@ -453,6 +486,9 @@ fi
 test -f "$staging$prefix/share/linda/linda.py" || missing "$staging$prefix/share/linda/linda.py"
 test -f "$staging$prefix/share/doc/linda/en/userGuide.html" ||
 	missing "$staging$prefix/share/doc/linda/en/userGuide.html"
+# The MathCATForC runtime the installation names, with the Rules beside it.
+test -f "$staging$mathcat_library" || missing "$staging$mathcat_library"
+test -s "$staging$mathcat_data/Rules/prefs.yaml" || missing "$staging$mathcat_data/Rules/prefs.yaml"
 # The libraries go where the distribution's libdir points, which on Debian is not /usr/lib.
 pkglib="$(dirname "$(find "$staging/usr" -name libpwsink.so -print -quit)")"
 [ "$pkglib" != . ] || missing "the native libraries, under $staging/usr"
