@@ -245,10 +245,14 @@ cp packaging/mathcat/Cargo.lock "$work/mathcat/Cargo.lock"
 	cargo vendor --locked --versioned-dirs vendor >.cargo/config.toml
 	cargo build --frozen --release
 )
-sh packaging/mathcat/install.sh \
-	"$work/mathcat/target/release/liblibmathcat_c.so" \
-	"$work/mathcat/vendor/mathcat-0.7.2" \
-	"$mathcat_prefix/lib" "$mathcat_prefix/share"
+(
+	# install.sh reads the upstream LICENSE from the source root it is run in.
+	cd "$work/mathcat"
+	sh "$root/packaging/mathcat/install.sh" \
+		target/release/liblibmathcat_c.so \
+		vendor/mathcat-0.7.2 \
+		"$mathcat_prefix/lib" "$mathcat_prefix/share"
+)
 mathcat_library="$mathcat_prefix/lib/libmathcat_c.so.0.7.2"
 mathcat_data="$mathcat_prefix/share/mathcat"
 test -f "$mathcat_library" || fail "the MathCATForC build installed no libmathcat_c.so.0.7.2"
