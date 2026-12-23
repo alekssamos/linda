@@ -63,7 +63,7 @@ def mathcatSources(destination: Path) -> None:
 
 
 def lindaSources(destination: Path, build: Path) -> None:
-	"""Ship Meson's prebuilt documentation and Cargo's locked crates for the offline worker."""
+	"""Ship Linda's sources and the translated guides built by Meson."""
 	commit = subprocess.check_output(["git", "log", "-1", "--format=%ct %h"], cwd=ROOT, text=True)
 	timestamp, revision = commit.split()
 	subprocess.run(["meson", "dist", "-C", build, "--no-tests", "--formats", "gztar"], check=True)
@@ -74,7 +74,6 @@ def lindaSources(destination: Path, build: Path) -> None:
 	template = (HERE / "linda.spec.in").read_text(encoding="utf-8")
 	spec = template.replace("@VERSION@", version).replace("@SNAPSHOT@", snapshot(int(timestamp), revision))
 	(destination / "linda.spec").write_text(spec, encoding="utf-8")
-	vendorCrates(destination, ROOT / "engine/Cargo.toml")
 
 
 def vendorCrates(destination: Path, manifest: Path) -> None:

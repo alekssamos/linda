@@ -1,4 +1,4 @@
-"""Validate the GDM installation using the distribution Python before starting Linda's Python."""
+"""Validate the greeter installation using the distribution Python before starting Linda's Python."""
 
 import ctypes
 from functools import cache
@@ -103,12 +103,29 @@ def _watchParent(pid: int) -> None:
 
 def main() -> None:
 	mode = sys.argv[1:]
-	reader = len(mode) == 2 and mode[0] == "--reader" and mode[1].isascii() and mode[1].isdigit()
-	if not reader and mode not in ([], ["--verify"], ["--verify-layout"], ["--enable"], ["--disable"]):
+	watch = len(mode) == 2 and mode[1].isascii() and mode[1].isdigit()
+	reader = watch and mode[0] == "--reader"
+	lightdm = watch and mode[0] == "--lightdm-reader"
+	sessionReader = lightdm or mode == ["--session-greeter"]
+	if sessionReader and (
+		not os.getuid() or not os.geteuid() or os.environ.get("XDG_SESSION_CLASS") != "greeter"
+	):
 		sys.exit(2)
+	adminModes = (["--verify"], ["--verify-layout"], ["--enable"], ["--disable"])
+	if mode and not (reader or sessionReader) and mode not in adminModes:
+		sys.exit(2)
+	# Only the GDM supervisor and its child use the machine-wide GDM preference.
 	launching = reader or not mode
 	try:
-		if reader:
+		if lightdm:
+			# Only the greeter should keep the connection to the display manager.
+			# Its wrapper starts us before exec, so we inherit the same descriptors.
+			os.closerange(3, max(map(int, os.listdir("/proc/self/fd"))) + 1)
+			flag = Path("/etc/lightdm/lightdm.conf.d/50-linda.conf")
+			if not flag.is_file():
+				return
+			_pathChecker()(flag)
+		if reader or lightdm:
 			_watchParent(int(mode[1]))
 		if mode in (["--enable"], ["--disable"]) and os.geteuid() != 0:
 			sys.exit(2)
@@ -128,7 +145,7 @@ def main() -> None:
 			FLAG.touch(mode=0o644, exist_ok=True)
 			return
 	except (OSError, ValueError, RecursionError) as error:
-		sys.exit(f"Linda GDM: {error}")
+		sys.exit(f"Linda greeter: {error}")
 
 	# Avoid user site hooks, .pth execution and inherited module/loader overrides.
 	allowed = {
@@ -139,9 +156,9 @@ def main() -> None:
 	environment = {k: v for k, v in os.environ.items() if k in allowed or k.startswith("LC_")}
 	environment["PATH"] = "/usr/bin:/bin"
 	environment["XDG_DATA_DIRS"] = "/usr/share"
-	if reader:
+	if reader or sessionReader:
 		command = "import linda; linda.main()"
-		arguments = ["--gdm-greeter"]
+		arguments = ["--session-greeter"] if sessionReader else ["--gdm-greeter"]
 	else:
 		command = "from linuxPlatform.gdmSupervisor import main; main()"
 		arguments = []

@@ -65,7 +65,13 @@ endif
 # renderer; and the engine's key capture helper.
 prebuilt = get_option('prebuilt_libraries')
 native_targets = []
-if not get_option('program') and prebuilt == '' and get_option('prebuilt_helpers') != ''
+if get_option('keyd_only')
+  if get_option('program') or prebuilt != '' or get_option('prebuilt_helpers') != ''
+    error('Use -Dkeyd_only=true with -Dprogram=false and no prebuilt binaries')
+  endif
+  add_languages('cpp', native: false, required: true)
+  subdir('engine/keyd')
+elif not get_option('program') and prebuilt == '' and get_option('prebuilt_helpers') != ''
   # Standalone keyd packages have no screen reader libraries.
   install_data(get_option('prebuilt_helpers') / helper, install_dir: pkglibexecdir,
     install_mode: 'rwxr-xr-x', install_tag: 'keyd')
@@ -84,9 +90,11 @@ elif prebuilt != ''
   install_data(keyd_path, install_dir: pkglibexecdir, install_mode: 'rwxr-xr-x', install_tag: 'keyd')
 else
   add_languages('cpp', native: false, required: true)
-  dependency('libpipewire-0.3')
-  cargo = find_program('cargo')
-  subdir('engine')
+  subdir('engine/pwsink')
+  subdir('engine/keyd')
+  subdir('engine/mirror')
+  subdir('engine/vbufengine')
+  subdir('engine/bench')
 
   # Virtual buffer storage with the C interface in engine/vbuf. compat/ comes first on the
   # include path, so that its log.h stands in for common/log.h.
@@ -108,38 +116,8 @@ else
     install_dir: pkglibdir,
   )
 
-  vendor = get_option('cargo_vendor_dir')
-  vendor_args = vendor == '' ? [] : ['--vendor-dir', vendor]
-  cargo_target = meson.current_build_dir() / 'cargo-target'
-  engine = custom_target('engine',
-    output: ['libpwsink.so', 'libbre_vbuf.so', helper],
-    command: [python, src / 'tools' / 'cargo-libraries', vendor_args, cargo, cargo_target, '@OUTDIR@'],
-    console: true,
-    depend_files: cargo_sources,
-    build_by_default: true,
-    install: true,
-    install_dir: [pkglibdir, pkglibdir, pkglibexecdir],
-    install_tag: ['runtime', 'runtime', 'keyd'],
-    install_mode: 'rwxr-xr-x',
-  )
-  native_targets = [vbuf, engine]
-  keyd_path = engine[2].full_path()
-  test('engine core', python,
-    args: [src / 'tools' / 'cargo-libraries', '--test', vendor_args, cargo.full_path(), cargo_target],
-    suite: 'engine',
-    timeout: 1800,
-  )
-  pwmon = custom_target('pwmon',
-    output: 'pwmon',
-    command: [
-      python, src / 'tools' / 'cargo-libraries',
-      '--pwmon', vendor_args, cargo, cargo_target, '@OUTDIR@',
-    ],
-    console: true,
-    depend_files: cargo_sources,
-    depends: engine,
-    build_by_default: get_option('program') and fs.is_file(src / 'tests/linux/rig'),
-  )
+  native_targets = [vbuf, pwsink, keyd, vbuf_engine]
+  keyd_path = keyd.full_path()
 endif
 
 wine_dir = pkglibdir / 'wine'
@@ -408,6 +386,16 @@ mathcat.SetRulesDir(sys.argv[3])
     gdm_dir = '/usr/lib/linda-gdm'
     gdm_helper = gdm_dir / 'linda-set-gdm-autostart'
     user_units = '/usr/lib/systemd/user'
+    install_data(
+      'linux/plasmalogin/linda-plasma.service',
+      'linux/plasmalogin/linda-plasma-orca.service',
+      install_dir: user_units,
+      install_tag: 'runtime',
+    )
+    install_data('linux/plasmalogin/50-linda.conf',
+      install_dir: user_units / 'plasma-login-wayland.target.d',
+      install_tag: 'runtime',
+    )
     install_data('linux/gdm/linda-gdm.service', install_dir: user_units, install_tag: 'runtime')
     install_data('linux/gdm/linda-gdm.desktop',
       install_dir: '/usr/share/gdm/greeter/autostart', install_tag: 'runtime',
@@ -415,6 +403,11 @@ mathcat.SetRulesDir(sys.argv[3])
     install_data('linux/gdm/50-linda.conf',
       install_dir: user_units / 'gnome-session@gnome-login.target.d',
       install_tag: 'runtime',
+    )
+    # LightDM caches the wrapper path. Administrators copy these templates into
+    # /etc so an already running display manager still has a wrapper after removal.
+    install_data('linux/lightdm/50-linda.conf', 'linux/lightdm/linda-lightdm',
+      install_dir: gdm_dir / 'lightdm', install_tag: 'runtime',
     )
     install_data('linux/gdm/linda-set-gdm-autostart',
       install_dir: gdm_dir,
@@ -579,8 +572,8 @@ mathcat.SetRulesDir(sys.argv[3])
   # exports them for its own build, which would otherwise be loaded in place of this one.
   lib_dir = prebuilt == '' ? meson.current_build_dir() : prebuilt
   build_env.set('LINDA_VBUF_LIB', lib_dir / 'libnvdaVbuf.so')
-  build_env.set('LINDA_VBUF_ENGINE', lib_dir / 'libbre_vbuf.so')
-  build_env.set('LINDA_PWSINK_LIB', lib_dir / 'libpwsink.so')
+  build_env.set('LINDA_VBUF_ENGINE', prebuilt == '' ? vbuf_engine.full_path() : lib_dir / 'libbre_vbuf.so')
+  build_env.set('LINDA_PWSINK_LIB', prebuilt == '' ? pwsink.full_path() : lib_dir / 'libpwsink.so')
   if private_modules != ''
     build_env.set('LINDA_PRIVATE_MODULES_DIR', private_modules)
   endif
@@ -589,6 +582,7 @@ mathcat.SetRulesDir(sys.argv[3])
   endif
   if prebuilt == ''
     build_env.set('LINDA_PWMON', pwmon.full_path())
+    build_env.set('LINDA_BENCH_BIN', bench.full_path())
   endif
   python_bin = fs.parent(python.full_path())
   build_env.prepend('PATH', [dev_bin_dir, python_bin])
@@ -646,7 +640,7 @@ endif
 ruff = find_program('ruff', required: false)
 if ruff.found()
   # As the dev shell checks the tree, with the scripts in tools/, which have no .py suffix.
-  tools = ['tools/build-artifacts', 'tools/cargo-libraries', 'tools/install-tree']
+  tools = ['tools/build-artifacts', 'tools/install-tree']
   if fs.is_file(src / 'tests/linux/rig-build-mounts')
     tools += ['tests/linux/rig-build-mounts']
   endif

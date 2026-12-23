@@ -999,7 +999,7 @@ class AtSpi(NVDAObject):
 
 		# GNOME can expose a revealed password as ordinary editable text.
 		if self.atspiRole == "password text" or (
-			session.isGdmGreeter() and (role == Role.EDITABLETEXT or "editable" in raw)
+			session.isRestrictedGreeter() and (role == Role.EDITABLETEXT or "editable" in raw)
 		):
 			states.add(State.PROTECTED)
 		if role == Role.EDITABLETEXT and self.atspiRole == "text" and "editable" not in raw:

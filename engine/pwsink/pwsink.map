@@ -1,0 +1,4 @@
+{
+	global: pwsink_*;
+	local: *;
+};

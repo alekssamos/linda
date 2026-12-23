@@ -1,6 +1,6 @@
 """A stand-in for linda-keyd, for tests in the rig, which has no input devices.
 
-It speaks the helper's protocol, as engine/crates/keyd/src/protocol.rs gives it, on a socket of its
+It speaks the helper's protocol, as engine/keyd/protocol.hpp gives it, on a socket of its
 own, and is the keyboard as well: a test presses keys on it as a person would on a real one. While
 its client has it capture, each key goes to the client and in line, and what the client passes, or
 does not answer in time, goes on to the X display on the display's own keyboard device, which stands
@@ -76,7 +76,7 @@ SYSRQ = 99
 ALTS = frozenset((56, 100))
 #: Backspace, Escape and Enter.
 CHORD = frozenset((14, 1, 28))
-#: The helper's MODIFIERS (engine/crates/keyd/src/keys.rs): the Controls, Shifts, Alts, Metas and Caps
+#: The helper's MODIFIERS (engine/keyd/keys.hpp): the Controls, Shifts, Alts, Metas and Caps
 #: Lock, whose releases keep their place in line.
 MODIFIERS = frozenset((29, 42, 54, 56, 97, 100, 125, 126, 58))
 #: The helper's READER_MODIFIERS: Insert and the numpad's Insert.
@@ -150,7 +150,7 @@ def code(name: str) -> int:
 
 
 def isVirtualKey(evdev: int) -> bool:
-	"""Whether the virtual keyboard can send the code, as protocol.rs's is_virtual_key has it."""
+	"""Whether the virtual keyboard can send the code, as keys.hpp's isVirtualKey has it."""
 	return 1 <= evdev <= 0xFF or 0x160 <= evdev <= 0x21F or 0x224 <= evdev <= 0x2BF or 0x2E8 <= evdev <= 0x2FF
 
 

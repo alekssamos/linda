@@ -4,8 +4,8 @@
 # PAGE is normal, large or mutation. Each run starts Firefox afresh, waits for
 # the page to load as seen over AT-SPI, runs the bench and writes one JSON file
 # into OUTDIR. Build the bench first, outside the rig: nix build .#linda-bench.
-# BENCH_BIN names another binary, such as one cargo built in engine/; without
-# it, the flake's is used once built, and otherwise engine/target/release's.
+# BENCH_BIN selects another binary. Otherwise meson devenv or the Nix shell
+# supplies LINDA_BENCH_BIN, with a fallback to the default Meson build.
 # BENCH_METHODS, a comma-separated list of method labels such as walk-64 or
 # getitems, limits a fetch run to those methods; none measures only the first
 # load. BENCH_WAIT=warm walks the document before the bench activates the
@@ -36,7 +36,7 @@ if [ -n "${BENCH_BIN:-}" ]; then
 elif [ -x "${LINDA_BENCH_BIN:-}" ]; then
 	bench=$LINDA_BENCH_BIN
 else
-	bench=$root/engine/target/release/linda-bench
+	bench=$root/build/engine/bench/linda-bench
 fi
 if [ ! -x "$bench" ]; then
 	echo "bench: $bench is missing; build the bench outside the rig with: nix build $root#linda-bench" >&2

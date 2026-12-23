@@ -1,4 +1,4 @@
-"""The two Python clients of linda-keyd held to engine/crates/keyd/src/protocol.rs, which is the whole
+"""The two Python clients of linda-keyd held to engine/keyd/protocol.hpp, which is the whole
 of the protocol: every message's struct format and number, and every constant both sides name, as
 that file gives them, and HELLO as Linda sends it today. Run under the rig:
 
@@ -20,14 +20,14 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-PROTOCOL = ROOT / "engine" / "crates" / "keyd" / "src" / "protocol.rs"
+PROTOCOL = ROOT / "engine" / "keyd" / "protocol.hpp"
 CLIENT = ROOT / "source" / "linuxPlatform" / "keys" / "keydClient.py"
 GUEST_CLIENT = ROOT / "tests" / "linux" / "vm" / "guest" / "keydClient.py"
 
 #: HELLO for version 1 asking for FEATURE_WAIT alone, as Linda has sent it since the feature came.
 TODAYS_HELLO = bytes([0x01, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00])
 
-#: The names both protocol.rs and the product client give a number.
+#: The names both protocol.hpp and the product client give a number.
 SHARED_NAMES = (
 	"PROTOCOL_VERSION",
 	"MAX_MESSAGE",
@@ -85,9 +85,9 @@ SHARED_NAMES = (
 )
 
 
-def rustConstants() -> dict[str, int]:
+def helperConstants() -> dict[str, int]:
 	found = {}
-	pattern = r"^pub const (\w+): (?:u8|u16|u32|usize) = (0x[0-9A-Fa-f]+|\d+)(?: << (\d+))?;$"
+	pattern = r"^constexpr (?:uint8_t|uint16_t|uint32_t|size_t) (\w+) = (0x[0-9A-Fa-f]+|\d+)(?: << (\d+))?;$"
 	for name, value, shift in re.findall(pattern, PROTOCOL.read_text(), re.MULTILINE):
 		found[name] = int(value, 0) << int(shift or 0)
 	return found
@@ -101,7 +101,7 @@ def documentedLayouts() -> dict[str, str]:
 		if line.startswith("///"):
 			docs.append(line)
 			continue
-		match = re.match(r"pub const (\w+): u8 = 0x[0-9A-Fa-f]+;", line)
+		match = re.match(r"constexpr uint8_t (\w+) = 0x[0-9A-Fa-f]+;", line)
 		if match and docs:
 			layout = re.match(r"/// `(<\w+)`", docs[0])
 			if layout:
@@ -179,30 +179,30 @@ def test_everyMessageHasItsDocumentedLayout(client: types.ModuleType):
 
 
 def test_bothClientsNumberThingsAsTheHelperDoes(client: types.ModuleType, guest: types.ModuleType):
-	rust = rustConstants()
+	helper = helperConstants()
 	for name in SHARED_NAMES:
-		assert getattr(client, name) == rust[name], name
+		assert getattr(client, name) == helper[name], name
 		if hasattr(guest, name):
-			assert getattr(guest, name) == rust[name], name
+			assert getattr(guest, name) == helper[name], name
 	# The VM client sends TYPE and decodes replies, but leaves feature negotiation to its caller.
 	for name in ("TYPE", "TYPED", "VIRTUAL", "CONTROLLER_INPUT"):
 		assert hasattr(guest, name), name
-	assert rust["TYPED_WAITING_LIMIT"] == 64
-	assert (rust["TYPED_PER_SECOND"], rust["TYPED_BURST"]) == (100, 200)
-	assert guest.TYPE_MODES == {"decide": rust["TYPE_DECIDE"], "inject": rust["TYPE_INJECT"]}
-	outcomes = {name: value for name, value in rust.items() if name.startswith("TYPED_") and value < 8}
+	assert helper["TYPED_WAITING_LIMIT"] == 64
+	assert (helper["TYPED_PER_SECOND"], helper["TYPED_BURST"]) == (100, 200)
+	assert guest.TYPE_MODES == {"decide": helper["TYPE_DECIDE"], "inject": helper["TYPE_INJECT"]}
+	outcomes = {name: value for name, value in helper.items() if name.startswith("TYPED_") and value < 8}
 	assert {f"TYPED_{name}": value for value, name in guest.TYPED_OUTCOMES.items()} == outcomes
-	statuses = {name: value for name, value in rust.items() if name.startswith("VIRTUAL_") and value < 4}
+	statuses = {name: value for name, value in helper.items() if name.startswith("VIRTUAL_") and value < 4}
 	assert {f"VIRTUAL_{name}": value for value, name in guest.VIRTUAL_STATUSES.items()} == statuses
 	assert guest.CONTROLLER_KINDS == {
-		rust["CONTROLLER_KIND_BUTTON"]: "BUTTON",
-		rust["CONTROLLER_KIND_AXIS"]: "AXIS",
+		helper["CONTROLLER_KIND_BUTTON"]: "BUTTON",
+		helper["CONTROLLER_KIND_AXIS"]: "AXIS",
 	}
 	assert set(client.TYPED_NAMES) == set(outcomes.values())
 	# The helper grants FEATURE_WAIT, FEATURE_TYPING, FEATURE_LATE_PASS, FEATURE_VIRTUAL_SEEN,
 	# and FEATURE_CONTROLLER.
 	assert re.search(
-		r"^pub const FEATURES_KNOWN: u32 =\s+"
+		r"^constexpr uint32_t FEATURES_KNOWN =\s+"
 		r"FEATURE_WAIT \| FEATURE_TYPING \| FEATURE_LATE_PASS \| FEATURE_VIRTUAL_SEEN \| FEATURE_CONTROLLER;$",
 		PROTOCOL.read_text(),
 		re.MULTILINE,

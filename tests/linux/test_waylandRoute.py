@@ -46,7 +46,7 @@ NO_KEYBOARD = (
 	"pointing device. NVDA still reads the screen."
 )
 US_NOTICE = "NVDA cannot find this desktop's keyboard layout, so it reads keys as US English."
-#: GOODBYE's and DEVICE's numbers, as protocol.rs gives them.
+#: GOODBYE's and DEVICE's numbers, as protocol.hpp gives them.
 GOODBYE_NOT_IN_FRONT, GOODBYE_NOT_AUTHORIZED, GOODBYE_BUSY, GOODBYE_REPLACED = 2, 3, 4, 9
 DEVICE_BUSY, DEVICE_IGNORED = 3, 5
 

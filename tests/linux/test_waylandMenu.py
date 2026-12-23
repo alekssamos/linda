@@ -24,7 +24,10 @@ SETTLE = 0.4
 
 
 @pytest.fixture
-def session(tmp_path: Path) -> Iterator[WaylandSession]:
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[WaylandSession]:
+	# Keep the six standard Tools items on every architecture. The Plasma
+	# VM tests the installed menu, including Wine prefix setup when shipped.
+	monkeypatch.setenv("LINDA_WINE_BIN_DIR", "")
 	opened = WaylandSession(tmp_path / "session")
 	try:
 		yield opened

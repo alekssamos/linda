@@ -3,7 +3,7 @@
 # Installs nix-bin + bubblewrap via apt when needed, sets up an unprivileged bwrap
 # wrapper storing /nix under $HOME/.local/share/nix/root/nix (so the store persists
 # across idle VM sleep/wake when / resets while /home persists), enables hermetic
-# Nix sandboxing, and pre-fetches Cargo crates for offline engine/ builds.
+# Nix sandboxing.
 set -euo pipefail
 
 # Ensure non-interactive bash shells (via BASH_ENV) apply ~/.bashrc exports.
@@ -68,15 +68,4 @@ EOF
 			echo 'export PATH="$HOME/.local/bin:$PATH"' >>"$HOME/.bashrc"
 		export PATH="$HOME/.local/bin:$PATH"
 	fi
-fi
-
-# Keep Cargo cache under $HOME so offline engine builds survive rootfs resets.
-mkdir -p "$HOME/.cargo"
-grep -qxF 'export CARGO_HOME="$HOME/.cargo"' "$HOME/.bashrc" ||
-	echo 'export CARGO_HOME="$HOME/.cargo"' >>"$HOME/.bashrc"
-export CARGO_HOME="$HOME/.cargo"
-
-# Pre-fetch Cargo dependencies for offline engine/ builds and tests.
-if [ -f engine/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
-	cargo fetch --locked --manifest-path engine/Cargo.toml
 fi

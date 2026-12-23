@@ -21,7 +21,7 @@ from typing import Literal, Protocol
 #: Set to "off" in the environment, no key source is started.
 SWITCH_VARIABLE = "LINDA_KEYS"
 
-#: The name linda-keyd gives its virtual keyboard, VIRTUAL_NAME in engine/crates/keyd/src/evdev.rs, by
+#: The name linda-keyd gives its virtual keyboard, VIRTUAL_NAME in engine/keyd/evdev.hpp, by
 #: which the X source knows that keyboard's keys among the X display's devices.
 VIRTUAL_KEYBOARD = "Linda virtual keyboard"
 #: Names the X display's device a test's stand-in for linda-keyd puts out what NVDA passes on, honoured

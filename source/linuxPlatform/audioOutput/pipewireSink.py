@@ -1,4 +1,4 @@
-"""A sink that plays through PipeWire, by way of libpwsink from engine/crates/pwsink.
+"""A sink that plays through PipeWire, by way of libpwsink from engine/pwsink.
 
 libpwsink keeps one PipeWire connection for the process and gives each player a stream, which its
 real-time callback fills from a ring on PipeWire's own thread; no Python ever runs there. Nothing

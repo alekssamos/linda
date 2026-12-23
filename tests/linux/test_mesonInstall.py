@@ -8,7 +8,12 @@ The start unsets every LINDA_ variable the installation fixes, so the installed 
 dependencies through linuxPlatform.installPaths. Redirect only the staged paths under /usr to
 DESTDIR. The installed reader speaks through eSpeak NG on the PipeWire fixture.
 
-	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_mesonInstall.py
+Run inside the development shell with a compiled build. Meson supplies the reference documentation.
+Add LINDA_RIG_COMPOSITOR=sway for the Wayland greeter test.
+
+	scratch=$(mktemp -d)
+	meson devenv -C build --workdir "$PWD" tests/linux/rig --bind "$scratch" \
+		python3 -m pytest --basetemp="$scratch/install" tests/linux/test_mesonInstall.py
 """
 
 import json
@@ -151,8 +156,13 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		f"{PREFIX}/share/man/man1/linda.1",
 		f"{PREFIX}/share/man/man1/linda-say.1",
 		f"{PREFIX}/lib/linda-gdm/launch.py",
+		f"{PREFIX}/lib/linda-gdm/lightdm/50-linda.conf",
+		f"{PREFIX}/lib/linda-gdm/lightdm/linda-lightdm",
 		f"{PREFIX}/lib/linda-gdm/linda-set-gdm-autostart",
 		f"{PREFIX}/lib/systemd/user/linda-gdm.service",
+		f"{PREFIX}/lib/systemd/user/linda-plasma.service",
+		f"{PREFIX}/lib/systemd/user/linda-plasma-orca.service",
+		f"{PREFIX}/lib/systemd/user/plasma-login-wayland.target.d/50-linda.conf",
 		f"{PREFIX}/lib/systemd/user/gnome-session@gnome-login.target.d/50-linda.conf",
 		f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop",
 		f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.gdm.policy",
@@ -216,6 +226,33 @@ def test_gdmLaunchersAndPolicyUseInstalledPaths(installed: Installed):
 	desktop = installed.path(f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop")
 	assert f"ExecStart={command}" in unit.read_text().splitlines()
 	assert f"Exec={command}" in desktop.read_text().splitlines()
+
+
+def test_plasmaLoginReadersAreOptionalAndRestrictedToTheGreeter(installed: Installed):
+	"""Only a Plasma greeter can start a reader. Login does not depend on either reader."""
+	units = installed.path(f"{PREFIX}/lib/systemd/user")
+	dropIn = units / "plasma-login-wayland.target.d" / "50-linda.conf"
+	directives = [
+		line for line in dropIn.read_text().splitlines() if "=" in line and not line.startswith("#")
+	]
+	assert directives == ["Wants=linda-plasma.service"]
+	main = (units / "linda-plasma.service").read_text().splitlines()
+	fallback = (units / "linda-plasma-orca.service").read_text().splitlines()
+	for unit in (main, fallback):
+		assert "ConditionUser=plasmalogin" in unit
+		assert "ConditionEnvironment=XDG_SESSION_CLASS=greeter" in unit
+		assert "ConditionEnvironment=XDG_SESSION_TYPE=wayland" in unit
+		assert "ConditionPathExists=/etc/linda-plasma-enabled" in unit
+		assert "PartOf=plasma-login-wayland.target" in unit
+		assert "Requisite=plasma-login-kwin_wayland.service plasma-login.service" in unit
+	assert "ExecStart=/usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py --session-greeter" in main
+	assert "RefuseManualStart=yes" in main
+	assert "OnFailure=linda-plasma-orca.service" in main
+	assert "Conflicts=linda-plasma.service" in fallback
+	assert "After=linda-plasma.service" in fallback
+	command = next(line for line in fallback if line.startswith("ExecStart="))
+	assert "$${WAYLAND_DISPLAY:-wayland-0}" in command
+	assert command.endswith("exec /usr/bin/orca'")
 
 
 def test_installsTheGeneratedDocumentation(installed: Installed):
@@ -358,16 +395,23 @@ def test_installedCopyStartsSpeaksAndExits(installed: Installed, pipewire: Pipew
 	assert harness.changedPaths(before, harness.treeState(installed.destDir)) == []
 
 
-@pytest.mark.rigSession("wayland")
+@pytest.mark.parametrize(
+	("option", "pattern"),
+	[
+		pytest.param("--gdm-greeter", "linda-gdm-*", marks=pytest.mark.rigSession("wayland")),
+		("--session-greeter", "linda-greeter-*"),
+	],
+)
 def test_installedGreeterSoundsAndRemovesItsProfile(
-	installed: Installed, pipewire: PipewireFixture, tmp_path: Path
+	installed: Installed, pipewire: PipewireFixture, tmp_path: Path, option: str, pattern: str
 ):
-	"""Start the installed reader in the rig's Wayland session and stop it as the GDM supervisor does."""
+	"""Start the staged reader in the rig and stop it as a greeter supervisor does."""
 	# The rig has neither a system GDM preference nor a root-owned installation. Use a private flag
 	# and the import paths Meson recorded, leaving the administrator helper out of this test.
 	guard = runpy.run_path(str(installed.path(f"{PREFIX}/lib/linda-gdm/launch.py")))
 	flag = tmp_path / "linda-gdm-enabled"
-	flag.touch()
+	if option == "--gdm-greeter":
+		flag.touch()
 	code = f"""
 import sys
 sys.path[:] = {[str(installed.appDir), *guard["IMPORTS"]]!r}
@@ -379,17 +423,17 @@ linda.main()
 	environment = installedEnvironment(installed)
 	environment["XDG_SESSION_CLASS"] = "greeter"
 	runtime = Path(environment["XDG_RUNTIME_DIR"])
-	before = set(runtime.glob("linda-gdm-*"))
+	before = set(runtime.glob(pattern))
 	monitor = pipewire.monitor()
 	started = time.monotonic_ns()
 	process = subprocess.Popen(
-		[sys.executable, "-ISB", "-c", code, "--gdm-greeter"],
+		[sys.executable, "-ISB", "-c", code, option],
 		env=environment,
 	)
 	try:
 		heard = monitor.soundAfter(started, timeout=STARTUP_BOUND)
 		monitor.silenceAfter(heard, timeout=STARTUP_BOUND)
-		(profile,) = set(runtime.glob("linda-gdm-*")) - before
+		(profile,) = set(runtime.glob(pattern)) - before
 		assert profile.is_dir() and profile.stat().st_mode & 0o777 == 0o700
 		process.terminate()
 		assert process.wait(SHUTDOWN_BOUND) == 0
@@ -653,3 +697,37 @@ def test_manualPagesNameEveryOptionTheHelpDoes(installed: Installed, tmp_path: P
 		# NVDA's help mentions --loglevel in passing, a spelling no option has.
 		missing = sorted(option for option in options - {"--loglevel"} if option not in manual)
 		assert not missing, (page, missing)
+
+
+def test_installedSessionReaderChecksContextAndRuntime(installed: Installed, monkeypatch: pytest.MonkeyPatch):
+	"""Use the staged launcher without root or a login session on the host."""
+	guard = runpy.run_path(str(installed.path(f"{PREFIX}/lib/linda-gdm/launch.py")))
+	start = guard["main"]
+	argv = ["launch.py", "--session-greeter"]
+	monkeypatch.setattr(sys, "argv", argv)
+	monkeypatch.setenv("XDG_SESSION_CLASS", "user")
+	with pytest.raises(SystemExit) as failure:
+		start()
+	assert failure.value.code == 2
+	monkeypatch.setenv("XDG_SESSION_CLASS", "greeter")
+	with monkeypatch.context() as root:
+		root.setattr(os, "geteuid", lambda: 0)
+		with pytest.raises(SystemExit) as failure:
+			start()
+		assert failure.value.code == 2
+	# The staged files aren't root-owned. The real trust check must reject them.
+	with pytest.raises(SystemExit) as failure:
+		start()
+	assert "not owned by root" in str(failure.value) or "writable by its group" in str(failure.value)
+	calls = []
+	monkeypatch.setitem(start.__globals__, "verify", lambda **kwargs: [])
+	monkeypatch.setattr(os, "execve", lambda *args: calls.append(args))
+	monkeypatch.setenv("LINDA_TEST_HOOKS_DIR", "/unused")
+	monkeypatch.setenv("PYTHONPATH", "/unused")
+	start()
+	((python, arguments, env),) = calls
+	assert python == guard["PYTHON"]
+	assert arguments[1:3] == ["-ISB", "-c"]
+	assert arguments[4:] == ["--session-greeter"]
+	assert env["DBUS_SESSION_BUS_ADDRESS"] == os.environ["DBUS_SESSION_BUS_ADDRESS"]
+	assert "LINDA_TEST_HOOKS_DIR" not in env and "PYTHONPATH" not in env

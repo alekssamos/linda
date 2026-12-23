@@ -126,13 +126,13 @@ MODIFIERS_KEPT_UNDER_NVDA = X.Mod1Mask | X.Mod4Mask
 #: Alt and Super, a chord with which, passed on, commonly moves the focus to another window, as their
 #: release does once Alt+Tab's switcher or Super's overview has had them.
 FOCUS_MOVING_MODS = X.Mod1Mask | X.Mod4Mask
-#: Key codes LATE_PASS may name as the kept press: the helper's MODIFIERS less Caps Lock (keys.rs). A
+#: Key codes LATE_PASS may name as the kept press: the helper's MODIFIERS less Caps Lock (keys.hpp). A
 #: layout can make another key Alt or Super, as altwin:menu_win does the Menu key, and naming that one
 #: would end the connection, and with it the keyboard.
 LATE_PASSABLE = frozenset(evdev + 8 for evdev in (29, 42, 54, 56, 97, 100, 125, 126))
 _DEPRESSED = xkb.StateComponent.XKB_STATE_MODS_DEPRESSED
 _LOCKED = xkb.StateComponent.XKB_STATE_MODS_LOCKED
-#: The evdev codes TYPE may name, as protocol.rs's TYPEABLE has them: the keys keyMap knows, without
+#: The evdev codes TYPE may name, as keys.hpp's TYPEABLE has them: the keys keyMap knows, without
 #: KEY_SLEEP and the power keys. A code the virtual keyboard cannot send ends the connection, and with
 #: it the keyboard, so none other is ever sent.
 TYPEABLE = frozenset(keyMap.FIXED) | frozenset(keyMap.NUMPAD) | frozenset(keyMap.LAYOUT)

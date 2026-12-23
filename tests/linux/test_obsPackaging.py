@@ -44,10 +44,15 @@ def test_sourceArchiveIncludesTheGuidesAndMatchesTheSpec():
 	with tarfile.open(directory / f"linda-{version}.tar.gz") as archive:
 		for language in ("en", "pl"):
 			assert archive.getmember(f"linda-{version}/user_docs-built/{language}/userGuide.html").size
-		assert (
-			archive.extractfile(f"linda-{version}/engine/Cargo.lock").read()
-			== (ROOT / "engine/Cargo.lock").read_bytes()
+		for component in ("pwsink", "mirror", "vbufengine", "keyd", "bench"):
+			assert archive.getmember(f"linda-{version}/engine/{component}/meson.build").size
+		assert not any(
+			path.startswith(f"linda-{version}/engine/") and path.endswith((".rs", "Cargo.toml", "Cargo.lock"))
+			for path in archive.getnames()
 		)
+	assert not (directory / "vendor.tar.zst").exists()
+	assert not re.search(r"^BuildRequires:\s+(cargo|rust|libclang\d*)\b", spec, re.MULTILINE)
+	assert "vendor.tar.zst" not in spec
 
 
 def test_mathcatIsAnIndependentSourcePackage():
@@ -63,12 +68,11 @@ def test_mathcatIsAnIndependentSourcePackage():
 		assert hashlib.file_digest(stream, "sha256").hexdigest() == source["sha256"]
 
 
-@pytest.mark.parametrize(("name", "project"), [("linda", "engine"), ("mathcat-for-c", "packaging/mathcat")])
-def test_vendoredCratesMatchTheLock(name: str, project: str):
-	vendor = Path(os.environ[SOURCES]) / name / "vendor.tar.zst"
-	lock = tomllib.loads((ROOT / project / "Cargo.lock").read_text(encoding="utf-8"))
+def test_mathcatVendoredCratesMatchTheLock():
+	vendor = Path(os.environ[SOURCES]) / "mathcat-for-c" / "vendor.tar.zst"
+	lock = tomllib.loads((ROOT / "packaging/mathcat/Cargo.lock").read_text(encoding="utf-8"))
 	crates = {p["name"] for p in lock["package"]}
-	assert ("mathcat" in crates) == (name == "mathcat-for-c")
+	assert "mathcat" in crates
 	assert "linda-mathcat" not in crates
 	expected = {
 		f"vendor/{p['name']}-{p['version']}/.cargo-checksum.json": p["checksum"]

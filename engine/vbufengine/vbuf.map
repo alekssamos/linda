@@ -1,0 +1,15 @@
+{
+  global:
+    bre_vbuf_render;
+    bre_vbuf_next;
+    bre_vbuf_unwatch;
+    bre_vbuf_reconcile;
+    bre_vbuf_resync;
+    bre_vbuf_shutdown;
+    bre_vbuf_free_stream;
+    bre_vbuf_free_str;
+    bre_vbuf_named_id;
+    bre_vbuf_named_path;
+  local:
+    *;
+};

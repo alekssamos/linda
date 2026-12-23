@@ -24,6 +24,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from linuxPlatform.displayServer import sessionLabel
+
 from .formatting import formatPercent, formatSize, formatTemperature, formatUptime, tr
 
 #: Virtual, pseudo, and container-plumbing filesystem types excluded from storage reports.
@@ -800,18 +802,7 @@ def _formatDesktopSession(env: Mapping[str, str]) -> str | None:
 		tokens = [token.strip() for token in rawDesktop.split(":") if token.strip()]
 		if tokens:
 			desktop = tokens[-1].removeprefix("X-")
-	rawSession = env.get("XDG_SESSION_TYPE", "").strip().casefold()
-	sessionMap = {
-		"wayland": "Wayland",
-		"x11": "X11",
-		"tty": "TTY",
-	}
-	displayServer = sessionMap.get(rawSession, "")
-	if not displayServer:
-		if env.get("WAYLAND_DISPLAY"):
-			displayServer = "Wayland"
-		elif env.get("DISPLAY"):
-			displayServer = "X11"
+	displayServer = sessionLabel(env)
 	if desktop and displayServer:
 		# Translators: Linux desktop environment and display server (example: GNOME on Wayland).
 		return tr("{desktop} on {displayServer}").format(desktop=desktop, displayServer=displayServer)

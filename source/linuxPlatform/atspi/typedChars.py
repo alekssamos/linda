@@ -571,8 +571,8 @@ def handleTextChange(
 		return
 	from linuxPlatform import session
 
-	if session.isGdmGreeter():
-		# The greeter leaves keyboard delivery to GNOME. Echo only the shape of focused edits.
+	if session.isRestrictedGreeter():
+		# The greeter handles its own keyboard input. Echo only the shape of focused edits.
 		if node == objNode and focus.isProtected and kind == "insert" and length > 0:
 			_queueEcho(
 				_interruptsForCharacters(),

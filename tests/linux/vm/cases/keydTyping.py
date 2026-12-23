@@ -2,7 +2,7 @@
 never typed; no typed press is taken by the kernel's SysRq handler, which the user's own key under Alt
 and SysRq is seen to reach; and typing is refused after the emergency chord, and a typed key held down
 is released by it. Where a typed key goes in line, how one typed to be decided is answered, and the
-line's limit and the rate are engine/crates/keyd's unit tests'.
+line's limit and the rate are engine/keyd's unit tests'.
 """
 
 from collections.abc import Iterable
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 	from ground import Ground, KeydClient
 
 UHID = "Ground uhid keyboard"
-#: FEATURE_TYPING, FEATURE_WAIT and TYPED_DEVICE in protocol.rs.
+#: FEATURE_TYPING, FEATURE_WAIT and TYPED_DEVICE in protocol.hpp.
 FEATURE_TYPING, FEATURE_WAIT = 1, 2
 TYPED_DEVICE = 0xFFFFFFFF
 #: KEY_POWER, KEY_SLEEP, KEY_SUSPEND, KEY_POWER2 and KEY_RESTART.

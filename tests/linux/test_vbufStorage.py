@@ -1817,6 +1817,65 @@ def test_droppedPreRegisterBatchTriggersResyncAndHeldBatchesApplyInOrder(tmp_pat
 	}
 
 
+def test_activationAndDelayedStateEventAnnounceTheSameCheckOnce(tmp_path: Path):
+	"""Gecko can report focus before a radio button's updated state reaches the focus object."""
+	res = harness.runChild(
+		tmp_path,
+		"""
+		from unittest.mock import patch
+		import NVDAHelper
+		import speech
+		from controlTypes import OutputReason, Role, State
+		from speech.speech import getObjectPropertiesSpeech
+		from virtualBuffers.atspi import AtSpiBuffer
+
+		class Radio:
+			role = Role.RADIOBUTTON
+			states = {State.FOCUSABLE, State.FOCUSED}
+			def invalidateCache(self):
+				pass
+			def __eq__(self, other):
+				return isinstance(other, Radio)
+
+		spoken = []
+		def announce(obj, reason):
+			spoken.extend(getObjectPropertiesSpeech(obj, reason=reason, states=True))
+
+		# Two wrappers for the same node. The wrapper retained before activation
+		# sees the new state first. The focus event still sees the previous state.
+		pending, focus = Radio(), Radio()
+		announce(pending, OutputReason.ONLYCACHE)
+		pending.states = pending.states | {State.CHECKED}
+		buf = AtSpiBuffer.__new__(AtSpiBuffer)
+		buf.VBufHandle = 1
+		buf.isLoading = False
+		buf.rootNVDAObject = object()
+		buf._hadFirstGainFocus = True
+		buf._enteringFromOutside = False
+		buf._passThrough = False
+		buf.currentExpandedControl = None
+		buf._lastFocusObj = None
+		buf._objPendingFocusBeforeActivate = pending
+		buf._inVBuf = lambda obj: True
+		buf.makeTextInfo = lambda obj: object()
+		with patch.object(speech, "speakObject", announce):
+			buf.event_gainFocus(focus, lambda: None)
+		afterFocus = list(spoken)
+		focus.states = pending.states
+		announce(focus, OutputReason.CHANGE)
+		afterEvent = list(spoken)
+		focus.states = focus.states - {State.CHECKED}
+		announce(focus, OutputReason.CHANGE)
+		spoken.clear()
+		focus.states = focus.states | {State.CHECKED}
+		announce(focus, OutputReason.CHANGE)
+		result = [afterFocus, afterEvent, spoken]
+		""",
+	)
+	res.assertClean()
+	assert res.value == [["checked"], ["checked"], ["checked"]]
+
+
 def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path: Path):
 	"""Activating a dead AT-SPI object in browse mode distinguishes NodeGone from AppHung, never
 	climbs onto the Desktop object or reports 'cannot click here', requests a resync, and retries
@@ -1859,6 +1918,7 @@ def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path
 			buf._terminated = False
 			buf._gone = False
 			buf._tables = {}
+			buf._linkUris = {(1, 2): "https://example.org/stale"}
 			buf._loadHold = None
 			buf._unplacedFocus = None
 			buf._pendingActivateRetry = None
@@ -1892,6 +1952,7 @@ def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path
 		buf._activateNVDAObject(deadObj)
 		afterFirstTry = (list(cannotClickCalls), list(resyncCalls), list(activatedLive))
 		buf.onEngineEvents(("resync",), {})
+		assert not buf._linkUris
 		afterResync = (list(cannotClickCalls), list(activatedLive), list(reconcileCalls))
 
 		# 2. Hung app (AppHung) -> stops quietly, no resync, no cannot-click.

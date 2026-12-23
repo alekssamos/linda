@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NoReturn
 
-from linuxPlatform import branding, xdg
+from linuxPlatform import branding, displayServer, xdg
 
 from . import paths
 
@@ -42,8 +42,7 @@ _SAFE_BOOT_ENV_KEYS = (
 	"LC_ALL",
 	"LC_CTYPE",
 	"TMPDIR",
-	"DISPLAY",
-	"WAYLAND_DISPLAY",
+	*displayServer.DISPLAY_VARIABLES,
 	"XAUTHORITY",
 	"XDG_RUNTIME_DIR",
 	"DBUS_SESSION_BUS_ADDRESS",

@@ -1,4 +1,4 @@
-"""The engine's document renderer (engine/crates/vbufengine), loaded into NVDA's process.
+"""The engine's document renderer (engine/vbufengine), loaded into NVDA's process.
 
 It walks a document over its own peer-to-peer connection to the application and returns the render
 stream libnvdaVbuf builds, as UTF-16 code units in the engine's memory, which linuxPlatform.vbufLib

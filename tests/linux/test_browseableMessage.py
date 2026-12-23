@@ -2,8 +2,8 @@
 under marco: the message opens, is read in browse mode, runs its actions and closes, as a WebKitGTK
 document where wx has WebKitGTK and as text in a read-only field where it has not.
 
-LINDA_VBUF_ENGINE=ROOT/engine/target/release/libbre_vbuf.so \
-nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_browseableMessage.py
+nix develop . -c meson compile -C build
+LINDA_RIG_WM=marco nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_browseableMessage.py'
 """
 
 import json

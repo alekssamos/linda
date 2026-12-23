@@ -22,15 +22,16 @@ MathCATForC archive, the two Python source distributions and any crates missing 
 
 ```sh
 work=$(mktemp -d)
-nix develop . -c python3 packaging/obs/prepare.py "$work/sources"
-nix develop . -c env LINDA_OBS_SOURCES="$work/sources" \
+nix develop .#obs -c python3 packaging/obs/prepare.py "$work/sources"
+nix develop .#obs -c env LINDA_OBS_SOURCES="$work/sources" \
   tests/linux/rig --bind "$work/sources" python3 -m pytest -q tests/linux/test_obsPackaging.py
 ```
 
 Use `--build-dir DIR` for a build directory other than `build`. The output directory must be new.
 The script verifies the Python downloads against `uv.lock` and MathCATForC against its
-pinned checksum. It runs `meson dist` with the translated guides and vendors each
-package's crates from its own lock file. The RPM version adds the commit time
+pinned checksum. It runs `meson dist` with the translated guides for Linda. Only the
+separate MathCATForC source package needs Cargo and its own `vendor.tar.zst`.
+When updating an existing OBS checkout, remove any old `linda/vendor.tar.zst` file. The RPM version adds the commit time
 in UTC and short hash to the numeric release so snapshots sort in order.
 Nothing is uploaded. Keep the generated archives out of Git.
 

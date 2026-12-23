@@ -307,8 +307,8 @@ def doPreGainFocus(obj: "NVDAObjects.NVDAObject", sleepMode: bool = False) -> bo
 	elif sys.platform == "linux" and not sleepMode and oldFocus != obj:
 		from linuxPlatform import session
 
-		if session.isGdmGreeter():
-			# GNOME gets the navigation keys directly. In the greeter this focus change is the
+		if session.isRestrictedGreeter():
+			# The greeter gets navigation keys directly. This focus change is the
 			# first chance to interrupt old speech before announcing the newly focused control.
 			speech.cancelSpeech()
 	if sleepMode:

@@ -597,6 +597,13 @@ MAX_HELD_FOCUS_ENTERED = 64
 
 class AtSpiBuffer(VirtualBuffer):
 	TextInfo = AtSpiBufferTextInfo
+	# Gecko can put AT-SPI focus on the menu itself. Give it Escape just as we do for its items.
+	IGNORE_DISABLE_PASS_THROUGH_WHEN_FOCUSED_ROLES = (
+		VirtualBuffer.IGNORE_DISABLE_PASS_THROUGH_WHEN_FOCUSED_ROLES
+		| {
+			Role.POPUPMENU,
+		}
+	)
 
 	def __init__(self, rootNVDAObject):
 		root = rootNVDAObject.node
@@ -1165,8 +1172,19 @@ class AtSpiBuffer(VirtualBuffer):
 		obj.invalidateCache()
 		if self.isReady and obj != self.rootNVDAObject and not self._inVBuf(obj):
 			self._unplacedFocus = obj
+		pending = self._objPendingFocusBeforeActivate
+		before = getattr(pending, "_speakObjectPropertiesCache", {}).get("states")
 		try:
-			return super().event_gainFocus(obj, nextHandler)
+			result = super().event_gainFocus(obj, nextHandler)
+			# Browse mode reports activation changes on the wrapper it saved before the click.
+			# The focus wrapper for the same node may still have the old state. Remember exactly
+			# what was reported so the delayed state event only speaks a further change.
+			if pending is not None and pending is not obj and pending == obj:
+				reported = getattr(pending, "_speakObjectPropertiesCache", {}).get("states")
+				focused = getattr(obj, "_speakObjectPropertiesCache", {})
+				if reported is not None and reported != before and "states" in focused:
+					focused["states"] = reported
+			return result
 		finally:
 			# What this focus change entered is now replayed or left unsaid for good.
 			self._heldFocusEntered = ()

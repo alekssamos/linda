@@ -1,5 +1,5 @@
 """The client's half of the protocol linda-keyd speaks, the helper that takes the keyboards in the
-kernel for Linda: engine/crates/keyd/src/protocol.rs is the whole of it, with each message's layout
+kernel for Linda: engine/keyd/protocol.hpp is the whole of it, with each message's layout
 as the struct format used here, and why every time bound is what it is.
 
 Nothing here imports NVDA, so the protocol can be tested on its own.
@@ -57,7 +57,7 @@ CONTROLLER_KIND_BUTTON, CONTROLLER_KIND_AXIS = 1, 2
 #: The value of VERDICT that holds a press longer, with FEATURE_WAIT.
 VERDICT_WAIT = 2
 #: Seconds from the helper's reading of a press held by VERDICT_WAIT after which it passes the key on;
-#: protocol.rs's own, as WELCOME does not carry it.
+#: protocol.hpp's own, as WELCOME does not carry it.
 VERDICT_WAIT_TIMEOUT = 0.6
 #: KEY's flags: the press wants a verdict; the helper made the event, as the release of a key held on
 #: a keyboard that vanished; the client typed the key.

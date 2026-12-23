@@ -58,7 +58,7 @@ nix develop . -c meson compile -C build
 nix develop . -c meson test -C build --suite lint
 ```
 
-Add a regression test under [tests/linux](tests/linux/) or in [the Rust virtual buffer engine](engine/crates/vbufengine/) where possible. For a bug fix, check that the test fails before the fix and passes afterwards.
+Add a regression test under [tests/linux](tests/linux/) or alongside the relevant [native component](engine/) where possible. For a bug fix, check that the test fails before the fix and passes afterwards.
 
 Run desktop tests in `tests/linux/rig`. It gives Linda its own display, buses and audio so the test leaves your desktop and screen reader alone. This command runs the X11 startup tests.
 

@@ -48,7 +48,7 @@ LAUNCHER = SOURCE / "linda.py"
 PROTECTED = tuple(dict.fromkeys((ROOT / "source", SOURCE, ROOT / "tests" / "unit")))
 #: Directories of the checkout that git and the development tools write to while other work goes on
 #: in the same checkout; treeState does not walk them.
-UNWATCHED = frozenset(str(ROOT / name) for name in (".git", ".claude", ".ruff_cache", "engine/target"))
+UNWATCHED = frozenset(str(ROOT / name) for name in (".git", ".claude", ".ruff_cache"))
 
 #: How much of NVDA the child sets up before the code runs, each level adding to the one before.
 #: "none": source/ on sys.path and nothing else.

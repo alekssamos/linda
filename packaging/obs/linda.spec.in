@@ -10,24 +10,25 @@ Summary:        Linux screen reader based on NVDA
 License:        GPL-2.0-or-later
 URL:            https://github.com/getlinda/linda
 Source0:        linda-%{upstream_version}.tar.gz
-Source1:        vendor.tar.zst
-BuildRequires:  cargo
-BuildRequires:  clang
 BuildRequires:  cldr-emoji-annotation
 BuildRequires:  fdupes
 BuildRequires:  gcc-c++
 BuildRequires:  gettext-tools
-BuildRequires:  libclang13
 BuildRequires:  liblouis-data
 BuildRequires:  linda-python >= 4.3.2
 BuildRequires:  mathcat-for-c = 0.7.2
 BuildRequires:  meson >= 1.4
 BuildRequires:  ninja
 BuildRequires:  pkgconfig(atspi-2)
+BuildRequires:  pkgconfig(dbus-1)
+BuildRequires:  pkgconfig(libevdev)
 BuildRequires:  pkgconfig(espeak-ng)
+BuildRequires:  pkgconfig(gio-unix-2.0)
+BuildRequires:  pkgconfig(glib-2.0)
 BuildRequires:  pkgconfig(icu-uc)
 BuildRequires:  pkgconfig(liblouis)
-BuildRequires:  pkgconfig(libpipewire-0.3)
+BuildRequires:  pkgconfig(libpipewire-0.3) >= 0.3.50
+BuildRequires:  pkgconfig(nlohmann_json)
 BuildRequires:  python3-louis
 BuildRequires:  python313
 BuildRequires:  python313-Markdown
@@ -43,12 +44,10 @@ BuildRequires:  python313-requests
 BuildRequires:  python313-schedule
 BuildRequires:  python313-url-normalize
 BuildRequires:  python313-xkbcommon
-BuildRequires:  rust
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  sysuser-tools
 BuildRequires:  typelib-1_0-Atspi-2_0
 BuildRequires:  typelib-1_0-Gtk-3_0
-BuildRequires:  zstd
 Requires:       at-spi2-core
 # Loaded by ctypes. Linda records the ICU ABI and eSpeak's versioned data path.
 Requires:       libespeak-ng1 = %(pkg-config --modversion espeak-ng)
@@ -94,16 +93,15 @@ System service providing keyboard access to the screen reader in the
 active session. It is needed on Wayland and optional on X11.
 
 %prep
-%setup -q -n linda-%{upstream_version} -a 1
+%setup -q -n linda-%{upstream_version}
 
 %build
 %sysusers_generate_pre linux/keyd/linda-keyd.sysusers linda-keyd linda-keyd.conf
-export CARGO_BUILD_JOBS=%{_smp_build_ncpus}
 export CXXFLAGS="%{optflags}"
 meson setup build --prefix=%{_prefix} --libdir=%{_libdir} --libexecdir=%{_libexecdir} \
     -Dpython=%{_bindir}/python3.13 -Dprivate_modules=%{private_dir} \
     -Despeak_data=%{_datadir}/espeak-ng-data-$(pkg-config --modversion espeak-ng) \
-    -Dkeyd_service=true -Dcargo_vendor_dir="$PWD/vendor"
+    -Dkeyd_service=true
 meson compile -C build -j %{_smp_build_ncpus}
 
 %install
@@ -168,6 +166,12 @@ test -s %{buildroot}%{_datadir}/doc/linda/en/userGuide.html
 %dir %{_datadir}/gdm/greeter/autostart
 %{_datadir}/gdm/greeter/autostart/linda-gdm.desktop
 %{_datadir}/polkit-1/actions/io.github.mudb0y.linda.gdm.policy
+
+# Plasma Login Manager shares the isolated reader launcher with GDM.
+%{_userunitdir}/linda-plasma.service
+%{_userunitdir}/linda-plasma-orca.service
+%dir %{_userunitdir}/plasma-login-wayland.target.d
+%{_userunitdir}/plasma-login-wayland.target.d/50-linda.conf
 
 %files keyd
 %license copying.txt

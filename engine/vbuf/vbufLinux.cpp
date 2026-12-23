@@ -1,7 +1,7 @@
 // NVDA's virtual buffer storage (nvdaHelper/vbufBase/storage.cpp, unchanged) behind the VBuf_*
 // functions virtualBuffers/__init__.py calls, as a Linux shared library loaded into NVDA's process.
 //
-// Nothing renders here: a renderer (engine/crates/vbufengine) writes a document as a render stream,
+// Nothing renders here: a renderer (engine/vbufengine) writes a document as a render stream,
 // VBufLinux_build turns the stream into storage nodes, and VBufLinux_update splices the re-rendered
 // subtrees of an update batch in, as backend.cpp's update does on Windows. Every entry point takes the
 // buffer's lock, as vbufRemote.cpp takes the backend's.
@@ -287,7 +287,7 @@ VBufStorage_fieldNode_t* reuseNode(Reuse& reuse, VBufStorage_buffer_t& temp, VBu
 // Fields nested deeper than this are a malformed stream. storage.cpp recurses once a level to find,
 // read and delete text, on whichever of NVDA's threads asks, so a buffer nested without bound would
 // overflow its stack and take NVDA's process with it. The engine writes nothing deeper than about a
-// thousand (render.rs MAX_DEPTH).
+// thousand (engine/vbufengine/render.hpp MAX_DEPTH).
 constexpr size_t MAX_NESTING = 4096;
 
 size_t depthOf(VBufStorage_fieldNode_t* node) {

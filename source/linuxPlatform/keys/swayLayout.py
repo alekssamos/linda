@@ -33,7 +33,7 @@ from .desktopLayout import (
 	systemSnapshot,
 )
 
-#: VIRTUAL_VENDOR and VIRTUAL_PRODUCT in engine/crates/keyd/src/evdev.rs.
+#: VIRTUAL_VENDOR and VIRTUAL_PRODUCT in engine/keyd/evdev.hpp.
 VIRTUAL_VENDOR = 0x4C69
 VIRTUAL_PRODUCT = 0x6E64
 #: How sway names linda-keyd's keyboard: vendor, product and name with spaces as underscores
@@ -58,7 +58,7 @@ INPUT_DEVICES = "/proc/bus/input/devices"
 _EV_KEY = 1
 #: EV_REL, EV_ABS and EV_SW: a device with any is no keyboard the helper takes.
 _NOT_KEYBOARD_TYPES = 1 << 2 | 1 << 3 | 1 << 5
-#: KEYBOARD_KEYS in engine/crates/keyd/src/keys.rs, the codes from 1 to 31.
+#: Description::keyboardKeys in engine/keyd/keys.hpp, the codes from 1 to 31.
 _KEYBOARD_KEYS = sum(1 << code for code in range(1, 32))
 
 #: The interval given with keys that do not repeat, as desktopLayout's KDE feed gives it.
@@ -232,7 +232,7 @@ def _swayName(name: bytes) -> str:
 
 
 def _mayHold(sysfs: bytes | None, types: bytes | None, keys: bytes | None) -> bool:
-	"""The helper's test of a keyboard (assess in engine/crates/keyd/src/keys.rs) as far as the
+	"""The helper's test of a keyboard (assess in engine/keyd/keys.hpp) as far as the
 	kernel's list shows it, without its seat or its buttons."""
 	if sysfs is None or os.path.dirname(sysfs) == b"/devices/virtual/input":
 		return False

@@ -24,7 +24,7 @@ SOURCE_DIR = os.environ.get("LINDA_TEST_APP_DIR", os.path.join(TOP_DIR, "source"
 import shutil
 import tempfile
 
-from linuxPlatform import bootstrap
+from linuxPlatform import bootstrap, installSettings
 
 bootstrap.install()
 
@@ -38,6 +38,7 @@ globalVars.appDir = SOURCE_DIR
 _configDir = tempfile.TemporaryDirectory(prefix="nvda-unit-config-")
 globalVars.appArgs.configPath = _configDir.name
 # Give test_louisHelper custom tables in its private configuration, using the running build's tables.
+sourceTables = installSettings.get("LINDA_LOUIS_TABLES_DIR") or os.path.join(SOURCE_DIR, "louis", "tables")
 tableDir = os.path.join(_configDir.name, "brailleTables")
 os.mkdir(tableDir)
 for sourceName, targetName in (
@@ -45,9 +46,7 @@ for sourceName, targetName in (
 	("latinLetterDef8Dots.uti", "latinLetterDef8Dots.uti"),
 	("en-us-comp8-ext.utb", "test.utb"),
 ):
-	shutil.copyfile(
-		os.path.join(SOURCE_DIR, "louis", "tables", sourceName), os.path.join(tableDir, targetName)
-	)
+	shutil.copyfile(os.path.join(sourceTables, sourceName), os.path.join(tableDir, targetName))
 globalVars.appArgs.disableAddons = True
 
 

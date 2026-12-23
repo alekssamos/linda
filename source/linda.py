@@ -27,6 +27,8 @@ SESSION_REPORT_OPTION = "--session-report"
 TAKE_KEYBOARD_OPTION = "--take-keyboard"
 #: Starts the isolated screen reader in a local GDM Wayland greeter.
 GDM_GREETER_OPTION = "--gdm-greeter"
+#: A greeter with its own supervisor and an explicit, system-installed startup entry.
+SESSION_GREETER_OPTION = "--session-greeter"
 #: Options handled before NVDA's argument parser for Wine/Proton prefix setup and command execution.
 WINE_SETUP_OPTION = "--setup-wine"
 WINE_UNSETUP_OPTION = "--unsetup-wine"
@@ -163,24 +165,30 @@ def _checkGdmRequest(arguments: list[str]) -> None:
 		sys.exit(0)
 
 
-def _gdmArguments():
+def _greeterArguments(*, gdm: bool):
 	from tempfile import TemporaryDirectory
 
 	from linuxPlatform import displayServer, session
 	from linuxPlatform.gdmSupervisor import runtimeDirectory
 
-	if not (session.isGreeter() and displayServer.isWayland()):
+	if not session.isGreeter() or (gdm and not displayServer.isWayland()):
 		sys.exit(0)
+	if not gdm and (not os.getuid() or not os.geteuid() or displayServer.kind() == "none"):
+		_fail("a session greeter requires a non-root graphical login screen")
+	prefix = "linda-gdm-" if gdm else "linda-greeter-"
 	try:
-		config = TemporaryDirectory(prefix="linda-gdm-", dir=runtimeDirectory())
+		config = TemporaryDirectory(prefix=prefix, dir=runtimeDirectory())
 	except OSError as error:
-		_fail(f"cannot create GDM configuration: {error}")
-	os.environ["LINDA_GDM_GREETER"] = "1"
+		_fail(f"cannot create greeter configuration: {error}")
+	os.environ["LINDA_GDM_GREETER" if gdm else "LINDA_SESSION_GREETER"] = "1"
 	return ["--config-path", config.name, "--secure", "--minimal", "--disable-addons"], config
 
 
 def main() -> NoReturn:
 	# Handle this first so it cannot be combined with any other entry point.
+	sessionGreeter = SESSION_GREETER_OPTION in sys.argv[1:]
+	if sessionGreeter and sys.argv[1:] != [SESSION_GREETER_OPTION]:
+		_fail(f"{SESSION_GREETER_OPTION} takes no other argument")
 	gdmGreeter = GDM_GREETER_OPTION in sys.argv[1:]
 	if gdmGreeter:
 		_checkGdmRequest(sys.argv[1:])
@@ -254,8 +262,8 @@ def main() -> NoReturn:
 	# bootstrap.install() has already refused every platform but Linux.
 
 	_greeterConfig = None
-	if gdmGreeter:
-		cliArgs, _greeterConfig = _gdmArguments()
+	if gdmGreeter or sessionGreeter:
+		cliArgs, _greeterConfig = _greeterArguments(gdm=gdmGreeter)
 
 	(globalVars.appArgs, globalVars.unknownAppArgs) = getParser().parse_known_args(cliArgs)
 	appArgs = globalVars.appArgs
@@ -383,8 +391,9 @@ def main() -> NoReturn:
 	# as it exited.
 	from linuxPlatform import xdg
 
-	for failure in xdg.adoptFormerDirectories():
-		_tell(failure)
+	if _greeterConfig is None:
+		for failure in xdg.adoptFormerDirectories():
+			_tell(failure)
 
 	from utils.security import isRunningOnSecureDesktop
 
@@ -395,7 +404,7 @@ def main() -> NoReturn:
 			appArgs.secure = True
 		appArgs.changeScreenReaderFlag = False
 		appArgs.minimal = True
-		# The GDM service supplies a temporary config path. Other greeter launches use the greeter
+		# Dedicated readers use a temporary config path. Other greeter launches use the greeter
 		# user's own configuration directory.
 	# Also only once the locks are held, as the copy being replaced could still have been writing the
 	# add-on store's cache. Secure mode writes nothing, and a directory given with -c keeps its caches.
@@ -405,7 +414,8 @@ def main() -> NoReturn:
 	# After the secure mode decision, which turns the test hooks off.
 	testHooks.install()
 	# Before core.main loads the configured synthesizer, which may be one built outside this tree.
-	synthDriverPaths.install()
+	if _greeterConfig is None:
+		synthDriverPaths.install()
 
 	logHandler.initialize()
 	if log.getEffectiveLevel() == log.DEBUG:

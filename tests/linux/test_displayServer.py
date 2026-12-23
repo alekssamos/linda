@@ -433,3 +433,12 @@ def test_loadingTheModuleMakesNoConnection(session: Session):
 	again = session.ask(load)
 	assert session.ask(again.kind) == "x11"
 	assert set(sys.modules) - before == set()
+
+
+def test_reportedSessionAndWineEndpointsAreIndependent(monkeypatch):
+	monkeypatch.setenv("DISPLAY", ":17")
+	assert displayServer.xDisplayName() == ":17"
+	assert displayServer.DISPLAY_VARIABLES == ("DISPLAY", "WAYLAND_DISPLAY")
+	assert displayServer.sessionLabel({"XDG_SESSION_TYPE": "tty", "DISPLAY": ":1"}) == "TTY"
+	assert displayServer.sessionLabel({"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":2"}) == "Wayland"
+	assert displayServer.sessionLabel({}) == ""

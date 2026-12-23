@@ -12,10 +12,12 @@ import os
 #: Set to x11 or wayland, this decides, for tests and for sessions the rules below classify wrongly.
 OVERRIDE_VARIABLE = "LINDA_SESSION_TYPE"
 
+#: Display endpoints passed through to child applications, including Wine.
+DISPLAY_VARIABLES = ("DISPLAY", "WAYLAND_DISPLAY")
+
 #: The variables the session report prints, in its order.
 FACT_VARIABLES = (
-	"DISPLAY",
-	"WAYLAND_DISPLAY",
+	*DISPLAY_VARIABLES,
 	"XDG_SESSION_TYPE",
 	"XDG_CURRENT_DESKTOP",
 	"GAMESCOPE_WAYLAND_DISPLAY",
@@ -29,6 +31,21 @@ _SOCKET_TYPE = 0o140000
 def _variable(name: str) -> str | None:
 	"""The variable's value, with an empty one taken as unset, as libX11 and libwayland take it."""
 	return os.environ.get(name) or None
+
+
+def xDisplayName() -> str | None:
+	"""The X server address, including Xwayland, without connecting to the server."""
+	return _variable("DISPLAY")
+
+
+def sessionLabel(env) -> str:
+	"""Describe a reported session for Resource Monitor without probing the current display."""
+	kind = env.get("XDG_SESSION_TYPE", "").strip().casefold()
+	if label := {"wayland": "Wayland", "x11": "X11", "tty": "TTY"}.get(kind):
+		return label
+	if env.get("WAYLAND_DISPLAY"):
+		return "Wayland"
+	return "X11" if env.get("DISPLAY") else ""
 
 
 def _isSocket(path: str) -> bool:

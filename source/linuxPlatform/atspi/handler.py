@@ -1264,7 +1264,7 @@ def _onEvent(eventType: str, source: Node | None, detail1: int, detail2: int, an
 		# Qt sends what is typed into a password field in clear.
 		from linuxPlatform import session
 
-		if session.isGdmGreeter() or _isPasswordText(source):
+		if session.isRestrictedGreeter() or _isPasswordText(source):
 			anyData = None
 	elif eventType == "object:property-change:accessible-role":
 		_roles.pop(source.key, None)
@@ -1624,18 +1624,37 @@ def _eTableCursorRow(node: Node) -> Node:
 	return cell or node
 
 
+def _selectedGreeterMenu(node: Node) -> Node | None:
+	"""Slick reactivates the password entry as the menu bar takes the keyboard."""
+	from linuxPlatform import session
+
+	if not session.isRestrictedGreeter():
+		return None
+	c = client()
+	if c.toolkit(node).lower() != "gtk":
+		return None
+	window = _topLevelOf(node)
+	if window is None:
+		return None
+	# Only a currently selected, showing menu in this window can override the entry.
+	for item in c.matchesWithState(window, "selected", FOCUS_CANDIDATES):
+		if c.role(item) == "menu" and (parent := c.parent(item)) and c.role(parent) == "menu bar":
+			return item
+	return None
+
+
 def _focusCandidate(event) -> Node | None:
 	"""The node a focus event would give the focus to, if it still holds."""
 	node = _rawFocusCandidate(event)
 	if node is None:
 		return None
 	try:
-		# Asked first, as every focus event comes here: only a canvas or a panel can be the one around
-		# Evolution's message list.
-		around = client().role(node) in ("layered pane", "panel")
+		role = client().role(node)
+		if role == "password text" and not _waylandRules:
+			return _selectedGreeterMenu(node) or node
 	except NodeGone:
 		return node
-	if around and _isEvolution(node):
+	if role in ("layered pane", "panel") and _isEvolution(node):
 		return _eTableCursorRow(node)
 	return node
 

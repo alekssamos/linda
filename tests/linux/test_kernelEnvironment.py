@@ -11,7 +11,7 @@ from pathlib import Path
 import harness
 import pytest
 
-PROTOCOL = Path(__file__).resolve().parents[2] / "engine/crates/keyd/src/protocol.rs"
+PROTOCOL = Path(__file__).resolve().parents[2] / "engine/keyd/protocol.hpp"
 
 #: The kernel source on a connection to the stand-in, with a fake environment and no X display: the
 #: variable is unset, and opening one raises and is recorded. Its NVDA keeps every captured press
@@ -392,9 +392,7 @@ def test_theLongestLookLeavesTheHelpersBound(tmp_path: Path):
 	)
 	assert done.error is None, done.error
 	most, captureTimeout, documentWait = done.value
-	waitTimeout = re.search(
-		r"VERDICT_WAIT_TIMEOUT: Duration = Duration::from_millis\((\d+)\)", PROTOCOL.read_text()
-	)
+	waitTimeout = re.search(r"VERDICT_WAIT_TIMEOUT = (\d+)ms", PROTOCOL.read_text())
 	assert waitTimeout is not None
 	assert most == pytest.approx(0.4)
 	assert most + captureTimeout == pytest.approx(documentWait)

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Copy to /etc/lightdm so a running daemon can still use its cached wrapper
+# after Linda is removed. Never replace the greeter's own screen reader command.
+if [ "$1" = --linda-session ]; then
+	shift
+else
+	case "${1##*/}" in
+		lightdm-gtk-greeter|slick-greeter) ;;
+		*) exec "$@" ;;
+	esac
+	# Run inside the distribution's wrapper, on the same bus as the greeter.
+	for session in /usr/lib/lightdm/lightdm-greeter-session /usr/libexec/lightdm-greeter-session; do
+		if [ -x "$session" ]; then
+			exec "$session" "$0" --linda-session "$@"
+		fi
+	done
+	if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null 2>&1; then
+		exec dbus-run-session -- "$0" --linda-session "$@"
+	fi
+fi
+
+launcher=/usr/lib/linda-gdm/launch.py
+unset NO_AT_BRIDGE
+if [ -f /etc/lightdm/lightdm.conf.d/50-linda.conf ] && [ -r "$launcher" ] && \
+	[ -x /usr/bin/python3 ] && [ -n "$DBUS_SESSION_BUS_ADDRESS" ] && [ -n "$DISPLAY" ]; then
+	# The child watches this PID. exec keeps it and the greeter's LightDM
+	# connections intact. An unavailable or silent reader cannot hold up login.
+	XDG_SESSION_CLASS=greeter /usr/bin/python3 -ISB "$launcher" --lightdm-reader "$$" </dev/null &
+fi
+exec "$@"

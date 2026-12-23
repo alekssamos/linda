@@ -1,0 +1,21 @@
+[Unit]
+Description=Fallback screen reader for Plasma Login Manager
+ConditionUser=plasmalogin
+ConditionEnvironment=XDG_SESSION_CLASS=greeter
+ConditionEnvironment=XDG_SESSION_TYPE=wayland
+ConditionPathExists=/etc/linda-plasma-enabled
+ConditionFileIsExecutable=/usr/bin/orca
+PartOf=plasma-login-wayland.target
+Requisite=plasma-login-kwin_wayland.service plasma-login.service
+After=plasma-login-kwin_wayland.service plasma-login.service
+# An administrator can switch readers even when Linda is alive but silent.
+Conflicts=linda-plasma.service
+After=linda-plasma.service
+
+[Service]
+Type=exec
+Slice=session.slice
+TimeoutStopSec=3s
+# KWin may leave its default socket implicit. Without WAYLAND_DISPLAY, AT-SPI
+# can select the X11 backend even in a Wayland greeter with no X server.
+ExecStart=/bin/sh -c 'export WAYLAND_DISPLAY="$${WAYLAND_DISPLAY:-wayland-0}"; exec /usr/bin/orca'

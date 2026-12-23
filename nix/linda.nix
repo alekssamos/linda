@@ -10,9 +10,10 @@
   meson,
   ninja,
   pkg-config,
-  cargo,
-  rustc,
-  rustPlatform,
+  nlohmann_json,
+  glib,
+  dbus,
+  libevdev,
   pipewire,
   gettext,
   makeWrapper,
@@ -27,7 +28,6 @@
   desktop-file-utils,
   appstream,
   python,
-  cargoVendorDir,
   louisTables ? null,
   nvdaCldr ? null,
   espeak ? null,
@@ -106,12 +106,12 @@ let
   # git flake, the flake's source holds only tracked files, so nothing generated in the checkout comes
   # in.
   librarySources = [
-    ../engine/meson.build
-    ../engine/Cargo.toml
-    ../engine/Cargo.lock
-    ../engine/crates
+    ../engine/mirror
+    ../engine/vbufengine
+    ../engine/bench
     ../engine/vbuf
-    ../tools/cargo-libraries
+    ../engine/pwsink
+    ../engine/keyd
   ];
   programSources = [
     ../copying.txt
@@ -147,7 +147,7 @@ stdenv.mkDerivation {
 
   # pwmon records a sink's monitor for the tests. It goes to an output of its own, so that the
   # program's package, which takes only the libraries, never holds a program that records sound.
-  outputs = [ "out" ] ++ lib.optional librariesOnly "pwmon";
+  outputs = [ "out" ] ++ lib.optionals librariesOnly [ "pwmon" "bench" ];
 
   mesonBuildType = "release";
   mesonFlags =
@@ -155,7 +155,6 @@ stdenv.mkDerivation {
       (lib.mesonBool "program" (!librariesOnly))
       (lib.mesonBool "keyd_service" keydService)
     ]
-    ++ lib.optional buildsLibraries (lib.mesonOption "cargo_vendor_dir" "${cargoVendorDir}")
     ++ lib.optionals (!buildsLibraries) [
       (lib.mesonOption "prebuilt_libraries" "${libraries}/lib/linda")
       (lib.mesonOption "prebuilt_helpers" "${libraries}/libexec/linda")
@@ -189,12 +188,6 @@ stdenv.mkDerivation {
       pkg-config
       python
     ]
-    ++ lib.optionals buildsLibraries [
-      cargo
-      rustc
-      # libclang, for the bindings pipewire-sys and libspa-sys generate.
-      rustPlatform.bindgenHook
-    ]
     ++ lib.optionals (!librariesOnly) [
       gettext
       makeWrapper
@@ -204,7 +197,7 @@ stdenv.mkDerivation {
   # As the dev shell has them: the typelibs gi loads, GTK's SVG loader and GTK's GSettings schemas,
   # which wrapGAppsHook3 gathers for the wrappers, and what Meson asks pkg-config for.
   buildInputs =
-    lib.optionals buildsLibraries [ pipewire ]
+    lib.optionals buildsLibraries [ pipewire glib dbus libevdev nlohmann_json ]
     ++ lib.optionals (!librariesOnly) [
       at-spi2-core
       gtk3
@@ -232,8 +225,13 @@ stdenv.mkDerivation {
     appstream
   ];
 
+  postBuild = lib.optionalString librariesOnly ''
+    ninja -j "$NIX_BUILD_CORES" engine/pwsink/pwmon engine/bench/linda-bench
+  '';
+
   postInstall = lib.optionalString librariesOnly ''
-    install -Dm755 cargo-target/release/pwmon "$pwmon/bin/pwmon"
+    install -Dm755 engine/pwsink/pwmon "$pwmon/bin/pwmon"
+    install -Dm755 engine/bench/linda-bench "$bench/bin/linda-bench"
   '';
 
   # After wrapGAppsHook3 has gathered its arguments.

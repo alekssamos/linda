@@ -64,5 +64,4 @@ source/_bridge/runtimes/synthDriverHost/speech/types.py
 # Linda
 /result
 /.direnv
-/engine/target
 /.claude/

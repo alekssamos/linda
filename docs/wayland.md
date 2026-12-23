@@ -81,15 +81,16 @@ Before removing the helper, make sure you can still use your desktop. On Wayland
 
 ## Build the service from source
 
-Use this route if there is no package for your system. You need Git, Meson 1.4 or newer, Ninja, pkg-config, a C++20 compiler, Rust 1.89 or newer with Cargo, libclang and PipeWire development files. Look for `libclang-dev` on Debian or Ubuntu, `clang-devel` on Fedora, or `clang` on Arch. If your Rust compiler is too old, [rustup](https://rustup.rs) can install one for your user.
+Use this route if there is no package for your system. You need Git, Meson 1.4 or newer, Ninja, Python 3, pkg-config, a C++20 compiler, Linux input headers and the development files for D-Bus and libevdev. Look for `libdbus-1-dev` and `libevdev-dev` on Debian or Ubuntu, `dbus-devel` and `libevdev-devel` on Fedora, or `dbus` and `libevdev` on Arch.
 
-From a new checkout, configure the native libraries and keyboard helper with its system service files. Use `/usr` so polkit can find the action. The first compilation fetches Rust crates. Compile as yourself, then install the built files as root.
+Build just the keyboard helper with its system service files. Use `/usr` so polkit can find the action. Compile and test as yourself, then install the built files as root.
 
 ```sh
 git clone https://github.com/getlinda/linda
 cd linda
-meson setup build-keyd --prefix=/usr -Dprogram=false -Dkeyd_service=true
+meson setup build-keyd --prefix=/usr -Dprogram=false -Dkeyd_only=true -Dkeyd_service=true
 meson compile -C build-keyd
+meson test -C build-keyd --suite engine
 sudo meson install -C build-keyd --no-rebuild
 ```
 
