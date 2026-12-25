@@ -17,6 +17,7 @@ import ctypes
 import importlib
 import os
 import sys
+from collections.abc import Iterator
 
 #: What source/linuxPlatform imports at start-up besides the standard library; the list meson.build
 #: probes the build environment for.
@@ -68,13 +69,66 @@ def _atspiChain(node: ast.AST) -> list[str] | None:
 	return parts
 
 
+def _hasattrName(node: ast.AST) -> str | None:
+	"""The Atspi name a hasattr(Atspi.X, "Y") call tests for, as Atspi.X.Y."""
+	if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "hasattr":
+		return None
+	if len(node.args) != 2:
+		return None
+	attribute = node.args[1]
+	if not isinstance(attribute, ast.Constant) or not isinstance(attribute.value, str):
+		return None
+	chain = _atspiChain(node.args[0])
+	if chain is None:
+		return None
+	return "Atspi." + ".".join(chain) + "." + attribute.value
+
+
+def _guards(node: ast.AST, when: bool) -> set[str]:
+	"""The Atspi names an if condition, true or false, promises the taken branch can rely on."""
+	name = _hasattrName(node)
+	if name is not None:
+		return {name} if when else set()
+	if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+		return _guards(node.operand, not when)
+	if isinstance(node, ast.BoolOp):
+		parts = [_guards(value, when) for value in node.values]
+		if not parts:
+			return set()
+		andTrue = isinstance(node.op, ast.And) == when
+		return set.union(*parts) if andTrue else set.intersection(*parts)
+	return set()
+
+
+def _atspiAccesses(
+	node: ast.AST, guarded: frozenset[str] = frozenset()
+) -> Iterator[tuple[str, ast.AST, bool]]:
+	"""Every Atspi.X.Y access in node, with whether an enclosing hasattr guard covers it."""
+	chain = _atspiChain(node)
+	if chain is not None:
+		name = "Atspi." + ".".join(chain)
+		yield name, node, name in guarded
+	if isinstance(node, ast.If):
+		yield from _atspiAccesses(node.test, guarded)
+		bodyGuards = guarded | _guards(node.test, True)
+		elseGuards = guarded | _guards(node.test, False)
+		for statement in node.body:
+			yield from _atspiAccesses(statement, bodyGuards)
+		for statement in node.orelse:
+			yield from _atspiAccesses(statement, elseGuards)
+		return
+	for child in ast.iter_child_nodes(node):
+		yield from _atspiAccesses(child, guarded)
+
+
 def atspiNamesMissing(source: str, atspi) -> list[str]:
 	"""Atspi names the sources ask for that this system's typelib does not have.
 
 	The AT-SPI layer calls methods a newer libatspi added: atspi_accessible_is_collection, new in
 	2.54, is absent from the 2.52 an older distribution ships, and reaching for it raises only when
 	a focus event first arrives at that line. The sources are parsed here rather than imported for
-	this, so the check needs no bus and no desktop.
+	this, so the check needs no bus and no desktop. An access behind a hasattr(Atspi.X, "Y") test is
+	skipped: the program only reaches it when the typelib has the name.
 	"""
 	missing: dict[str, str] = {}
 	problems: list[str] = []
@@ -89,13 +143,10 @@ def atspiNamesMissing(source: str, atspi) -> list[str]:
 			except (OSError, SyntaxError) as error:
 				problems.append(f"{path} does not parse: {error}")
 				continue
-			for node in ast.walk(tree):
-				chain = _atspiChain(node)
-				if chain is None:
+			for name, node, guarded in _atspiAccesses(tree):
+				if guarded or name in missing:
 					continue
-				name = "Atspi." + ".".join(chain)
-				if name in missing:
-					continue
+				chain = name.removeprefix("Atspi.").split(".")
 				target = atspi
 				for part in chain:
 					if not hasattr(target, part):
