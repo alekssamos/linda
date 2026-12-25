@@ -490,6 +490,185 @@ void typingLimits() {
 	t.send({STOP});
 	t.free();
 }
+Packet moveTo(uint16_t x, uint16_t y) {
+	return {POINTER_MOVE, 15, 0, 0, 0, uint8_t(x), uint8_t(x >> 8), uint8_t(y), uint8_t(y >> 8)};
+}
+Packet click(uint8_t button, bool press) {
+	return {POINTER_BUTTON, 16, 0, 0, 0, button, uint8_t(press)};
+}
+void pointerAdmission() {
+	for (auto request : {moveTo(1, 2), click(POINTER_LEFT, true)}) {
+		Fixture t;
+		t.capture(FEATURE_TYPING);
+		check(!t.devices.pointer.made);
+		t.send(request);
+		t.expectBye(Goodbye::Malformed);
+		t.free();
+	}
+	{
+		// A refused or stale admission must not create even a temporary device.
+		Fixture t;
+		t.core.connected(1, PEER, t.now);
+		t.send(hello(FEATURE_POINTER));
+		t.core.frontChanged(front("3"), t.now);
+		t.core.admitted(1, "2", t.now);
+		t.expect({welcome(0)});
+		check(!t.devices.pointer.made);
+	}
+	{
+		// Missing optional descriptor: the keyboard and all its features still work.
+		Fixture t;
+		t.devices.pointer.failCreate = true;
+		t.core.connected(1, PEER, t.now);
+		t.send(hello(FEATURE_TYPING | FEATURE_POINTER));
+		t.core.admitted(1, "2", t.now);
+		t.expect({welcome(FEATURE_TYPING)});
+		t.send({START});
+		t.step(VIRTUAL_SETTLE);
+		check(t.kbd.grabbed);
+		t.packets();
+		t.send(type(KEY_A, true));
+		t.expect({typed(1, 0, TYPED_OUT)});
+	}
+	{
+		Fixture t;
+		t.devices.pointer.neverAppears = true;
+		t.admit(FEATURE_POINTER);
+		t.send(moveTo(2, 1));
+		t.expect({pointed(15, POINTED_REFUSED_STATE)});
+		t.send({START});
+		t.step(VIRTUAL_SETTLE);
+		check(t.kbd.grabbed);
+		t.packets();
+		t.send(click(POINTER_LEFT, true));
+		t.expect({pointed(16, POINTED_REFUSED_STATE)});
+		t.pass(VIRTUAL_APPEAR_TIMEOUT);
+		t.send(moveTo(2, 1));
+		t.expect({pointed(15, POINTED_LOST)});
+		check(!t.devices.pointer.exists && t.kbd.grabbed);
+	}
+}
+void pointerFrames() {
+	Fixture t;
+	t.capture(FEATURE_POINTER);
+	auto &p = t.devices.pointer;
+	check(p.exists && p.made == 1 && p.frames.empty());
+	t.send(moveTo(0, 0));
+	t.send(moveTo(65535, 32767));
+	t.send(moveTo(65535, 32767));
+	t.expect({pointed(15, POINTED_OUT), pointed(15, POINTED_OUT), pointed(15, POINTED_OUT)});
+	check(p.frames == std::vector<Events>{
+						  {{EV_ABS, ABS_X, 1}},
+						  {{EV_ABS, ABS_X, 0}, {EV_ABS, ABS_Y, 0}},
+						  {{EV_ABS, ABS_X, 65535}, {EV_ABS, ABS_Y, 32767}},
+						  {{EV_ABS, ABS_X, 65534}},
+						  {{EV_ABS, ABS_X, 65535}, {EV_ABS, ABS_Y, 32767}},
+					  });
+	for (auto button : {POINTER_LEFT, POINTER_RIGHT, POINTER_MIDDLE}) {
+		t.send(click(button, false));
+		t.send(click(button, true));
+		t.send(click(button, true));
+		t.send(click(button, false));
+		t.expect({pointed(16, POINTED_NOT_DOWN), pointed(16, POINTED_OUT),
+				  pointed(16, POINTED_REFUSED_BUTTON), pointed(16, POINTED_OUT)});
+	}
+	check(p.emitted == std::vector<std::pair<uint16_t, int>>{
+						   {BTN_LEFT, 1}, {BTN_LEFT, 0}, {BTN_RIGHT, 1},
+						   {BTN_RIGHT, 0}, {BTN_MIDDLE, 1}, {BTN_MIDDLE, 0}});
+	check(t.virt.frames.empty() && p.down.none());
+}
+void pointerLimits() {
+	Fixture t;
+	t.capture(FEATURE_POINTER | FEATURE_TYPING);
+	t.send(click(POINTER_RIGHT, true));
+	t.expect({pointed(16, POINTED_OUT)});
+	for (uint32_t i = 1; i < POINTER_BURST; ++i) {
+		t.send(moveTo(i, 0));
+		t.expect({pointed(15, POINTED_OUT)});
+	}
+	t.send(moveTo(1, 1));
+	t.send(click(POINTER_LEFT, true));
+	t.send(click(POINTER_RIGHT, false));
+	t.expect({pointed(15, POINTED_REFUSED_FULL), pointed(16, POINTED_REFUSED_FULL), pointed(16, POINTED_OUT)});
+	check(t.devices.pointer.down.none());
+	t.send(type(KEY_A, true));
+	t.expect({typed(1, 0, TYPED_OUT)});
+	t.step(20ms);
+	t.send(click(POINTER_LEFT, true));
+	t.expect({pointed(16, POINTED_OUT)});
+	t.input(KEY_LEFTALT, 1);
+	t.send(verdict(1, 0));
+	t.input(KEY_SYSRQ, 1);
+	t.send(verdict(2, 0));
+	t.packets();
+	t.send(click(POINTER_MIDDLE, true));
+	t.send(click(POINTER_LEFT, false));
+	t.expect({pointed(16, POINTED_REFUSED_BUTTON), pointed(16, POINTED_OUT)});
+	check(t.devices.pointer.down.none());
+}
+void pointerLoss() {
+	for (int cause = 0; cause < 9; ++cause) {
+		Fixture t;
+		t.capture(FEATURE_POINTER);
+		auto &p = t.devices.pointer;
+		t.send(click(POINTER_LEFT, true));
+		t.send(click(POINTER_RIGHT, true));
+		check(p.down[BTN_LEFT] && p.down[BTN_RIGHT]);
+		switch (cause) {
+		case 0:
+			t.send({STOP});
+			break;
+		case 1:
+			t.core.disconnected(1, t.now);
+			break;
+		case 2:
+			t.core.frontChanged(front("3"), t.now);
+			break;
+		case 3:
+			t.core.consoleChanged(8, t.now);
+			break;
+		case 4:
+			t.core.sleeping(true, t.now);
+			break;
+		case 5:
+			t.step(HEARTBEAT_TIMEOUT);
+			break;
+		case 6:
+			t.report({{EV_KEY, KEY_ESC, 1}, {EV_KEY, KEY_BACKSPACE, 1}, {EV_KEY, KEY_ENTER, 1}});
+			break;
+		case 7:
+			t.virt.failRead = true;
+			t.core.virtualReady(t.now);
+			break;
+		case 8:
+			t.send({POINTER_BUTTON});
+			break;
+		}
+		t.free();
+		check(p.down.none() && p.emitted.size() == 4);
+		check(!p.exists == (cause == 1 || cause == 5 || cause == 8));
+		if (p.exists) {
+			t.packets();
+			t.send(click(POINTER_LEFT, false));
+			t.send(click(POINTER_RIGHT, true));
+			t.send(moveTo(1, 1));
+			t.expect({pointed(16, POINTED_NOT_DOWN), pointed(16, POINTED_REFUSED_STATE),
+					  pointed(15, POINTED_REFUSED_STATE)});
+		}
+	}
+	// Neither a failed move nor a failed release can leave a drag or produce a late click.
+	for (auto request : {moveTo(1, 1), click(POINTER_LEFT, false)}) {
+		Fixture t;
+		t.capture(FEATURE_POINTER);
+		t.send(click(POINTER_LEFT, true));
+		t.devices.pointer.failEmit = true;
+		t.send(request);
+		t.send(click(POINTER_RIGHT, true));
+		t.expect({pointed(16, POINTED_OUT), pointed(request[1], POINTED_LOST), pointed(16, POINTED_LOST)});
+		check(!t.devices.pointer.exists && t.devices.pointer.down.none());
+		check(t.kbd.grabbed && t.virt.exists);
+	}
+}
 void sysrq() {
 	for (auto alt : {KEY_LEFTALT, KEY_RIGHTALT}) {
 		for (uint8_t mode : {TYPE_DECIDE, TYPE_INJECT}) {
@@ -714,6 +893,10 @@ void coreTests() {
 	emergencyChord();
 	typing();
 	typingLimits();
+	pointerAdmission();
+	pointerFrames();
+	pointerLimits();
+	pointerLoss();
 	sysrq();
 	latePasses();
 	probesAndLights();

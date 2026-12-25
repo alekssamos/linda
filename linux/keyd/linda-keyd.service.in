@@ -33,6 +33,10 @@ NotifyAccess=main
 StandardInput=file:/dev/uinput
 StandardOutput=file:/dev/uinput
 StandardError=journal
+# A second open permits a separate absolute mouse when a client requests one. Mixing
+# keyboard and pointer capabilities would expose a joystick. On systemd older than
+# 253 or if this optional open fails, linda-keyd still serves keyboard clients.
+OpenFile=/dev/uinput:linda-pointer:graceful
 ExecStart=@KEYD@
 User=linda-keyd
 Group=linda-keyd

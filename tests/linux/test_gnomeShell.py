@@ -310,6 +310,9 @@ class Client:
 	def parent(self, n):
 		return parents.get(n.key)
 
+	def attributes(self, n):
+		return {}
+
 	def role(self, n):
 		return roles[n.key]
 

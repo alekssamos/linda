@@ -1693,6 +1693,21 @@ def makeFakeSession():
 		events=events,
 		state=state,
 	)
+
+def callSyncSsml(srv, sess, params, timeout=3.0, pumpInterval=0.01):
+	done = threading.Event()
+	out = []
+	def onResp(ok, res, code, msg):
+		out.append((ok, res, code, msg))
+		done.set()
+		return True
+	srv._requestHandlers["controller.speakSsml"](sess, "controller.speakSsml", params, onResp)
+	deadline = time.monotonic() + timeout
+	while not done.is_set() and time.monotonic() < deadline:
+		pump()
+		time.sleep(pumpInterval)
+	assert done.is_set(), f"Sync speakSsml timed out: {params}"
+	return out[0]
 """
 
 

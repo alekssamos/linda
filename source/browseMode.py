@@ -2263,6 +2263,10 @@ class BrowseModeDocumentTreeInterceptor(
 		@type obj: L{NVDAObjects.NVDAObject}
 		"""
 
+	def _cacheFocusSpeech(self, obj, focusInfo):
+		"""Remember the browse mode context of a control that spoke for itself in focus mode."""
+		speech.speakTextInfo(focusInfo, reason=OutputReason.ONLYCACHE)
+
 	def _replayFocusEnteredEvents(self):
 		# We blocked the focusEntered events because we were in browse mode,
 		# but now that we've switched to focus mode, we need to fire them.
@@ -2377,7 +2381,7 @@ class BrowseModeDocumentTreeInterceptor(
 				# #17750: It's important that we do this *after* speaking the object.
 				# Otherwise, the cached info would prevent NVDA from detecting things like
 				# row and column changes.
-				speech.speakTextInfo(focusInfo, reason=OutputReason.ONLYCACHE)
+				self._cacheFocusSpeech(obj, focusInfo)
 			focusInfo.collapse()
 			if self._focusEventMustUpdateCaretPosition:
 				self._set_selection(focusInfo, reason=OutputReason.FOCUS)

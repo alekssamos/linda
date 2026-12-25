@@ -58,6 +58,9 @@ HARNESS = """
 		def toolkit(self, n):
 			return "Chromium" if n.busName == BUS else "gtk"
 
+		def attributes(self, n):
+			return {}
+
 		def interfaces(self, n):
 			return frozenset({"Accessible", "Collection"})
 

@@ -232,7 +232,7 @@ struct MockVirtual final : VirtualKeyboard {
 };
 struct MockDevices final : Devices {
 	std::map<uint32_t, Physical> devices;
-	Virtual virt;
+	Virtual virt, pointer;
 	Wake wake;
 	bool watching = false, changed = false, failOpen = false, failScan = false;
 	Physical &plug(uint32_t n = 10) {
@@ -286,6 +286,12 @@ struct MockDevices final : Devices {
 			return {};
 		}
 		return std::make_unique<MockVirtual>(virt);
+	}
+	std::unique_ptr<VirtualOutput> createPointer() override {
+		if (pointer.failCreate) {
+			return {};
+		}
+		return std::make_unique<MockVirtual>(pointer);
 	}
 	bool watch(bool on) override {
 		watching = on;

@@ -334,6 +334,23 @@ using Duration = Clock::duration;
 //! keyboard, as it is made and whenever another keyboard is added, but never Compose, which every
 //! desktop writes off: so only a write that leaves Compose off counts as the desktop's.
 //!
+//! # Pointer movement and buttons
+//!
+//! A HELLO requesting FEATURE_POINTER asks for a separate, absolute pointing device. WELCOME
+//! grants it only if the helper can create that device. A keyboard-only client gets no pointer.
+//! The client sends at most one pointer request at a time. It must wait for POINTED_OUT before
+//! sending an action that relies on the last one, such as a click after a move. The helper never
+//! queues moves or clicks for a later capture or session.
+//!
+//! POINTED echoes the client's tag. OUT means the frame reached the kernel, not that any particular
+//! window received it. REFUSED_STATE means the helper is not capturing in front or the pointer is
+//! still settling. REFUSED_BUTTON covers a repeated press or a press during SysRq. REFUSED_FULL
+//! means the independent pointer rate limit was reached. A release bypasses both restrictions.
+//! NOT_DOWN means the button was already up. LOST means the pointer failed and is unavailable for
+//! the rest of the connection. Whenever capture ends, all held buttons are released. A disconnect
+//! also destroys the pointer. Neither device failure nor a slow pointer startup delays keyboard
+//! capture.
+//!
 //! # Time bounds
 //!
 //! Every wait the helper makes has a bound, named here with the reasoning for its value. WELCOME
@@ -493,9 +510,11 @@ constexpr uint32_t FEATURE_VIRTUAL_SEEN = 8;
 /// SET_CONTROLLER and CONTROLLER_INPUT: the helper watches game controllers without grabbing them
 /// and tells the client when a button is pressed or a stick or trigger crosses the dead zone.
 constexpr uint32_t FEATURE_CONTROLLER = 16;
-/// The features this helper grants.
+/// POINTER_MOVE, POINTER_BUTTON and POINTED, available only with a dedicated pointer.
+constexpr uint32_t FEATURE_POINTER = 32;
+/// Features this helper knows how to grant.
 constexpr uint32_t FEATURES_KNOWN =
-	FEATURE_WAIT | FEATURE_TYPING | FEATURE_LATE_PASS | FEATURE_VIRTUAL_SEEN | FEATURE_CONTROLLER;
+	FEATURE_WAIT | FEATURE_TYPING | FEATURE_LATE_PASS | FEATURE_VIRTUAL_SEEN | FEATURE_CONTROLLER | FEATURE_POINTER;
 /// How many of the KEYs last sent the helper remembers, with [`FEATURE_LATE_PASS`], to judge a
 /// LATE_PASS by. A client names a press it has just been sent as the second, one still waiting
 /// for its verdict, and as the first a modifier the user is still holding; a thousand KEYs is some
@@ -519,6 +538,10 @@ constexpr size_t TYPED_WAITING_LIMIT = 64;
 /// focus.
 constexpr uint32_t TYPED_PER_SECOND = 100;
 constexpr uint32_t TYPED_BURST = 200;
+/// Independent bucket for client-requested moves and buttons. A release can always go out.
+constexpr uint32_t POINTER_PER_SECOND = 100;
+constexpr uint32_t POINTER_BURST = 100;
+constexpr uint16_t POINTER_MAX = 65535;
 
 /// The press wants a verdict.
 constexpr uint8_t KEY_ASK = 0x01;
@@ -568,6 +591,13 @@ constexpr uint8_t SET_CONTROLLER = 0x08;
 constexpr uint8_t CONTROLLER_OFF = 0;
 constexpr uint8_t CONTROLLER_BUTTONS = 1;
 constexpr uint8_t CONTROLLER_BUTTONS_AND_STICKS = 2;
+/// `<BIHH`: tag, x and y. Both axes run from 0 to POINTER_MAX across the entire desktop.
+constexpr uint8_t POINTER_MOVE = 0x09;
+/// `<BIBB`: tag, button, then 1 to press or 0 to release.
+constexpr uint8_t POINTER_BUTTON = 0x0A;
+constexpr uint8_t POINTER_LEFT = 1;
+constexpr uint8_t POINTER_RIGHT = 2;
+constexpr uint8_t POINTER_MIDDLE = 3;
 
 // The helper's messages.
 /// `<BHIHHHH`: type, version, features granted, then in milliseconds VERDICT_TIMEOUT,
@@ -618,6 +648,14 @@ constexpr uint8_t VIRTUAL_OLD = 3;
 constexpr uint8_t CONTROLLER_INPUT = 0x8B;
 constexpr uint8_t CONTROLLER_KIND_BUTTON = 1;
 constexpr uint8_t CONTROLLER_KIND_AXIS = 2;
+/// `<BIB`: tag of the move or button request, then the outcome.
+constexpr uint8_t POINTED = 0x8C;
+constexpr uint8_t POINTED_OUT = 1;
+constexpr uint8_t POINTED_REFUSED_STATE = 2;
+constexpr uint8_t POINTED_REFUSED_BUTTON = 3;
+constexpr uint8_t POINTED_REFUSED_FULL = 4;
+constexpr uint8_t POINTED_NOT_DOWN = 5;
+constexpr uint8_t POINTED_LOST = 6;
 
 /// Why the helper let go of every keyboard.
 
@@ -719,8 +757,8 @@ struct Request {
 	uint32_t features = 0;
 	uint64_t seq = 0, waiting = 0;
 	uint32_t counter = 0, tag = 0;
-	uint16_t code = 0;
-	uint8_t value = 0, mode = 0, deadzone = 0;
+	uint16_t code = 0, x = 0, y = 0;
+	uint8_t value = 0, mode = 0, deadzone = 0, button = 0;
 	std::string_view error;
 };
 using Bytes = std::span<const uint8_t>;
@@ -734,5 +772,6 @@ Packet released(Released reason);
 Packet deviceStatus(uint32_t device, DeviceStatus status, uint8_t detail = 0, std::string_view name = {});
 Packet locks(uint16_t leds);
 Packet echo(uint32_t counter);
+Packet pointed(uint32_t tag, uint8_t outcome);
 Packet typed(uint32_t tag, uint64_t seq, uint8_t outcome);
 } // namespace keyd

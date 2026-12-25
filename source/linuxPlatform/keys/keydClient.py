@@ -15,7 +15,9 @@ PROTOCOL_VERSION = 1
 #: The largest message either side sends.
 MAX_MESSAGE = 256
 
-HELLO, START, STOP, VERDICT, HEARTBEAT, TYPE, LATE_PASS, SET_CONTROLLER = range(0x01, 0x09)
+HELLO, START, STOP, VERDICT, HEARTBEAT, TYPE, LATE_PASS, SET_CONTROLLER, POINTER_MOVE, POINTER_BUTTON = range(
+	0x01, 0x0B
+)
 (
 	WELCOME,
 	GOODBYE,
@@ -28,7 +30,8 @@ HELLO, START, STOP, VERDICT, HEARTBEAT, TYPE, LATE_PASS, SET_CONTROLLER = range(
 	TYPED,
 	VIRTUAL,
 	CONTROLLER_INPUT,
-) = range(0x81, 0x8C)
+	POINTED,
+) = range(0x81, 0x8D)
 
 _HELLO = struct.Struct("<BHI")
 _VERDICT = struct.Struct("<BQB")
@@ -46,12 +49,17 @@ _SET_CONTROLLER = struct.Struct("<BBB")
 _TYPED = struct.Struct("<BIQB")
 _VIRTUAL = struct.Struct("<BB")
 _CONTROLLER_INPUT = struct.Struct("<BB")
+_POINTER_MOVE = struct.Struct("<BIHH")
+_POINTER_BUTTON = struct.Struct("<BIBB")
+_POINTED = struct.Struct("<BIB")
 
 KEY_RELEASE, KEY_PRESS, KEY_REPEAT = 0, 1, 2
 #: HELLO's and WELCOME's features: TYPE and TYPED; VERDICT may hold a press for longer, up to
-#: VERDICT_WAIT_TIMEOUT; LATE_PASS; VIRTUAL; SET_CONTROLLER and CONTROLLER_INPUT. The helper grants
-#: all five, and each one's messages are malformed until WELCOME grants it.
+#: VERDICT_WAIT_TIMEOUT; LATE_PASS; VIRTUAL; SET_CONTROLLER and CONTROLLER_INPUT; POINTER_MOVE,
+#: POINTER_BUTTON and POINTED. The helper grants only features it can provide. Feature-specific messages
+#: require the corresponding grant from WELCOME.
 FEATURE_TYPING, FEATURE_WAIT, FEATURE_LATE_PASS, FEATURE_VIRTUAL_SEEN, FEATURE_CONTROLLER = 1, 2, 4, 8, 16
+FEATURE_POINTER = 32
 CONTROLLER_OFF, CONTROLLER_BUTTONS, CONTROLLER_BUTTONS_AND_STICKS = 0, 1, 2
 CONTROLLER_KIND_BUTTON, CONTROLLER_KIND_AXIS = 1, 2
 #: The value of VERDICT that holds a press longer, with FEATURE_WAIT.
@@ -80,6 +88,20 @@ TYPE_DECIDE, TYPE_INJECT = 0, 1
 #: VIRTUAL_SETTLE; the virtual keyboard was older than this client's START, or settled while the session
 #: was away or the client stopped.
 VIRTUAL_SEEN, VIRTUAL_UNSEEN, VIRTUAL_OLD = 1, 2, 3
+#: The largest value of POINTER_MOVE's x and y, which run from 0 to it across the whole desktop: 65536
+#: steps, as Windows' MOUSEEVENTF_ABSOLUTE has.
+POINTER_MAX = 0xFFFF
+#: POINTER_BUTTON's buttons.
+POINTER_LEFT, POINTER_RIGHT, POINTER_MIDDLE = 1, 2, 3
+#: POINTED's outcomes.
+(
+	POINTED_OUT,
+	POINTED_REFUSED_STATE,
+	POINTED_REFUSED_BUTTON,
+	POINTED_REFUSED_FULL,
+	POINTED_NOT_DOWN,
+	POINTED_LOST,
+) = range(1, 7)
 
 #: RELEASED's reasons.
 RELEASED_STOPPED, RELEASED_EMERGENCY, RELEASED_BACKGROUND, RELEASED_VIRTUAL, RELEASED_SESSION_UNKNOWN = range(
@@ -132,6 +154,14 @@ TYPED_NAMES = {
 	TYPED_REFUSED_FULL: "was refused, as too many typed keys were waiting or came too fast",
 	TYPED_NOT_DOWN: "was refused, as its key was not typed down",
 	TYPED_LOST: "was lost, as the helper let go first",
+}
+POINTED_NAMES = {
+	POINTED_OUT: "went out",
+	POINTED_REFUSED_STATE: "was refused, as the helper is not capturing for this session",
+	POINTED_REFUSED_BUTTON: "was refused, as the button is down already or the kernel's SysRq handler may be active",
+	POINTED_REFUSED_FULL: "was refused, as pointer moves and clicks came too fast",
+	POINTED_NOT_DOWN: "was refused, as its button was not pressed",
+	POINTED_LOST: "was lost, as the virtual pointer did not take it",
 }
 DEVICE_NAMES = {
 	DEVICE_HELD: "held",
@@ -220,6 +250,12 @@ class ControllerInput:
 	kind: int
 
 
+@dataclass(frozen=True)
+class Pointed:
+	tag: int
+	outcome: int
+
+
 Message = (
 	Welcome
 	| Goodbye
@@ -232,6 +268,7 @@ Message = (
 	| Typed
 	| Virtual
 	| ControllerInput
+	| Pointed
 )
 
 
@@ -299,6 +336,9 @@ def decode(data: bytes) -> Message | None:
 		return Virtual(_fixed(_VIRTUAL, data, "VIRTUAL")[1])
 	if kind == CONTROLLER_INPUT:
 		return ControllerInput(_fixed(_CONTROLLER_INPUT, data, "CONTROLLER_INPUT")[1])
+	if kind == POINTED:
+		_kind, tag, outcome = _fixed(_POINTED, data, "POINTED")
+		return Pointed(tag, outcome)
 	return None
 
 
@@ -344,6 +384,22 @@ def setController(mode: int, deadzone: int = 25) -> bytes:
 	"""SET_CONTROLLER, once WELCOME has granted FEATURE_CONTROLLER: configure game controller
 	speech interruption mode (CONTROLLER_*) and analog stick dead zone percentage (0 to 95)."""
 	return _SET_CONTROLLER.pack(SET_CONTROLLER, mode, deadzone)
+
+
+def pointerMove(tag: int, x: int, y: int) -> bytes:
+	"""POINTER_MOVE, once WELCOME has granted FEATURE_POINTER: the pointer to x and y, each 0 to
+	POINTER_MAX across the whole desktop; values beyond are taken to its edge."""
+	x = min(max(int(x), 0), POINTER_MAX)
+	y = min(max(int(y), 0), POINTER_MAX)
+	return _POINTER_MOVE.pack(POINTER_MOVE, tag & 0xFFFFFFFF, x, y)
+
+
+def pointerButton(tag: int, button: int, down: bool) -> bytes:
+	"""POINTER_BUTTON, once WELCOME has granted FEATURE_POINTER.
+
+	:param button: POINTER_LEFT, POINTER_RIGHT or POINTER_MIDDLE.
+	"""
+	return _POINTER_BUTTON.pack(POINTER_BUTTON, tag & 0xFFFFFFFF, button, int(down))
 
 
 def connect(path: str, timeout: float, features: int = FEATURE_WAIT) -> tuple[socket.socket, Welcome]:

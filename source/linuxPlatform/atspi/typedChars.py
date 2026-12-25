@@ -332,6 +332,12 @@ def _lastKeyDown():
 	return lastKeyDown() if lastKeyDown is not None else None
 
 
+def nonTypingKeySince(since: float) -> bool:
+	"""Whether a key pressed after the given monotonic time could need caret feedback."""
+	key = _lastKeyDown()
+	return key is not None and key.time > since and not (key.typing and key.text >= " ")
+
+
 def isOneCharacter(text: str) -> bool:
 	"""Whether text is one character as NVDA counts them, a grapheme cluster: an emoji, or a letter
 	with its combining marks."""

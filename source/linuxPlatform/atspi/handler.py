@@ -122,6 +122,9 @@ SELECTED_AS_FOCUS_ROLES = frozenset({"menu", "menu item", "check menu item", "ra
 #: The ToolkitName of the Java ATK wrapper, through which Swing programs, JetBrains IDEs among them, reach
 #: AT-SPI.
 JAVA_TOOLKIT = "J2SE-access-bridge"
+#: The toolkit attribute of the objects of a WebKitGTK page, as in Evolution and MATE Help; the ToolkitName
+#: they lead to is that of the program the page is in.
+WEBKIT_TOOLKIT = "WebKitGTK"
 #: GTK 2's ToolkitName, which GAIL, its accessibility module, gives.
 GAIL_TOOLKIT = "GAIL"
 #: The toolkits, by ToolkitName, whose menu items are the focus as they are selected: GTK 3's and GTK 2's.
@@ -1379,6 +1382,7 @@ def terminate() -> None:
 	liveObjects.clear()
 	_activeDescendants.clear()
 	_windowFocus.clear()
+	_webkitEditors.clear()
 	_firstSeen.clear()
 	_retries.clear()
 	_retryCounts.clear()
@@ -1643,6 +1647,161 @@ def _selectedGreeterMenu(node: Node) -> Node | None:
 	return None
 
 
+#: Each WebKitGTK page editable as a whole that has had the focus, by its document's node key: the
+#: document, and what stands for its text, the page's body or, until WebKitGTK has named that, the
+#: paragraph with the caret.
+_webkitEditors: dict[tuple[str, str], tuple[Node, Node]] = {}
+#: What the focus events being tried are on. The body's comes in one batch with the box's, before it.
+_focusSources: list[Node] = []
+#: Levels between a web view's box and its page: another box and a scroll pane.
+WEBKIT_VIEW_DEPTH = 4
+#: Paragraphs of a page, and levels inside it, looked through for the caret.
+WEBKIT_PARAGRAPH_LIMIT = 50
+WEBKIT_PARAGRAPH_DEPTH = 4
+
+
+def _isWebKitEditable(node: Node) -> bool:
+	"""Whether WebKitGTK says of node, which has text, that the text can be changed. In a page that its
+	program made editable as a whole, as Evolution does the message it composes, no state says so."""
+	c = client()
+	return (
+		c.attributes(node).get("toolkit") == WEBKIT_TOOLKIT
+		and "Text" in c.interfaces(node)
+		and c.defaultTextAttributes(node).get("editable") == "true"
+	)
+
+
+def isWebKitEditor(node: Node, role: str) -> bool:
+	"""Whether node stands for the text of a WebKitGTK page editable as a whole: its body, which has the
+	text, the caret and the selection of the whole page but is not among its document's children, or
+	the paragraph taken for it."""
+	if any(node == editor for _document, editor in _webkitEditors.values()):
+		return True
+	return role == "panel" and client().attributes(node).get("tag") == "body" and _isWebKitEditable(node)
+
+
+def webkitEditorOf(document: Node) -> Node | None:
+	"""What stands for the text of document, if that is a page known to be editable as a whole."""
+	if document.key not in _webkitEditors:
+		return None
+	editor = _webkitEditors[document.key][1]
+	try:
+		if "defunct" not in client().states(editor):
+			return editor
+	except AppHung:
+		return editor
+	except NodeGone:
+		pass
+	del _webkitEditors[document.key]
+	return None
+
+
+def _rememberWebKitEditor(document: Node, editor: Node) -> None:
+	if len(_webkitEditors) > MAX_QUEUED:
+		_webkitEditors.clear()
+	_webkitEditors[document.key] = (document, editor)
+
+
+def _webkitEditorIn(box: Node) -> Node | None:
+	"""What stands for the text of the page in box, a web view's own or one WebKitGTK puts around the
+	page, if the page is editable as a whole.
+
+	The view's box alone says that the focus comes to the page. WebKitGTK says that the body has it only
+	once, and in a new message of Evolution's not before a key moves the caret.
+	"""
+	c = client()
+	current: Node | None = box
+	for _ in range(WEBKIT_VIEW_DEPTH):
+		if current is None:
+			return None
+		role = c.role(current)
+		if role == "document web":
+			break
+		if role not in ("filler", "scroll pane") or not c.childCount(current):
+			return None
+		current = c.childAt(current, 0)
+	else:
+		return None
+	if current is None or c.attributes(current).get("toolkit") != WEBKIT_TOOLKIT:
+		return None
+	editor = webkitEditorOf(current)
+	if editor is None and (editor := _webkitParagraphAtCaret(current)) is not None:
+		for node in _focusSources:
+			if (
+				node.busName == current.busName
+				and isWebKitEditor(node, c.role(node))
+				and c.parent(node) == current
+			):
+				editor = node
+		_rememberWebKitEditor(current, editor)
+	return editor
+
+
+def webkitCaretMoved(paragraph: Node, document: Node) -> bool:
+	"""Give the focus to paragraph, which the caret has come to, if another stands for the text of
+	document as its body is not known: WebKitGTK named that before NVDA started. True if it did."""
+	import eventHandler
+
+	editor = webkitEditorOf(document)
+	if editor is None or editor == paragraph or client().attributes(editor).get("tag") == "body":
+		return False
+	if client().caretOffset(paragraph) < 0 or not _isWebKitEditable(paragraph):
+		return False
+	_rememberWebKitEditor(document, paragraph)
+	_rememberWindowFocus(("object:text-caret-moved", paragraph, 0, 0, None), paragraph)
+	# A new object, as the paragraph's own was made before it stood for the text.
+	eventHandler.queueEvent("gainFocus", getObject(paragraph))
+	return True
+
+
+def followWebKitCaret(editor: Node) -> None:
+	"""Follow a silent paragraph change while the body of an editable page is still unknown."""
+	c = client()
+	if c.caretOffset(editor) >= 0:
+		return
+	document = next((doc for doc, current in _webkitEditors.values() if current == editor), None)
+	if document is None:
+		return
+	near = c.indexInParent(editor) if c.parent(editor) == document else None
+	if (paragraph := _webkitParagraphAtCaret(document, near=near)) is not None:
+		webkitCaretMoved(paragraph, document)
+
+
+def _webkitParagraphAtCaret(
+	container: Node,
+	depth: int = WEBKIT_PARAGRAPH_DEPTH,
+	*,
+	near: int | None = None,
+) -> Node | None:
+	c = client()
+	count = c.childCount(container)
+	indices = range(min(count, WEBKIT_PARAGRAPH_LIMIT))
+	if near is not None and 0 <= near < count:
+		# Try the neighbours and both ends first, then a bounded range around the old position.
+		start = max(0, min(near - WEBKIT_PARAGRAPH_LIMIT // 2, count - WEBKIT_PARAGRAPH_LIMIT))
+		window = range(start, min(count, start + WEBKIT_PARAGRAPH_LIMIT))
+		candidates = (near + 1, near - 1, 0, count - 1, *sorted(window, key=lambda i: abs(i - near)))
+		indices = list(dict.fromkeys(i for i in candidates if i != near and 0 <= i < count))[
+			:WEBKIT_PARAGRAPH_LIMIT
+		]
+	for index in indices:
+		child = c.childAt(container, index)
+		if child is None or "Text" not in c.interfaces(child) or c.caretOffset(child) < 0:
+			continue
+		inner = _webkitParagraphAtCaret(child, depth - 1) if depth > 1 else None
+		return inner or (child if _isWebKitEditable(child) else None)
+	return None
+
+
+def _webkitEditorLeftIn(window: Node) -> Node | None:
+	"""The editable page that had the focus as window was left, which has it again as window comes back."""
+	left = _windowFocus.get(window.key)
+	for document, editor in list(_webkitEditors.values()):
+		if editor == left:
+			return webkitEditorOf(document)
+	return None
+
+
 def _focusCandidate(event) -> Node | None:
 	"""The node a focus event would give the focus to, if it still holds."""
 	node = _rawFocusCandidate(event)
@@ -1656,6 +1815,11 @@ def _focusCandidate(event) -> Node | None:
 		return node
 	if role in ("layered pane", "panel") and _isEvolution(node):
 		return _eTableCursorRow(node)
+	if role == "panel":
+		if isWebKitEditor(node, role) and (document := client().parent(node)) is not None:
+			_rememberWebKitEditor(document, node)
+	elif role in ("filler", "scroll pane", "document web"):
+		return _webkitEditorIn(node) or node
 	return node
 
 
@@ -1682,7 +1846,7 @@ def _rawFocusCandidate(event) -> Node | None:
 	eventType, source, _detail1, _detail2, anyData = event
 	c = client()
 	if eventType == "window:activate":
-		return _focusIn(source) or _popupMenuIn(source) or source
+		return _focusIn(source) or _popupMenuIn(source) or _webkitEditorLeftIn(source) or source
 	if eventType == LEGACY_FOCUS_EVENT and c.toolkit(source).lower() == GECKO_TOOLKIT:
 		return _geckoMenuStart(source)
 	if eventType == "object:active-descendant-changed":
@@ -1732,6 +1896,9 @@ def _rawFocusCandidate(event) -> Node | None:
 		parent = c.parent(source) if "selected" in states else None
 		if parent is not None and c.role(parent) == "document presentation":
 			pass
+		elif role == "filler":
+			# GTK says a web view has the focus just before the view's box has the state.
+			return _webkitEditorIn(source)
 		elif role in _INLINE_EDIT_CONTAINERS and (eventType != "object:state-changed:focused" or _detail1):
 			# Inline cell editing (issue #208) can emit state-changed:focused on the outer panel/container
 			# with "focused" already on the child paragraph rather than on the container itself.
@@ -1809,7 +1976,11 @@ def _rememberWindowFocus(event, node: Node) -> None:
 	windows return to the view that held the keyboard on activation."""
 	target = event[1] if event[0] == "object:active-descendant-changed" else node
 	window = event[1] if event[0] == "window:activate" else _foreground
-	if window is None or window.busName != target.busName or target == window:
+	if window is None or target == window:
+		return
+	if window.busName != target.busName and all(
+		target != editor for _document, editor in _webkitEditors.values()
+	):
 		return
 	if len(_windowFocus) >= MAX_QUEUED and window.key not in _windowFocus:
 		_windowFocus.clear()
@@ -2960,6 +3131,7 @@ def pumpAll() -> None:
 
 	def flushFocus() -> None:
 		activations: list = []
+		_focusSources[:] = [focusEvent[1] for focusEvent in focusEvents]
 		for index in range(len(focusEvents) - 1, -1, -1):
 			focusEvent = focusEvents[index]
 			if _prefersFocusBeforeActivation(focusEvent, focusEvents[:index]):
@@ -2975,6 +3147,7 @@ def pumpAll() -> None:
 				if _processFocus(focusEvent):
 					break
 		focusEvents.clear()
+		_focusSources.clear()
 
 	# When a batch holds a flood of focus events interleaved with non-focus events (such as a list
 	# emitting focused+selected for every row during filtering), defer flushing until after the last

@@ -1147,6 +1147,16 @@ class AtSpiBuffer(VirtualBuffer):
 			return True
 		return super()._shouldIgnoreFocus(obj)
 
+	def _cacheFocusSpeech(self, obj, focusInfo):
+		from NVDAObjects.AtSpi.chromium import ChromiumRichTextEditor
+
+		if isinstance(obj, ChromiumRichTextEditor) and not focusInfo.isCollapsed:
+			# The browse caret stays at the start of the field. Cache the enclosing controls there.
+			# Parsing the formatting of every paragraph can take longer than reading the editor.
+			focusInfo.collapse()
+			focusInfo.expand(textInfos.UNIT_CHARACTER)
+		super()._cacheFocusSpeech(obj, focusInfo)
+
 	def _set_selection(self, info, reason=OutputReason.CARET):
 		if reason != OutputReason.FOCUS:
 			self._unplacedFocus = None
@@ -1422,7 +1432,7 @@ def treeInterceptorClassFor(obj) -> type | None:
 		raw = obj.atspiRole
 		if raw in ("document text", "document spreadsheet", "document presentation"):
 			return AtSpiBuffer
-		if "editable" in obj.atspiStates:
+		if "editable" in obj.atspiStates or handler.webkitEditorOf(obj.node) is not None:
 			return None
 		attrs = obj.atspiAttributes
 		xmlRole = attrs.get("xml-roles", "").split(" ")[0]

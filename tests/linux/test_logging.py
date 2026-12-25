@@ -474,6 +474,86 @@ WATCHDOG_FAST = """
 """
 
 
+def test_watchdogSamplesOnlyTheMainThreadOncePerStall(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		startLog(tmp_path / "nvda.log")
+		+ """
+		import time
+		import watchdog
+
+		sampled = whenLogged("Main thread sample after ")
+		recovered = whenLogged("Recovered from potential freeze")
+
+		def stalledCall(privateValue):
+			watchdog.alive()
+			seen = sampled.wait(3)  # privateSourceMarker
+			# Stay stuck over another watchdog check, without reaching recovery.
+			if seen:
+				time.sleep(0.6)
+			watchdog.asleep()
+			return seen and recovered.wait(3)
+
+		watchdog.initialize()
+		try:
+			first = stalledCall("privateValueMarker")
+			sampled.clear()
+			recovered.clear()
+			second = stalledCall("privateValueMarker")
+		finally:
+			watchdog.terminate()
+		result = [first, second, logText()]
+		""",
+	)
+	done.assertClean()
+	first, second, text = done.value
+	assert first and second
+	times = re.findall(r"Main thread sample after ([\d.]+) seconds", text)
+	assert len(times) == 2 and all(float(t) >= 1 for t in times)
+	assert len(re.findall(r"__harness__\.stalledCall:\d+", text)) == 2
+	assert "privateSourceMarker" not in text
+	assert "privateValueMarker" not in text
+	assert "code.py" not in text
+	assert "watchdog._watcher:" not in text
+	assert "Starting freeze recovery" not in text
+
+
+def test_watchdogSamplingRequiresDebugAndToleratesDeniedFrameAccess(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		startLog(tmp_path / "nvda.log")
+		+ """
+		from unittest.mock import patch
+		import watchdog
+
+		# Step the watcher's clock through the entire wait without starting a recovery.
+		now = 0.0
+		def advance(delay):
+			global now
+			now += delay
+
+		watchdog.isRunning = True
+		watchdog._timer = lambda: now
+		watchdog._terminating.wait = advance
+		with patch("sys._current_frames", side_effect=RuntimeError("privateErrorMarker")) as frames:
+			for level in (log.INFO, log.DEBUG):
+				log.setLevel(level)
+				watchdog.alive()
+				# The watcher enters this wait only after the first missed heartbeat.
+				advance(0.75)
+				watchdog._waitUntilNormalCoreAliveTimeout(watchdog._lastAlive)
+				if level == log.INFO:
+					frames.assert_not_called()
+			frames.assert_called_once()
+		result = logText()
+		""",
+	)
+	done.assertClean()
+	assert "Main thread sample after 1.000 seconds" in done.value
+	assert "Stack unavailable" in done.value
+	assert "privateErrorMarker" not in done.value
+
+
 def test_watchdogLogsStackOfFrozenCore(tmp_path: Path):
 	done = harness.runChild(
 		tmp_path,
@@ -639,5 +719,6 @@ def test_watchdogQuietWhileCoreRuns(tmp_path: Path):
 	assert done.value["asleep"] is True
 	assert not done.value["watcherLeft"]
 	assert "Starting freeze recovery" not in done.value["log"]
+	assert "Main thread sample" not in done.value["log"]
 	# alive() and asleep() run around every queued function; a pair costs about a microsecond.
 	assert done.value["perPump"] < 20e-6, done.value["perPump"]

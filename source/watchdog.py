@@ -3,7 +3,8 @@
 Upstream notices a frozen core through a Windows waitable timer, and recovers by cancelling the COM
 and SendMessage calls the main thread is blocked in. Linux has neither kind of call. What carries
 over unchanged is the diagnosis: the core reports alive and asleep, and a watcher thread logs every
-thread's stack, with upstream's messages and thresholds, once the core stops reporting.
+thread's stack, with upstream's messages and thresholds, once the core stops reporting. At debug
+level it also samples the main thread once during shorter stalls, before recovery starts.
 
 Recovery is reduced to its signal, and only cancellableExecute acts on it, by refusing new calls
 from the main thread. While recovery runs, isCancellingCalls() is True and the descriptor from
@@ -15,6 +16,7 @@ freezes the core for as long as it takes, and the watchdog only logs where it is
 """
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 from time import perf_counter as _timer
@@ -41,6 +43,8 @@ def __getattr__(attrName: str) -> Any:
 
 MIN_CORE_ALIVE_TIMEOUT = 0.5
 """The minimum time (seconds) to wait for the core to be alive."""
+MAIN_THREAD_SAMPLE_TIMEOUT = 1.0
+"""Seconds without a heartbeat before taking a single debug sample of the main thread."""
 NORMAL_CORE_ALIVE_TIMEOUT = 10
 """Seconds to wait for the core to be alive under normal circumstances."""
 RECOVER_ATTEMPT_INTERVAL = 0.05
@@ -135,16 +139,47 @@ def _isAlive() -> bool:
 	return not isRunning or _coreIsAsleep or _timer() - _lastAlive < MIN_CORE_ALIVE_TIMEOUT
 
 
+def _mainThreadStack() -> str:
+	"""Return only code locations, innermost first. Never read source lines, paths or frame locals."""
+	try:
+		frame = sys._current_frames().get(threading.main_thread().ident)
+		locations = []
+		while frame is not None and len(locations) < 20:
+			module = frame.f_globals.get("__name__")
+			if type(module) is not str or not module.replace(".", "_").isidentifier():
+				module = "?"
+			name = frame.f_code.co_name
+			if not name.isidentifier():
+				name = "?"
+			locations.append(f"{module}.{name}:{frame.f_lineno}")
+			frame = frame.f_back
+		return "\n".join(locations) or "Stack unavailable"
+	except Exception:  # noqa: BLE001
+		# An audit hook can deny frame access. Keep the watchdog running without logging the exception.
+		return "Stack unavailable"
+
+
 def _waitUntilNormalCoreAliveTimeout(waitedSince: float) -> None:
 	# Upstream cuts this wait short when the foreground window or thread has changed, which it reads
 	# from Win32. Nothing here learns that focus has moved to another application, so the full
 	# timeout always applies, as upstream's does for its safe window classes.
 	logged = False
+	sampled = False
 	while _timer() - waitedSince < NORMAL_CORE_ALIVE_TIMEOUT and not _isAlive():
 		if not logged:
 			logged = True
 			log.debug(f"Potential freeze, waiting up to {NORMAL_CORE_ALIVE_TIMEOUT} seconds.")
-		_terminating.wait(MIN_CORE_ALIVE_TIMEOUT)
+		delay = MIN_CORE_ALIVE_TIMEOUT
+		if not sampled and log.isEnabledFor(log.DEBUG):
+			elapsed = _timer() - waitedSince
+			if elapsed < MAIN_THREAD_SAMPLE_TIMEOUT:
+				delay = min(delay, MAIN_THREAD_SAMPLE_TIMEOUT - elapsed)
+			elif _lastAlive == waitedSince:
+				sampled = True
+				stack = _mainThreadStack()
+				if _lastAlive == waitedSince and isRunning:
+					log.debug(f"Main thread sample after {elapsed:.3f} seconds (innermost first):\n{stack}")
+		_terminating.wait(delay)
 	if logged and _isAlive():
 		log.debug(f"Recovered from potential freeze after {_timer() - waitedSince} seconds.")
 

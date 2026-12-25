@@ -7,6 +7,14 @@
 #include <utility>
 
 namespace keyd {
+// Service manager descriptors are borrowed until the listener or Evdev takes ownership.
+struct ServiceFiles {
+	int listener = -1;
+	int pointer = -1;
+	bool operator==(const ServiceFiles &) const = default;
+};
+ServiceFiles serviceFiles();
+
 class Fd {
 	int fd = -1;
 

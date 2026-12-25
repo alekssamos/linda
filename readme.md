@@ -103,7 +103,7 @@ The maintainer uses Linda daily on MATE with X11. Linda changes frequently. If y
 
 ### Wayland sessions
 
-The [Wayland guide](docs/wayland.md#desktop-testing-and-known-limitations) covers GNOME, Plasma and sway, including tested versions, lock screens, layouts and known focus issues. Mouse tracking, mouse commands, Screen Curtain and Visual Highlight are unavailable on Wayland. **The screen remains visible even if you previously enabled Screen Curtain.**
+The [Wayland guide](docs/wayland.md#desktop-testing-and-known-limitations) covers GNOME, Plasma and sway, including tested versions, lock screens, layouts and known focus issues. On Wayland, an updated `linda-keyd` and its systemd unit can provide left and right clicks and button locks at the current pointer position. This requires systemd 253 or newer. Mouse tracking, scrolling with mouse commands, routing between the pointer and navigator object, Screen Curtain and Visual Highlight remain unavailable. **The screen remains visible even if you previously enabled Screen Curtain.**
 
 ### If an application is silent
 

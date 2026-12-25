@@ -26,7 +26,7 @@ Grabs::Grabs(Operation revoke, Operation destroy) {
 	if (!pthread_attr_setstacksize(&attr, 128 * 1024)) {
 		for (auto &worker : workers) {
 			worker.owner = this;
-			worker.operation = &worker == &workers.back() ? destroy : revoke;
+			worker.operation = started < MAX_GRABBED ? revoke : destroy;
 			if (pthread_create(&worker.thread, &attr, run, &worker)) {
 				break;
 			}
@@ -78,7 +78,7 @@ std::optional<size_t> Grabs::add(int fd) {
 	return {};
 }
 bool Grabs::holding() const {
-	if (virtualHeld) {
+	if (virtualHeld || workers.back().fd >= 0) {
 		return true;
 	}
 	for (size_t i = 0; i < MAX_GRABBED; ++i) {
@@ -100,7 +100,28 @@ void Grabs::releaseAll() {
 	}
 }
 
+// OpenFile= supplies a second independent open, at fd 3 for this unit. A dup of the
+// keyboard's open would share its device. Never reopen the path with extra privileges.
+static Fd takePointerInput() {
+	int fd = serviceFiles().pointer;
+	if (fd < 0) {
+		return {};
+	}
+	struct stat st{};
+	int flags = fcntl(fd, F_GETFL);
+	if (flags < 0 || (flags & O_ACCMODE) != O_RDWR || fstat(fd, &st) || !S_ISCHR(st.st_mode) ||
+		st.st_rdev != makedev(10, 223)) {
+		return {};
+	}
+	Fd file(fd);
+	if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, flags | O_NONBLOCK)) {
+		return {};
+	}
+	return file;
+}
+
 bool Evdev::keepUinput() {
+	pointerInput = takePointerInput();
 	struct stat st{};
 	if (fstat(STDIN_FILENO, &st) || !S_ISCHR(st.st_mode) || st.st_rdev != makedev(10, 223)) {
 		uinput.reset(::open("/dev/uinput", O_CLOEXEC | O_NONBLOCK | O_RDWR));
@@ -432,6 +453,57 @@ class EvController final : public Controller {
 		return code < axes.size() ? axes[code] : std::optional<Range>{};
 	}
 };
+bool virtualAppeared(const fs::path &directory) {
+	std::error_code ec;
+	for (fs::directory_iterator it(directory, ec); !ec && it != fs::directory_iterator();
+		 it.increment(ec)) {
+		if (!it->path().filename().string().starts_with("event")) {
+			continue;
+		}
+		if (auto id = devNumber(it->path())) {
+			return fs::exists("/run/udev/data/c" + *id, ec);
+		}
+	}
+	return false;
+}
+
+class EvPointer final : public VirtualOutput {
+	Fd &file;
+	Grabs &grabs;
+	KeySet down;
+
+  public:
+	fs::path directory;
+	EvPointer(Fd &f, Grabs &g) : file(f), grabs(g) {}
+	~EvPointer() override {
+		if (ioctl(file.get(), UI_DEV_DESTROY, 0) < 0) {
+			file.reset();
+		}
+		grabs.setHeldPointer(-1);
+	}
+	std::optional<bool> appeared() override { return virtualAppeared(directory); }
+	bool emitFrame(std::span<const InputEvent> events) override {
+		// If a write stalls, destroy this device independently of keyboard recovery.
+		for (auto e : events) {
+			if (e.kind == EV_KEY && e.value) {
+				grabs.setHeldPointer(file.get());
+			}
+		}
+		if (!writeFrame(file.get(), events)) {
+			return false;
+		}
+		for (auto e : events) {
+			if (e.kind == EV_KEY) {
+				down[e.code] = e.value != 0;
+			}
+		}
+		if (down.none()) {
+			grabs.setHeldPointer(-1);
+		}
+		return true;
+	}
+};
+
 class EvVirtual final : public VirtualKeyboard {
 	Fd file;
 	Grabs &grabs;
@@ -466,17 +538,7 @@ class EvVirtual final : public VirtualKeyboard {
 	}
 	int fd() const override { return file.get(); }
 	std::optional<bool> appeared() override {
-		std::error_code ec;
-		for (fs::directory_iterator it(directory, ec); !ec && it != fs::directory_iterator();
-			 it.increment(ec)) {
-			if (!it->path().filename().string().starts_with("event")) {
-				continue;
-			}
-			if (auto id = devNumber(it->path())) {
-				return fs::exists("/run/udev/data/c" + *id, ec);
-			}
-		}
-		return false;
+		return virtualAppeared(directory);
 	}
 	bool emit(uint16_t code, int value) override {
 		InputEvent e{EV_KEY, code, value};
@@ -590,6 +652,45 @@ std::unique_ptr<Controller> Evdev::openController(const Found &found) {
 		return {};
 	}
 	return std::make_unique<EvController>(std::move(fd), d->abs);
+}
+std::unique_ptr<VirtualOutput> Evdev::createPointer() {
+	if (!pointerInput) {
+		return {};
+	}
+	int fd = pointerInput.get();
+	// Keep the kernel's absolute-mouse exclusion for joydev. No keyboard bits,
+	// extra axes or other buttons belong on this device.
+	for (int t : {EV_KEY, EV_ABS}) {
+		if (ioctl(fd, UI_SET_EVBIT, t) < 0) {
+			return {};
+		}
+	}
+	for (int button : {BTN_LEFT, BTN_RIGHT, BTN_MIDDLE}) {
+		if (ioctl(fd, UI_SET_KEYBIT, button) < 0) {
+			return {};
+		}
+	}
+	for (int code : {ABS_X, ABS_Y}) {
+		uinput_abs_setup axis{};
+		axis.code = code;
+		axis.absinfo.maximum = POINTER_MAX;
+		if (ioctl(fd, UI_ABS_SETUP, &axis) < 0) {
+			return {};
+		}
+	}
+	uinput_setup setup{};
+	setup.id = {BUS_VIRTUAL, VIRTUAL_VENDOR, POINTER_PRODUCT, 1};
+	std::strcpy(setup.name, POINTER_NAME);
+	if (ioctl(fd, UI_DEV_SETUP, &setup) < 0 || ioctl(fd, UI_DEV_CREATE, 0) < 0) {
+		return {};
+	}
+	auto device = std::make_unique<EvPointer>(pointerInput, guard);
+	char name[64]{};
+	if (ioctl(fd, UI_GET_SYSNAME(sizeof(name) - 1), name) < 0 || !inputNumber(name)) {
+		return {};
+	}
+	device->directory = fs::path(SYS_VIRTUAL_INPUT) / name;
+	return device;
 }
 std::unique_ptr<VirtualKeyboard> Evdev::createVirtual() {
 	Fd file(uinput ? fcntl(uinput.get(), F_DUPFD_CLOEXEC, 3)

@@ -87,6 +87,23 @@ Request decode(Bytes data, uint32_t features) {
 		r.seq = get<uint64_t>(data, 1);
 		r.waiting = get<uint64_t>(data, 9);
 		return r;
+	case POINTER_MOVE:
+		if (!(features & FEATURE_POINTER) || data.size() != 9) {
+			break;
+		}
+		r.tag = get<uint32_t>(data, 1);
+		r.x = get<uint16_t>(data, 5);
+		r.y = get<uint16_t>(data, 7);
+		return r;
+	case POINTER_BUTTON:
+		if (!(features & FEATURE_POINTER) || data.size() != 7 || data[5] < POINTER_LEFT ||
+			data[5] > POINTER_MIDDLE || data[6] > 1) {
+			break;
+		}
+		r.tag = get<uint32_t>(data, 1);
+		r.button = data[5];
+		r.value = data[6];
+		return r;
 	case SET_CONTROLLER:
 		if (!(features & FEATURE_CONTROLLER) || data.size() != 3 || data[1] > CONTROLLER_BUTTONS_AND_STICKS ||
 			data[2] > 95) {
@@ -126,6 +143,9 @@ Packet locks(uint16_t leds) {
 }
 Packet echo(uint32_t counter) {
 	return message(HEARTBEAT_ECHO, counter);
+}
+Packet pointed(uint32_t tag, uint8_t outcome) {
+	return message(POINTED, tag, outcome);
 }
 Packet typed(uint32_t tag, uint64_t seq, uint8_t outcome) {
 	return message(TYPED, tag, seq, outcome);

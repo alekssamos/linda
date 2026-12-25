@@ -370,6 +370,12 @@ def hasKeySource() -> bool:
 	return _source is not None
 
 
+def pointerSource():
+	"""The Wayland route's current kernel source, if it has a separate pointer."""
+	getSource = getattr(_source, "pointerSource", None)
+	return getSource() if getSource is not None else None
+
+
 def holdsKeyboard() -> bool:
 	"""Whether NVDA holds the keyboard now, for input help or for another computer: the window that had
 	the keyboard says it is inactive until NVDA lets go."""

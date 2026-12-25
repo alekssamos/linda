@@ -403,6 +403,20 @@ class _Item:
 	typed: bool = False
 
 
+#: Include requests awaiting a reply. Even an unresponsive helper cannot accumulate stale clicks.
+POINTER_LIMIT = 64
+
+
+@dataclass(frozen=True)
+class _PointRequest:
+	tag: int
+	packet: bytes
+	deadline: float
+	button: int = 0  # Zero for an absolute move.
+	down: bool = False
+	done: Callable[[bool], None] | None = None
+
+
 class KernelKeySource:
 	"""A KeySource taking keys from linda-keyd over a connection keydClient.connect made."""
 
@@ -576,6 +590,16 @@ class KernelKeySource:
 		#: Whether Num Lock was on before a numpad key was typed under the other state, until it is put
 		#: back as the last such key is released.
 		self._numLockBefore: bool | None = None
+		#: Producers append under this lock. The socket thread sends the head and keeps it
+		#: until the matching POINTED. The current seat owns all state, including positions.
+		self._pointLock = threading.Lock()
+		self._pointQueue: deque[_PointRequest] = deque()
+		self._pointSent = self._pointOverflow = self._pointFailed = False
+		self._pointTag = 0
+		self._pointLost = False
+		self._pointPosition: tuple[int, int] | None = None
+		self._pointerDown: frozenset[int] = frozenset()
+		self._pointHeld: set[int] = set()
 
 	def start(
 		self,
@@ -891,6 +915,179 @@ class KernelKeySource:
 			and bool(self._welcome.features & keydClient.FEATURE_TYPING)
 			and not self._lost
 		)
+
+	# The pointer queue is separate from _commands so a flood of moves cannot
+	# starve keyboard verdicts. The socket thread never waits for a reply.
+	@property
+	def canPoint(self) -> bool:
+		"""The helper granted a separate pointer and holds this session's keyboard."""
+		return (
+			bool(self._welcome.features & keydClient.FEATURE_POINTER)
+			and self._holding
+			and not self._lost
+			and not self._stopping
+			and not self._pointOverflow
+			and not self._pointLost
+		)
+
+	def _nextPointTag(self) -> int:
+		self._pointTag = self._pointTag % 0xFFFFFFFF + 1
+		return self._pointTag
+
+	def pointerMove(self, x: int, y: int) -> None:
+		"""Queue an absolute position. Supersede only an adjacent, unsent move."""
+		with self._pointLock:
+			if not self.canPoint:
+				return
+			queue = self._pointQueue
+			wake = not queue
+			deadline = time.monotonic() + self._welcome.heartbeatTimeout
+			tag = self._nextPointTag()
+			packet = keydClient.pointerMove(tag, x, y)
+			if len(queue) > int(self._pointSent) and not queue[-1].button:
+				queue[-1] = _PointRequest(tag, packet, queue[-1].deadline)
+			elif len(queue) >= POINTER_LIMIT:
+				self._pointOverflow = wake = True
+			else:
+				queue.append(_PointRequest(tag, packet, deadline))
+			self._pointPosition = (x, y)
+			self._pointFailed = False
+		if wake:
+			self._wake()
+
+	def pointerPosition(self) -> tuple[int, int] | None:
+		"""Last position requested on this connection, forgotten on refusal or loss of the seat."""
+		return self._pointPosition if self.canPoint else None
+
+	def pointerButton(
+		self, button: int, down: bool, *, click: bool = False, done: Callable[[bool], None] | None = None
+	) -> None:
+		"""Queue one transition or a whole click. Report success only after the final acknowledgement."""
+		wake = False
+		with self._pointLock:
+			queue = self._pointQueue
+			if (
+				self.canPoint
+				and (down or not click)
+				and down != (button in self._pointerDown)
+				and not (down and self._pointFailed)
+			):
+				states = (True, False) if click else (down,)
+				if len(queue) + len(states) > POINTER_LIMIT:
+					self._pointOverflow = wake = True
+				else:
+					wake = not queue
+					deadline = time.monotonic() + self._welcome.heartbeatTimeout
+					for state in states:
+						tag = self._nextPointTag()
+						packet = keydClient.pointerButton(tag, button, state)
+						callback = None if click and state else done
+						queue.append(_PointRequest(tag, packet, deadline, button, state, callback))
+					if states[-1]:
+						self._pointerDown = self._pointerDown | {button}
+					else:
+						self._pointerDown = self._pointerDown - {button}
+					done = None
+		if wake:
+			self._wake()
+		if done is not None:
+			self._tell(done, False)
+
+	def isPointerButtonDown(self, button: int) -> bool:
+		"""Include pending requests so a second toggle can immediately unlock."""
+		return self.canPoint and button in self._pointerDown
+
+	def _pointerDue(self, now: float) -> float | None:
+		"""Bound blocked sends and missing replies, including a press the helper may already hold."""
+		if not self._pointQueue:
+			return None
+		with self._pointLock:
+			first = self._pointQueue[0]
+			if not self._pointOverflow and now < first.deadline:
+				return first.deadline
+			mayBeHeld = self._pointHeld or (self._pointSent and first.button)
+			self._pointLost = True
+		if mayBeHeld:
+			# Disconnecting releases a held button even if the socket cannot accept its release.
+			self._loseHelper("it could not complete a pointer action while a button might be held")
+		else:
+			# Disable only the pointer. No stale click can follow a timed out move.
+			self._forgetPointer()
+		return None
+
+	def _sendPointQueue(self) -> None:
+		"""Send at most one packet. Until it succeeds a later click could land at the old position."""
+		if self._pointerDue(time.monotonic()) is None:
+			return
+		with self._pointLock:
+			if self._pointSent or not self.canPoint:
+				return
+			request = self._pointQueue[0]
+			self._pointSent = True
+		# _send can close the connection and discard the queue. Never hold the lock over I/O.
+		if self._send(request.packet, blocked=None) is None:
+			with self._pointLock:
+				self._pointSent = False
+				# A move may have arrived while send() was running.
+				if not request.button and len(self._pointQueue) > 1 and not self._pointQueue[1].button:
+					self._pointQueue.popleft()
+
+	def _onPointed(self, message: keydClient.Pointed, now: float) -> None:
+		if self._pointerDue(now) is None or not self._pointSent:
+			return
+		with self._pointLock:
+			request = self._pointQueue[0]
+			if request.tag != message.tag:
+				# E.g. a delayed reply from before RELEASED. Never advance on the wrong reply.
+				return
+			self._pointSent = False
+			self._pointQueue.popleft()
+			success = message.outcome == keydClient.POINTED_OUT
+			if success and request.button:
+				if request.down:
+					self._pointHeld.add(request.button)
+				else:
+					self._pointHeld.discard(request.button)
+			callbacks = [request.done] if request.done is not None else []
+			mayBeHeld = False
+			if not success:
+				# Drop all dependent input. A refused move also bars a press arriving just
+				# after this reply until a fresh position has been requested.
+				self._pointFailed = not request.button or any(not r.button for r in self._pointQueue)
+				self._pointPosition = None
+				if message.outcome == keydClient.POINTED_LOST:
+					# The helper destroyed the pointer, but it can still serve the keyboard.
+					self._pointLost = True
+					self._pointHeld.clear()
+				else:
+					mayBeHeld = request.button in self._pointHeld or any(
+						r.button in self._pointHeld and not r.down for r in self._pointQueue
+					)
+				self._pointerDown = frozenset(self._pointHeld)
+				callbacks.extend(self._cancelPointQueue())
+		if mayBeHeld:
+			# A release was refused or discarded. Disconnect so the helper lets go.
+			self._loseHelper("it could not complete a pointer release")
+		for callback in callbacks:
+			self._tell(callback, success)
+
+	def _cancelPointQueue(self) -> list[Callable[[bool], None]]:
+		"""Collect each command's result callback under _pointLock. Notify only after unlocking."""
+		# A click has one callback, on its release. A move has none.
+		callbacks = [r.done for r in self._pointQueue if r.done is not None]
+		self._pointQueue.clear()
+		return callbacks
+
+	def _forgetPointer(self) -> None:
+		with self._pointLock:
+			callbacks = self._cancelPointQueue()
+			self._pointSent = self._pointOverflow = self._pointFailed = False
+			self._pointerDown = frozenset()
+			self._pointHeld.clear()
+			self._pointPosition = None
+		if not self._stopping:
+			for callback in callbacks:
+				self._tell(callback, False)
 
 	def _currentLockKeys(self) -> dict[int, int]:
 		if self._environment is not None:
@@ -1541,16 +1738,18 @@ class KernelKeySource:
 
 	# The helper's connection, on the source's own thread.
 
-	def _send(self, message: bytes) -> bool:
-		"""Send a message to the helper; whether it went."""
+	def _send(self, message: bytes, blocked: bool | None = False) -> bool | None:
+		"""Send a message to the helper; whether it went, or blocked when the connection did not take it
+		now."""
 		if self._lost:
 			return False
 		try:
 			self._sock.send(message)
 		except BlockingIOError:
 			# The helper is not reading what this sends; it drops a client that does not read its own.
-			log.debugWarning("linda-keyd is not reading what NVDA sends")
-			return False
+			if blocked is False:
+				log.debugWarning("linda-keyd is not reading what NVDA sends")
+			return blocked
 		except OSError as e:
 			# The helper says why before it closes, and a send that finds it closed comes before that is
 			# read: what it said is the reason, not the broken pipe.
@@ -1587,6 +1786,7 @@ class KernelKeySource:
 				# Stopped by NVDA: the helper lets go as the connection closes.
 				self._releaseAll()
 				self._lost = True
+				self._forgetPointer()
 			try:
 				self._sock.close()
 			except OSError:
@@ -1604,14 +1804,14 @@ class KernelKeySource:
 			if now - woke > FROZEN:
 				# Stopped between two waits, as the commands above take next to nothing.
 				self._thawed(now - woke, now)
-			deadlines = [self._answer(now), self._beat(now), self._repeatNow(now)]
+			deadlines = [self._answer(now), self._beat(now), self._repeatNow(now), self._pointerDue(now)]
 			if self._lost:
 				return
 			due = min((t for t in deadlines if t is not None), default=None)
 			began = time.monotonic()
-			readable, _w, _x = select.select(
+			readable, writable, _x = select.select(
 				[self._sock, self._wakeRead],
-				[],
+				[self._sock] if self._pointQueue and not self._pointSent else [],
 				[],
 				None if due is None else max(0.0, due - began),
 			)
@@ -1623,6 +1823,8 @@ class KernelKeySource:
 				os.read(self._wakeRead, 4096)
 			if self._sock in readable:
 				self._readHelper()
+			if self._sock in writable and not self._lost:
+				self._sendPointQueue()
 
 	def _readHelper(self, atEnd: bool = True) -> None:
 		"""Act on every message the helper has sent.
@@ -1699,6 +1901,8 @@ class KernelKeySource:
 				)
 				if self._environment is not None:
 					self._tell(self._environment.noteVirtual, status)
+			case keydClient.Pointed():
+				self._onPointed(message, now)
 			case keydClient.ControllerInput():
 				if self._onControllerInput is not None:
 					try:
@@ -1714,6 +1918,7 @@ class KernelKeySource:
 		self._holding = False
 		emergency = reason == keydClient.RELEASED_EMERGENCY
 		self._releaseAll(dropUndecided=emergency)
+		self._forgetPointer()
 		if reason in (keydClient.RELEASED_BACKGROUND, keydClient.RELEASED_SESSION_UNKNOWN):
 			# It captures again by itself once this session is in front again, before which no key of
 			# this session's comes anywhere, or once logind says which session is; meanwhile the keys
@@ -1731,6 +1936,7 @@ class KernelKeySource:
 		self._releaseAll()
 		self._lost = True
 		self._holding = False
+		self._forgetPointer()
 		self._virtualReady = False
 		if self._environment is not None:
 			self._detach()

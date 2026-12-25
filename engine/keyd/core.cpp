@@ -1,6 +1,7 @@
 #include "core.hpp"
 namespace keyd {
 namespace {
+constexpr uint16_t pointerButtons[] = {BTN_LEFT, BTN_RIGHT, BTN_MIDDLE};
 constexpr std::string_view busy = "another client of the session in front is being served";
 bool modifier(uint16_t code) {
 	return std::ranges::find(MODIFIERS, code) != std::end(MODIFIERS);
@@ -20,7 +21,8 @@ Events releases(const KeySet &buttons) {
 } // namespace
 
 bool Core::holding() const {
-	return std::ranges::any_of(keyboards, [](auto &p) { return p.second.state == DeviceStatus::Held; }) ||
+	return (client && client->pointer.down.any()) ||
+		   std::ranges::any_of(keyboards, [](auto &p) { return p.second.state == DeviceStatus::Held; }) ||
 		   std::ranges::any_of(pressed, [](auto n) { return n > 0; });
 }
 std::optional<Time> Core::oldestUndecided() const {
@@ -63,8 +65,10 @@ std::optional<Time> Core::nextWake() const {
 		}
 	}
 	if (settling) {
-		auto &s = *settling;
-		at(s.appeared ? *s.appeared + VIRTUAL_SETTLE : std::min(s.look, s.made + VIRTUAL_APPEAR_TIMEOUT));
+		at(settling->nextWake());
+	}
+	if (client && client->pointer.settling) {
+		at(client->pointer.settling->nextWake());
 	}
 	for (auto &[n, k] : keyboards) {
 		if (k.state != DeviceStatus::Held) {
@@ -148,6 +152,7 @@ void Core::disconnected(ConnId conn, Time now) {
 	if (client && client->conn == conn) {
 		log("the client, process " + std::to_string(client->peer.pid) + " of user " +
 			std::to_string(client->peer.uid) + ", has gone");
+		client->pointer.release();
 		client.reset();
 		if (capturing) {
 			letGo({}, false, now);
@@ -171,12 +176,27 @@ void Core::admitted(ConnId conn, Admission result, Time now) {
 			dropClient(Goodbye::Replaced, "a client of the session now in front took this one's place", now);
 		}
 		auto features = it->second.features & FEATURES_KNOWN;
-		client = Client{conn, it->second.peer, std::get<std::string>(std::move(result)), features, now, now};
+		client = Client{conn, it->second.peer, std::get<std::string>(std::move(result)), features, now};
+		// Only an admitted client of the active session can ask for a pointer. Missing systemd
+		// support or a failed device must leave every keyboard feature available.
+		if (features & FEATURE_POINTER) {
+			auto &pointer = client->pointer;
+			if (!asleep && sessionInFront() == client->session) {
+				pointer.device = devices.createPointer();
+			}
+			if (pointer.device) {
+				pointer.settling = Settling{now, now};
+				pointer.settle(now);
+			}
+			if (!pointer.device) {
+				client->features &= ~FEATURE_POINTER;
+			}
+		}
 		callers.erase(it);
 		nextSeq = 1;
 		told.clear();
 		late.clear();
-		sendClient(welcome(features));
+		sendClient(welcome(client->features));
 		tellLocks();
 		log("admitted process " + std::to_string(client->peer.pid) + " of user " +
 			std::to_string(client->peer.uid) + ", of session " + printable(client->session));
@@ -251,11 +271,10 @@ bool Core::thawed(Time now) {
 	}
 	unanswered.reset();
 	if (settling) {
-		settling->made = std::max(settling->made, now);
-		settling->look = std::max(settling->look, now);
-		if (settling->appeared) {
-			settling->appeared = std::max(*settling->appeared, now);
-		}
+		settling->thaw(now);
+	}
+	if (client && client->pointer.settling) {
+		client->pointer.settling->thaw(now);
 	}
 	return true;
 }
@@ -343,6 +362,7 @@ void Core::dropClient(Goodbye reason, std::string_view text, Time now) {
 		return;
 	}
 	auto conn = client->conn;
+	client->pointer.release();
 	client.reset();
 	if (capturing) {
 		letGo({}, false, now);
@@ -363,6 +383,9 @@ void Core::tick(Time now) {
 		}
 	}
 	endRefusalSpan(now);
+	if (client) {
+		client->pointer.settle(now);
+	}
 	settleVirtual(now);
 	for (auto it = keyboards.begin(); it != keyboards.end();) {
 		auto &[n, k] = *it++;
@@ -459,6 +482,10 @@ void Core::clientSaid(Request req, Time now) {
 	case LATE_PASS:
 		latePass(req.seq, req.waiting);
 		break;
+	case POINTER_MOVE:
+	case POINTER_BUTTON:
+		sendClient(pointed(req.tag, point(req, now)));
+		break;
 	case SET_CONTROLLER:
 		client->controllerMode = req.mode;
 		client->deadzone = req.deadzone;
@@ -524,11 +551,11 @@ void Core::putLate(uint64_t seq) {
 		return true;
 	});
 }
-bool Core::Client::take(Time now) {
-	constexpr auto each = std::chrono::duration_cast<Duration>(1s) / TYPED_PER_SECOND;
+bool Core::Bucket::take(Time now) {
+	auto each = std::chrono::duration_cast<Duration>(1s) / rate;
 	auto earned = std::max(Duration::zero(), now - since) / each;
-	if (earned >= TYPED_BURST - tokens) {
-		tokens = TYPED_BURST;
+	if (earned >= burst - tokens) {
+		tokens = burst;
 		since = now;
 	} else {
 		tokens += earned;
@@ -551,6 +578,90 @@ bool Core::sysrqRefuses(uint16_t code) const {
 	bool hasAlt = altOnVirtual() || std::ranges::any_of(heldBack, [](auto key) { return alt(key.second); });
 	return sysrqActive || (code == KEY_SYSRQ && hasAlt) || (alt(code) && pressed[KEY_SYSRQ]);
 }
+void Core::Pointer::settle(Time now) {
+	if (settling) {
+		switch (settling->check(*device, now)) {
+		case Settling::Pending:
+			return;
+		case Settling::Failed:
+			device.reset();
+			break;
+		case Settling::Ready:
+			break;
+		}
+		settling.reset();
+	}
+}
+bool Core::Pointer::write(std::initializer_list<InputEvent> events) {
+	if (device->emitFrame(events)) {
+		return true;
+	}
+	// A partial frame can leave a button down. Remove only the pointer and refuse future
+	// requests on this connection. The keyboard and any pending verdicts remain intact.
+	device.reset();
+	down.reset();
+	return false;
+}
+void Core::Pointer::release() {
+	for (size_t i = 0; i < down.size(); ++i) {
+		if (down[i] && !write({{EV_KEY, pointerButtons[i], 0}})) {
+			break;
+		}
+	}
+	down.reset();
+}
+uint8_t Core::point(Request req, Time now) {
+	auto &p = client->pointer;
+	if (!p.device) {
+		return POINTED_LOST;
+	}
+	if (req.kind == POINTER_BUTTON && !req.value) {
+		// A release must never wait for the rate limit or another keyboard verdict.
+		auto index = req.button - POINTER_LEFT;
+		if (!p.down[index]) {
+			return POINTED_NOT_DOWN;
+		}
+		client->pointing.take(now);
+		if (!p.write({{EV_KEY, pointerButtons[index], 0}})) {
+			return POINTED_LOST;
+		}
+		p.down.reset(index);
+		return POINTED_OUT;
+	}
+	if (!mayType() || p.settling) {
+		return POINTED_REFUSED_STATE;
+	}
+	if (req.kind == POINTER_MOVE) {
+		if (!client->pointing.take(now)) {
+			return POINTED_REFUSED_FULL;
+		}
+		// The kernel filters unchanged axes. On a repeat (including an initial 0,0), force a
+		// fresh absolute event so the user's physical mouse may have moved in the meantime.
+		auto destination = std::pair{req.x, req.y};
+		if (p.position == destination && !p.write({{EV_ABS, ABS_X, req.x ^ 1}})) {
+			return POINTED_LOST;
+		}
+		if (!p.write({{EV_ABS, ABS_X, req.x}, {EV_ABS, ABS_Y, req.y}})) {
+			return POINTED_LOST;
+		}
+		p.position = destination;
+		return POINTED_OUT;
+	}
+	auto index = req.button - POINTER_LEFT;
+	auto code = pointerButtons[index];
+	if (p.down[index] || sysrqRefuses(code)) {
+		return POINTED_REFUSED_BUTTON;
+	}
+	if (!client->pointing.take(now)) {
+		return POINTED_REFUSED_FULL;
+	}
+	flushModifiers();
+	if (virtualBroken || !p.write({{EV_KEY, code, 1}})) {
+		return POINTED_LOST;
+	}
+	p.down.set(index);
+	return POINTED_OUT;
+}
 void Core::typeKey(Request req, Time now) {
 	bool press = req.value;
 	auto code = req.code;
@@ -568,7 +679,7 @@ void Core::typeKey(Request req, Time now) {
 		refused = TYPED_REFUSED_FULL;
 	}
 	// Never prevent a release because the bucket ran dry.
-	if (!refused && !client->take(now) && press) {
+	if (!refused && !client->typing.take(now) && press) {
 		refused = TYPED_REFUSED_FULL;
 	}
 	if (refused) {
@@ -782,27 +893,44 @@ void Core::reconcile(Time now) {
 		rescan(now);
 	}
 }
+Time Core::Settling::nextWake() const {
+	return appeared ? *appeared + VIRTUAL_SETTLE : std::min(look, made + VIRTUAL_APPEAR_TIMEOUT);
+}
+void Core::Settling::thaw(Time now) {
+	made = std::max(made, now);
+	look = std::max(look, now);
+	if (appeared) {
+		appeared = std::max(*appeared, now);
+	}
+}
+Core::Settling::Status Core::Settling::check(VirtualOutput &device, Time now) {
+	bool overdue = now >= made + VIRTUAL_APPEAR_TIMEOUT;
+	if (!appeared && (now >= look || overdue)) {
+		auto result = device.appeared();
+		if (result && *result) {
+			appeared = now;
+		} else if (result && !overdue) {
+			look = now + KEYS_UP_RETRY;
+		} else {
+			return Failed;
+		}
+	}
+	return appeared && now >= *appeared + VIRTUAL_SETTLE ? Ready : Pending;
+}
 void Core::settleVirtual(Time now) {
 	if (!settling) {
 		return;
 	}
 	auto &s = *settling;
-	bool overdue = now >= s.made + VIRTUAL_APPEAR_TIMEOUT;
-	if (!s.appeared && (now >= s.look || overdue)) {
-		auto appeared = virt->appeared();
-		if (appeared && *appeared) {
-			s.appeared = now;
-		} else if (appeared && !overdue) {
-			s.look = now + KEYS_UP_RETRY;
-		} else {
-			log("the virtual keyboard did not appear");
-			virt.reset();
-			settling.reset();
-			virtualFailed();
-			return;
-		}
+	auto status = s.check(*virt, now);
+	if (status == Settling::Failed) {
+		log("the virtual keyboard did not appear");
+		virt.reset();
+		settling.reset();
+		virtualFailed();
+		return;
 	}
-	if (s.appeared && now >= *s.appeared + VIRTUAL_SETTLE) {
+	if (status == Settling::Ready) {
 		log("the virtual keyboard is ready");
 		if (s.probe) {
 			readLights(now);
@@ -1317,6 +1445,9 @@ void Core::putFrame(const Events &events) {
 }
 
 void Core::letGo(std::optional<Released> why, bool dropUndecided, Time now) {
+	if (client) {
+		client->pointer.release();
+	}
 	late.clear();
 	for (auto &t : told) {
 		t.kept = false;

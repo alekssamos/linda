@@ -13,13 +13,17 @@ counted by their roles only, and only in small containers.
 
 import os
 import re
+import time
 from typing import ClassVar
 
 import api
+import core
+import eventHandler
 import textInfos
 from controlTypes import Role, State
+from editableText import EditableText
 from linuxPlatform.atspi import client as atspiClient
-from linuxPlatform.atspi import handler
+from linuxPlatform.atspi import handler, typedChars
 from linuxPlatform.atspi.client import Node, NodeGone
 from linuxPlatform.atspi.roles import ROLES, mapStates
 from locationHelper import RectLTWH
@@ -402,7 +406,9 @@ class AtSpi(NVDAObject):
 			and ("editable" in states or role == Role.EDITABLETEXT)
 			and not self._isSpreadsheetCell
 		):
-			if self._isRichTextEditor:
+			if self._isWebKitEditor:
+				clsList.append(WebKitEditor)
+			elif self._isRichTextEditor:
 				clsList.append(RichTextEditor)
 			elif self._isMonacoEditor:
 				clsList.append(MonacoEditor)
@@ -509,6 +515,12 @@ class AtSpi(NVDAObject):
 			and self.atspiAttributes.get("tag") not in ("textarea", "input")
 		)
 
+	def _get__isWebKitEditor(self) -> bool:
+		try:
+			return handler.isWebKitEditor(self.node, self.atspiRole)
+		except NodeGone:
+			return False
+
 	def _get__isMonacoEditor(self) -> bool:
 		return self.toolkit == CHROMIUM and not MONACO_INPUT_CLASSES.isdisjoint(
 			self.atspiAttributes.get("class", "").split(),
@@ -536,6 +548,16 @@ class AtSpi(NVDAObject):
 		focus = api.getFocusObject()
 		if self is not focus and isinstance(focus, RichTextEditor) and self.isDescendantOf(focus):
 			focus.event_caret()
+			return
+		if (
+			self is not focus
+			and isinstance(focus, WebKitEditor)
+			and (document := focus.parent) is not None
+			and self.isDescendantOf(document)
+		):
+			# WebKitGTK does the same, and gives the paragraphs the page for a parent and not the body.
+			if not handler.webkitCaretMoved(self.node, document.node):
+				focus.event_caret()
 			return
 		super().event_caret()
 
@@ -665,6 +687,8 @@ class AtSpi(NVDAObject):
 			# GTK's boxes and the viewport that scrolls a box: layout, and a container
 			# Dialog.getDialogText descends into.
 			return Role.PANEL
+		if self._isWebKitEditor:
+			return Role.EDITABLETEXT
 		if raw == "panel":
 			toolkit = self.toolkit
 			if toolkit == GTK4 and self.accessibleId == "GtkStatusbar":
@@ -1480,6 +1504,139 @@ class RichTextEditor(AtSpi):
 		from NVDAObjects.AtSpi.compoundText import AtspiCompoundTextInfo
 
 		return AtspiCompoundTextInfo
+
+
+class WebKitEditor(AtSpi):
+	"""What stands for the text of a WebKitGTK page editable as a whole, as the message Evolution
+	composes is: the page's body, which WebKitGTK gives the text of the whole page but calls a panel, or,
+	until the first key moves the caret in a new message, the paragraph the caret is in."""
+
+	#: Characters before the caret kept, which a Backspace may remove at once with a selection.
+	KEPT_BEFORE_CARET = 1000
+	#: Milliseconds after a key that what it removed or selected is looked for, if no event told:
+	#: WebKitGTK puts another paragraph in place of one that loses its last character or gets its first,
+	#: and says nothing of either, nor of the caret and the selection in the new one.
+	CHECK_MS = 60
+	#: Where the caret last was, and the text before it. WebKitGTK reports no change to the text of such
+	#: a page, so what Backspace removed is known only from this.
+	_beforeCaret: tuple[int, str] | None = None
+
+	def _get_states(self) -> set[State]:
+		return super().states | {State.EDITABLE, State.MULTILINE}
+
+	#: The start of the previous paragraph's focus, only for the next handoff within this editor.
+	_replacingFocusFrom: float | None = None
+	_focusedAt: float = 0.0
+
+	def event_loseFocus(self) -> None:
+		following = eventHandler.lastQueuedFocusObject
+		if (
+			isinstance(following, WebKitEditor)
+			and following is not self
+			and self.atspiParentNode is not None
+			and following.atspiParentNode == self.atspiParentNode
+		):
+			following._replacingFocusFrom = self._focusedAt
+		super().event_loseFocus()
+
+	def event_gainFocus(self) -> None:
+		self._focusedAt = time.monotonic()
+		self._beforeCaret = self._readBeforeCaret()
+		super().event_gainFocus()
+
+	def reportFocus(self) -> None:
+		previous, self._replacingFocusFrom = self._replacingFocusFrom, None
+		if previous is None:
+			super().reportFocus()
+		elif typedChars.nonTypingKeySince(previous):
+			# The body can arrive a pump after the paragraph, before the user moves at all.
+			# Read a new caret position, but leave the opening line and typing echo alone.
+			self._speakAtCaret(textInfos.UNIT_LINE)
+
+	def event_caret(self) -> None:
+		self._noteDeletion()
+		super().event_caret()
+
+	def event_typedCharacter(self, ch: str) -> None:
+		super().event_typedCharacter(ch=ch)
+		self._beforeCaret = self._readBeforeCaret()
+
+	def _readBeforeCaret(self) -> tuple[int, str] | None:
+		c = _client()
+		try:
+			caret = c.caretOffset(self.node)
+			if caret < 0:
+				return None
+			start = max(caret - self.KEPT_BEFORE_CARET, 0)
+			return (caret, c.text(self.node, start, caret) if caret else "")
+		except NodeGone:
+			return None
+
+	def _noteDeletion(self) -> None:
+		"""Have what is gone from before the caret spoken, if Backspace has just been pressed."""
+		before, self._beforeCaret = self._beforeCaret, self._readBeforeCaret()
+		if before is None or self._beforeCaret is None:
+			return
+		offset, left = self._beforeCaret
+		length = before[0] - offset
+		if 0 < length <= len(before[1]) and left.endswith(before[1][:-length]):
+			typedChars.handleTextChange(self, "delete", offset, length, before[1][-length:])
+
+	def _backspaceScriptHelper(self, unit, gesture) -> None:
+		now = self._readBeforeCaret()
+		if now is not None and (self._beforeCaret is None or now[0] > self._beforeCaret[0]):
+			self._beforeCaret = now
+		gesture.send()
+		core.callLater(self.CHECK_MS, self._noteDeletion)
+
+	_caretCheckPending = False
+
+	def _caretMovementScriptHelper(self, gesture, unit) -> None:
+		super()._caretMovementScriptHelper(gesture, unit)
+		# Evolution can move to a sibling before the script runs and send no caret event.
+		# The body already covers every paragraph. Only a stand-in needs a second look.
+		if not self._caretCheckPending and self.atspiAttributes.get("tag") != "body":
+			self._caretCheckPending = True
+			core.callLater(self.CHECK_MS, self._checkParagraph)
+
+	def _checkParagraph(self) -> None:
+		self._caretCheckPending = False
+		if self is not api.getFocusObject() or self is not eventHandler.lastQueuedFocusObject:
+			return
+		try:
+			handler.followWebKitCaret(self.node)
+		except NodeGone:
+			return
+
+	def _caretScriptPostMovedHelper(self, speakUnit, gesture, info=None) -> None:
+		super()._caretScriptPostMovedHelper(speakUnit, gesture, info)
+		self.detectPossibleSelectionChange()
+
+	def script_changeSelection(self, gesture) -> None:
+		gesture.send()
+		core.callLater(self.CHECK_MS, self.detectPossibleSelectionChange)
+
+	__gestures: ClassVar[dict[str, str]] = dict.fromkeys(
+		(
+			"kb:control+a",
+			*(
+				f"kb:shift+{control}{key}"
+				for control in ("", "control+")
+				for key in ("upArrow", "downArrow", "leftArrow", "rightArrow", "home", "end")
+			),
+			"kb:shift+pageUp",
+			"kb:shift+pageDown",
+		),
+		"changeSelection",
+	)
+
+	def echoDeletion(self, backspace: bool, text: str | None) -> None:
+		if backspace:
+			super().echoDeletion(backspace, text)
+
+	# Delete leaves the caret where it is, so that nothing tells of it: the script reads what it brings to
+	# the caret, as NVDA's does on Windows.
+	_deleteScriptHelper = EditableText._deleteScriptHelper
 
 
 class MonacoEditor(AtSpi):

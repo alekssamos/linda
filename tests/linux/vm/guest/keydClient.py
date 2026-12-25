@@ -22,6 +22,7 @@ A request is one JSON object, answered by one:
   KEY by its evdev name or of "code" instead, which the helper takes only once WELCOME has granted
   FEATURE_TYPING (connect with it in "features").
 - {"op": "send", "hex": HEX}: sends those bytes as one message, rubbish or not.
+- {"op": "pointer"}: read the guest X server's left button state and position.
 - {"op": "close"}: closes the connection.
 - {"op": "state"}: answers whether it is connected, the WELCOME and the GOODBYE it had, and its pid.
 
@@ -56,7 +57,8 @@ TYPE_MODES = {"decide": 0, "inject": 1}
 	TYPED,
 	VIRTUAL,
 	CONTROLLER_INPUT,
-) = range(0x81, 0x8C)
+	POINTED,
+) = range(0x81, 0x8D)
 KEY_ASK, KEY_SYNTHETIC, KEY_TYPED = 0x01, 0x02, 0x04
 RELEASED_REASONS = {
 	1: "STOPPED",
@@ -162,6 +164,9 @@ def decode(message: bytes) -> dict:
 	if kind == VIRTUAL:
 		status = struct.unpack("<BB", message)[1]
 		return {"type": "VIRTUAL", "status": VIRTUAL_STATUSES.get(status, status)}
+	if kind == POINTED:
+		_, tag, outcome = struct.unpack("<BIB", message)
+		return {"type": "POINTED", "tag": tag, "outcome": outcome}
 	if kind == CONTROLLER_INPUT:
 		ctrlKind = struct.unpack("<BB", message)[1]
 		return {"type": "CONTROLLER_INPUT", "kind": CONTROLLER_KINDS.get(ctrlKind, ctrlKind)}
@@ -275,6 +280,20 @@ class Client:
 			)
 		elif op == "send":
 			self.send(bytes.fromhex(request["hex"]), {"type": "RAW", "hex": request["hex"]})
+		elif op == "pointer":
+			from Xlib import X, display
+
+			connection = display.Display()
+			try:
+				screen = connection.screen()
+				point = screen.root.query_pointer()
+				return {
+					"down": bool(point.mask & X.Button1Mask),
+					"x": point.root_x / screen.width_in_pixels,
+					"y": point.root_y / screen.height_in_pixels,
+				}
+			finally:
+				connection.close()
 		elif op == "close":
 			# Taken once: the shutdown ends the reading thread's recv, and that thread then clears
 			# self.sock, which may come before the close here.

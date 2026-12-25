@@ -39,6 +39,8 @@ SHARED_NAMES = (
 	"TYPE",
 	"LATE_PASS",
 	"SET_CONTROLLER",
+	"POINTER_MOVE",
+	"POINTER_BUTTON",
 	"WELCOME",
 	"GOODBYE",
 	"KEY",
@@ -50,11 +52,13 @@ SHARED_NAMES = (
 	"TYPED",
 	"VIRTUAL",
 	"CONTROLLER_INPUT",
+	"POINTED",
 	"FEATURE_TYPING",
 	"FEATURE_WAIT",
 	"FEATURE_LATE_PASS",
 	"FEATURE_VIRTUAL_SEEN",
 	"FEATURE_CONTROLLER",
+	"FEATURE_POINTER",
 	"CONTROLLER_OFF",
 	"CONTROLLER_BUTTONS",
 	"CONTROLLER_BUTTONS_AND_STICKS",
@@ -82,6 +86,16 @@ SHARED_NAMES = (
 	"VIRTUAL_SEEN",
 	"VIRTUAL_UNSEEN",
 	"VIRTUAL_OLD",
+	"POINTER_MAX",
+	"POINTER_LEFT",
+	"POINTER_RIGHT",
+	"POINTER_MIDDLE",
+	"POINTED_OUT",
+	"POINTED_REFUSED_STATE",
+	"POINTED_REFUSED_BUTTON",
+	"POINTED_REFUSED_FULL",
+	"POINTED_NOT_DOWN",
+	"POINTED_LOST",
 )
 
 
@@ -141,6 +155,8 @@ def test_everyMessageHasItsDocumentedLayout(client: types.ModuleType):
 		"TYPE": client._TYPE,
 		"LATE_PASS": client._LATE_PASS,
 		"SET_CONTROLLER": client._SET_CONTROLLER,
+		"POINTER_MOVE": client._POINTER_MOVE,
+		"POINTER_BUTTON": client._POINTER_BUTTON,
 		"WELCOME": client._WELCOME,
 		"GOODBYE": client._GOODBYE,
 		"KEY": client._KEY,
@@ -152,6 +168,7 @@ def test_everyMessageHasItsDocumentedLayout(client: types.ModuleType):
 		"TYPED": client._TYPED,
 		"VIRTUAL": client._VIRTUAL,
 		"CONTROLLER_INPUT": client._CONTROLLER_INPUT,
+		"POINTED": client._POINTED,
 	}
 	assert set(layouts) == set(structs) | {"START", "STOP"}, layouts
 	for name, layout in structs.items():
@@ -163,6 +180,13 @@ def test_everyMessageHasItsDocumentedLayout(client: types.ModuleType):
 		struct.calcsize(layouts["SET_CONTROLLER"]),
 		struct.calcsize(layouts["CONTROLLER_INPUT"]),
 	) == (3, 2)
+	assert tuple(
+		struct.calcsize(layouts[name]) for name in ("POINTER_MOVE", "POINTER_BUTTON", "POINTED")
+	) == (
+		9,
+		7,
+		6,
+	)
 	built = {
 		"HELLO": client.hello(),
 		"START": client.start(),
@@ -172,6 +196,8 @@ def test_everyMessageHasItsDocumentedLayout(client: types.ModuleType):
 		"TYPE": client.typeKey(1, 30, True, client.TYPE_DECIDE),
 		"LATE_PASS": client.latePass(1, 2),
 		"SET_CONTROLLER": client.setController(client.CONTROLLER_BUTTONS, 25),
+		"POINTER_MOVE": client.pointerMove(1, 2, 3),
+		"POINTER_BUTTON": client.pointerButton(1, client.POINTER_LEFT, True),
 	}
 	for name, message in built.items():
 		assert len(message) == struct.calcsize(layouts[name]), name
@@ -199,14 +225,20 @@ def test_bothClientsNumberThingsAsTheHelperDoes(client: types.ModuleType, guest:
 		helper["CONTROLLER_KIND_AXIS"]: "AXIS",
 	}
 	assert set(client.TYPED_NAMES) == set(outcomes.values())
+	pointed = {name: value for name, value in helper.items() if name.startswith("POINTED_")}
+	assert set(client.POINTED_NAMES) == set(pointed.values())
 	# The helper grants FEATURE_WAIT, FEATURE_TYPING, FEATURE_LATE_PASS, FEATURE_VIRTUAL_SEEN,
-	# and FEATURE_CONTROLLER.
-	assert re.search(
-		r"^constexpr uint32_t FEATURES_KNOWN =\s+"
-		r"FEATURE_WAIT \| FEATURE_TYPING \| FEATURE_LATE_PASS \| FEATURE_VIRTUAL_SEEN \| FEATURE_CONTROLLER;$",
-		PROTOCOL.read_text(),
-		re.MULTILINE,
-	)
+	# FEATURE_CONTROLLER and FEATURE_POINTER.
+	known = re.search(r"^constexpr uint32_t FEATURES_KNOWN =([^;]+);$", PROTOCOL.read_text(), re.MULTILINE)
+	assert known is not None
+	assert set(re.findall(r"FEATURE_\w+", known.group(1))) == {
+		"FEATURE_WAIT",
+		"FEATURE_TYPING",
+		"FEATURE_LATE_PASS",
+		"FEATURE_VIRTUAL_SEEN",
+		"FEATURE_CONTROLLER",
+		"FEATURE_POINTER",
+	}
 
 
 def test_typedKeysAndControllerMessagesMatchTheWireFormat(client: types.ModuleType, guest: types.ModuleType):
@@ -235,9 +267,25 @@ def test_typedKeysAndControllerMessagesMatchTheWireFormat(client: types.ModuleTy
 		with pytest.raises(client.Malformed):
 			client.decode(broken)
 	# A type of a later feature is still ignored.
-	assert client.decode(bytes([0x8C, 1])) is None
+	assert client.decode(bytes([0x8D, 1])) is None
 	key = struct.pack("<BQIHBB", 0x83, 1, 0xFFFFFFFF, 30, 1, 0x05)
 	assert guest.decode(key)["typed"] and guest.decode(key)["ask"]
+
+
+def test_thePointersMessagesAreBuiltAndRead(client: types.ModuleType, guest: types.ModuleType):
+	assert client.pointerMove(0x01020304, 0x0506, client.POINTER_MAX) == bytes(
+		[0x09, 4, 3, 2, 1, 6, 5, 0xFF, 0xFF]
+	)
+	# Beyond the desktop is its edge, as the helper would refuse no value but has none beyond.
+	assert client.pointerMove(-1, -5, 70000) == bytes([0x09, 255, 255, 255, 255, 0, 0, 0xFF, 0xFF])
+	assert client.pointerButton(7, client.POINTER_RIGHT, True) == bytes([0x0A, 7, 0, 0, 0, 2, 1])
+	assert client.pointerButton(7, client.POINTER_MIDDLE, False) == bytes([0x0A, 7, 0, 0, 0, 3, 0])
+	answer = struct.pack("<BIB", 0x8C, 9, client.POINTED_NOT_DOWN)
+	assert client.decode(answer) == client.Pointed(tag=9, outcome=client.POINTED_NOT_DOWN)
+	assert guest.decode(answer) == {"type": "POINTED", "tag": 9, "outcome": client.POINTED_NOT_DOWN}
+	for broken in (answer[:-1], answer + b"\0"):
+		with pytest.raises(client.Malformed):
+			client.decode(broken)
 
 
 class _Helper:

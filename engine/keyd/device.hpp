@@ -32,12 +32,14 @@ struct Keyboard : Device {
 struct Controller : Device {
 	virtual std::optional<Range> axisRange(uint16_t code) const = 0;
 };
-struct VirtualKeyboard {
-	virtual ~VirtualKeyboard() = default;
-	virtual int fd() const = 0;
+struct VirtualOutput {
+	virtual ~VirtualOutput() = default;
 	virtual std::optional<bool> appeared() = 0;
-	virtual bool emit(uint16_t code, int value) = 0;
 	virtual bool emitFrame(std::span<const InputEvent> events) = 0;
+};
+struct VirtualKeyboard : VirtualOutput {
+	virtual int fd() const = 0;
+	virtual bool emit(uint16_t code, int value) = 0;
 	virtual bool readLeds(std::optional<uint16_t> &change) = 0;
 	virtual bool setOwnLeds(uint16_t leds) = 0;
 };
@@ -52,6 +54,7 @@ struct Devices {
 	virtual std::unique_ptr<Keyboard> open(const Found &found) = 0;
 	virtual std::unique_ptr<Controller> openController(const Found &found) = 0;
 	virtual std::unique_ptr<VirtualKeyboard> createVirtual() = 0;
+	virtual std::unique_ptr<VirtualOutput> createPointer() = 0;
 	virtual bool watch(bool on) = 0;
 	virtual int watchFd() const = 0;
 	virtual bool watchDrain() = 0;

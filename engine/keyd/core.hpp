@@ -1,6 +1,8 @@
 #pragma once
 #include "device.hpp"
+#include <bitset>
 #include <deque>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <variant>
@@ -75,6 +77,10 @@ class Core {
 		Time made, look;
 		std::optional<Time> appeared{};
 		std::optional<Probe> probe{};
+		enum Status { Pending, Ready, Failed };
+		Status check(VirtualOutput &device, Time now);
+		Time nextWake() const;
+		void thaw(Time now);
 	};
 	struct Kbd {
 		std::unique_ptr<Keyboard> device;
@@ -108,16 +114,31 @@ class Core {
 		bool kept = false, named = false;
 		std::optional<uint64_t> released{};
 	};
+	struct Bucket {
+		Time since;
+		uint32_t rate, burst, tokens = burst;
+		bool take(Time now);
+	};
+	struct Pointer {
+		std::unique_ptr<VirtualOutput> device;
+		std::optional<Settling> settling;
+		std::pair<uint16_t, uint16_t> position{};
+		std::bitset<3> down{};
+		void settle(Time now);
+		bool write(std::initializer_list<InputEvent> events);
+		void release();
+	};
 	struct Client {
 		ConnId conn;
 		Peer peer;
 		std::string session;
 		uint32_t features;
-		Time lastHeard, since;
-		uint32_t tokens = TYPED_BURST;
+		Time lastHeard;
+		Bucket typing{lastHeard, TYPED_PER_SECOND, TYPED_BURST};
+		Bucket pointing{lastHeard, POINTER_PER_SECOND, POINTER_BURST};
+		Pointer pointer{};
 		bool wants = false, virtualTold = false;
 		uint8_t controllerMode = CONTROLLER_OFF, deadzone = 25;
-		bool take(Time now);
 	};
 	struct Caller {
 		Peer peer;
@@ -187,6 +208,7 @@ class Core {
 	bool mayType() const;
 	bool altOnVirtual() const;
 	bool sysrqRefuses(uint16_t code) const;
+	uint8_t point(Request req, Time now);
 	void typeKey(Request req, Time now);
 	uint8_t putTyped(const Entry &e, bool keep);
 	void loseTyped();

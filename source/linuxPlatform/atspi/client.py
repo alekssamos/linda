@@ -703,6 +703,9 @@ class Client:
 		attributes, start, end = call(node, Atspi.Text.get_attribute_run, offset, False)
 		return (dict(attributes or {}), start, end)
 
+	def defaultTextAttributes(self, node: Node) -> dict[str, str]:
+		return dict(call(node, Atspi.Text.get_default_attributes) or {})
+
 	def caretOffset(self, node: Node) -> int:
 		return call(node, Atspi.Text.get_caret_offset)
 

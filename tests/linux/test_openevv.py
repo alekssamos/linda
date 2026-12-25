@@ -232,6 +232,8 @@ def test_installAddsTheDriverDirectoryOnceAtTheEnd(tmp_path: Path):
 			"after": after,
 		}}
 		""",
+		# This test supplies its own driver paths, including a build without an installed default.
+		env={"LINDA_BUILD_CONFIG_DIR": None},
 		prepare="bootstrap",
 	)
 	done.assertClean()

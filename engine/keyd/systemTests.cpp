@@ -14,15 +14,23 @@ void wireFormat() {
 		  Packet{KEY, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
 	check(welcome(31) == Packet{WELCOME, 1, 0, 31, 0, 0, 0, 100, 0, 244, 1, 208, 7, 232, 3});
 	check(typed(0x04030201, marker, TYPED_LOST) == Packet{TYPED, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8, 7});
+	check(pointed(0x04030201, POINTED_LOST) == Packet{0x8c, 1, 2, 3, 4, 6});
+	const Packet move{0x09, 1, 2, 3, 4, 5, 6, 255, 255}, button{0x0a, 1, 2, 3, 4, 3, 1};
 	check(locks(LOCK_CAPS | LOCK_SCROLL) == Packet{LOCKS, 6, 0});
 	check(deviceStatus(3, DeviceStatus::Gone, 0, "USB") == Packet{DEVICE, 3, 0, 0, 0, 4, 0, 'U', 'S', 'B'});
 	check(goodbye(Goodbye::Malformed, std::string(251, 'a') + "ą").size() == 255);
 	check(goodbye(Goodbye::Version, std::string(300, 'a')).size() == MAX_MESSAGE);
 	check(hello(FEATURE_WAIT) == Packet{1, 1, 0, 2, 0, 0, 0});
-	for (auto p : {hello(UINT32_MAX), Packet{START}, Packet{STOP}, verdict(marker, 2), beat(),
+	for (auto p : {move, button, hello(UINT32_MAX), Packet{START}, Packet{STOP}, verdict(marker, 2), beat(),
 				   type(KEY_A, true), latePass(1, 2), Packet{SET_CONTROLLER, CONTROLLER_BUTTONS, 95}}) {
 		auto req = decode(p, FEATURES_KNOWN);
 		check(req.error.empty() && req.kind == p[0]);
+		if (req.kind == POINTER_MOVE) {
+			check(req.tag == 0x04030201 && req.x == 0x0605 && req.y == POINTER_MAX);
+		}
+		if (req.kind == POINTER_BUTTON) {
+			check(req.tag == 0x04030201 && req.button == POINTER_MIDDLE && req.value == 1);
+		}
 		if (req.kind == HELLO) {
 			check(req.features == UINT32_MAX && req.version == 1);
 		}
@@ -46,10 +54,13 @@ void wireFormat() {
 	}
 	for (auto p : {Packet(257, 1), Packet{0}, Packet{WELCOME}, verdict(1, 3), type(0, true),
 				   type(KEY_A, true, 2), type(BTN_0, true), Packet{TYPE, 1, 2, 3, 4, 5, 0, 2, 0},
-				   Packet{SET_CONTROLLER, 3, 1}, Packet{SET_CONTROLLER, 2, 96}}) {
+				   Packet{POINTER_BUTTON, 1, 2, 3, 4, 0, 1}, Packet{POINTER_BUTTON, 1, 2, 3, 4, 4, 0},
+				   Packet{POINTER_BUTTON, 1, 2, 3, 4, 1, 2}, Packet{SET_CONTROLLER, 3, 1}, Packet{SET_CONTROLLER, 2, 96}}) {
 		check(!decode(p, FEATURES_KNOWN).error.empty());
 	}
 	for (uint32_t f = 0; f <= FEATURES_KNOWN; ++f) {
+		check(decode(move, f).error.empty() == bool(f & FEATURE_POINTER));
+		check(decode(button, f).error.empty() == bool(f & FEATURE_POINTER));
 		check(decode(type(KEY_A, true), f).error.empty() == bool(f & FEATURE_TYPING));
 		check(decode(latePass(1, 2), f).error.empty() == bool(f & FEATURE_LATE_PASS));
 		check(decode(Packet{SET_CONTROLLER, 1, 5}, f).error.empty() == bool(f & FEATURE_CONTROLLER));

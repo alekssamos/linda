@@ -1,10 +1,40 @@
 #include "common.hpp"
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <poll.h>
 #include <sys/socket.h>
 
 namespace keyd {
+ServiceFiles serviceFiles() {
+	auto variable = [](const char *name) {
+		const char *value = std::getenv(name);
+		return std::string_view(value ? value : "");
+	};
+	if (variable("LISTEN_PID") != std::to_string(getpid())) {
+		return {};
+	}
+	// OpenFile= uses the socket activation API too. Only the specifically named descriptor
+	// may be the pointer. Preserve legacy activation with a single unnamed listening socket.
+	auto count = variable("LISTEN_FDS");
+	auto names = variable("LISTEN_FDNAMES");
+	constexpr std::string_view pointerName = "linda-pointer";
+	if (count == "1") {
+		return names == pointerName ? ServiceFiles{-1, 3} : ServiceFiles{3, -1};
+	}
+	if (count == "2") {
+		auto split = names.find(':');
+		if (split != names.npos && names.find(':', split + 1) == names.npos) {
+			bool first = names.substr(0, split) == pointerName;
+			bool second = names.substr(split + 1) == pointerName;
+			if (first != second) {
+				return first ? ServiceFiles{4, 3} : ServiceFiles{3, 4};
+			}
+		}
+	}
+	return {};
+}
+
 bool Log::writeNow(std::string_view text) noexcept {
 	ssize_t n = send(fd, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
 	if (n < 0 && errno == ENOTSOCK) {

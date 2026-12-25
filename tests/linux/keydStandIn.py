@@ -10,7 +10,7 @@ nothing holds: Linda's X source tells the two apart by device, as it tells the v
 the real keyboards, and a test names the first to Linda as the virtual keyboard. It sends the lights of the locks as the X
 display sets them, reads the emergency chord itself, lets go of everything when its client falls
 silent, and can be made to refuse, say goodbye, let go, lose its keyboard or vanish. It grants the
-feature WAIT, a verdict that holds a press longer, unless told not to, and TYPE and LATE_PASS only
+feature WAIT, a verdict that holds a press longer, unless told not to, and TYPE, LATE_PASS and POINTER only
 when a test names them in features, so that a client can be run with them and without.
 
 The X display is its default sink. A test of a session with no X keyboard behind Linda gives it
@@ -44,7 +44,8 @@ WELCOME, GOODBYE, KEY, EXPIRED, RELEASED, DEVICE, LOCKS, HEARTBEAT_ECHO, TYPED =
 KEY_ASK, KEY_SYNTHETIC, KEY_TYPED = 0x01, 0x02, 0x04
 #: TYPE and TYPED; VERDICT_WAIT; LATE_PASS. The stand-in grants WAIT unless told otherwise, and the
 #: others only when a test names them in features.
-FEATURE_TYPING, FEATURE_WAIT, FEATURE_LATE_PASS = 1, 2, 4
+FEATURE_TYPING, FEATURE_WAIT, FEATURE_LATE_PASS, FEATURE_POINTER = 1, 2, 4, 32
+POINTER_MOVE, POINTER_BUTTON, POINTED = 0x09, 0x0A, 0x8C
 #: VERDICT's values: pass, keep, and with FEATURE_WAIT, hold the press longer.
 VERDICT_PASS, VERDICT_KEEP, VERDICT_WAIT = 0, 1, 2
 RELEASE, PRESS, REPEAT = 0, 1, 2
@@ -467,8 +468,9 @@ class StandIn:
 		"""
 		self.features = features
 		self.waitTimeout = waitTimeout
-		#: The features granted to the client served now.
+		#: The features granted to the client served now, and those its HELLO asked for.
 		self.granted = 0
+		self.asked = 0
 		self.announcedVerdictTimeout = announcedVerdictTimeout
 		self.announcedHeartbeatTimeout = announcedHeartbeatTimeout
 		#: Seconds from the first START to the first grab, as the helper's virtual keyboard settles.
@@ -1047,6 +1049,7 @@ class StandIn:
 			caller.close()
 			return
 		self._client = caller
+		self.asked = asked
 		self.granted = asked & self.features
 		# Numbered afresh for each client, and each starts with a full bucket, as the helper's Client.
 		self._seq = 0
@@ -1150,6 +1153,11 @@ class StandIn:
 			else:
 				self._note("late verdict", seq, value)
 			self._advance(now)
+		elif self.granted & FEATURE_POINTER and (
+			(kind == POINTER_MOVE and len(data) == 9) or (kind == POINTER_BUTTON and len(data) == 7)
+		):
+			tag = struct.unpack_from("<I", data, 1)[0]
+			self._sendClient(struct.pack("<BIB", POINTED, tag, 1 if self.capturing else 2))
 		elif kind == TYPE and len(data) == 9 and self.granted & FEATURE_TYPING:
 			_kind, tag, evdev, value, mode = struct.unpack("<BIHBB", data)
 			if value not in (0, 1) or mode not in (TYPE_DECIDE, TYPE_INJECT) or not isVirtualKey(evdev):

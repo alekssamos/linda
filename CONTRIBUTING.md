@@ -34,6 +34,8 @@ For a keyboard problem, mention your layout and which key you use as the Linda k
 
 **Read any log before sharing it.** Linda normally writes to `~/.local/state/linda/nvda.log`. At the default log level it records neither keystrokes nor speech. At input/output or debug level, including with `--debug-logging`, NVDA's speech log can contain text from documents, messages, file names and characters spoken by typing echo. Reproduce the problem with harmless data and share only the relevant, redacted lines. If you can't share a log safely, describe the problem without it.
 
+If Linda pauses for a second or longer with debug logging enabled, look for `Main thread sample after` in the log. The lines below it show where Linda was working, starting with the innermost Python call. For a stall report, include the time, the duration and those code locations. Leave out the surrounding speech log.
+
 ## Prepare a change
 
 * Start from current `main` and rebase just before opening the PR. Check whether the problem still occurs.

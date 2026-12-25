@@ -29,7 +29,10 @@ from .waylandEnvironment import WaylandEnvironment
 
 if TYPE_CHECKING:
 	from .desktopLayout import LayoutSnapshot
+	from .kernel import KernelKeySource
 
+#: Only Wayland requests the separate pointer device. The X11 route uses XTEST.
+WAYLAND_FEATURES = FEATURES | keydClient.FEATURE_POINTER
 #: Losses of the helper within LOSS_SPAN seconds after which NVDA says the helper keeps stopping, and
 #: no more of them until the losses thin out again.
 LOSSES_TOO_MANY = 3
@@ -187,7 +190,7 @@ class WaylandRoute(RoutedKeySource):
 			environment.stop()
 
 	def _connect(self, wait: float):
-		connection, welcome = keydClient.connect(self._socketPath, wait, FEATURES)
+		connection, welcome = keydClient.connect(self._socketPath, wait, WAYLAND_FEATURES)
 		if not welcome.features & keydClient.FEATURE_WAIT and not self._waitLogged:
 			self._waitLogged = True
 			log.info(
@@ -508,6 +511,13 @@ class WaylandRoute(RoutedKeySource):
 	def canSend(self) -> bool:
 		"""Whether a key sent to the programs goes anywhere."""
 		return self._sender() is not None
+
+	def pointerSource(self) -> "KernelKeySource | None":
+		"""Keep one operation on the same connection even if the helper restarts."""
+		kernel = self._kernel
+		if kernel is not None and self._isKernel and getattr(kernel, "canPoint", False):
+			return kernel
+		return None
 
 	def keyState(self, vkCode: int) -> int:
 		kernel = self._kernel

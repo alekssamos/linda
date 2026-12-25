@@ -123,9 +123,14 @@ SWITCHED_OFF = {
 	"refreshSaid": [WAYLAND],
 	"keyState": 0,
 	"buttonsSwapped": False,
-	"refusals": dict.fromkeys(
-		["position", "moveTo", "mouseEvent", "processAt", "captureImage"], "this is a Wayland session"
-	),
+	"refusals": {
+		**dict.fromkeys(["position", "processAt", "captureImage"], "this is a Wayland session"),
+		# What linda-keyd would send, with no helper to send it.
+		**dict.fromkeys(
+			["moveTo", "mouseEvent"],
+			"this is a Wayland session, and linda-keyd does not move the pointer here",
+		),
+	},
 	"highlightStarts": False,
 	"providerStarts": False,
 }
