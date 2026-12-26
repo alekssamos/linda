@@ -2485,6 +2485,31 @@ def test_repeatedFocusOfAGameIsSaidOnce(wineRig: _WineTestHarness, tmp_path: Pat
 	wineRig.finishClean()
 
 
+def test_replacedBridgeDoesNotSayTheFocusAgain(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""When a bridge ends and another takes its place, the window it finds had the focus already."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	bridge = wineRig.startBridge()
+	first = wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	time.sleep(0.5)
+	mark = wineRig.desktop.mark()
+	bridge.kill()
+	bridge.wait()
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Quiet Game" and f["sessionId"] != first["sessionId"])
+	assert game.stdout is not None
+	for step in ("1", "2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.desktop.expect("Second Window", since=mark, timeout=5.0)
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
+	wineRig.finishClean()
+
+
 def test_geckoInstallerPresentsDialogTextAndButtons(wineRig: _WineTestHarness) -> None:
 	"""Wine puts the installer explanation and a link in one SysLink pane."""
 	wineRig.startBridge()

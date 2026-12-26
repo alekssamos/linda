@@ -696,6 +696,26 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+def _takeOver(obj: Any, snap: dict[str, Any]) -> dict[str, Any] | None:
+	"""Move an object whose bridge has ended to the bridge that replaced it and now reports its window
+	as *snap*, so that this window is not news. Returns the object's earlier snapshot, or None if the
+	object is not in that window, or its bridge still runs."""
+	from NVDAObjects.Wine import WineObject
+
+	if not isinstance(obj, WineObject) or not isSessionClosed(obj.sessionId):
+		return None
+	previous = obj._snapshot
+	if not previous.get("hwnd") or any(
+		previous.get(key) != snap.get(key)
+		for key in ("hwnd", "winPid", "linuxPid", "exeName", "role", "name")
+	):
+		return None
+	obj.sessionId, obj.objectId = snap["sessionId"], snap["id"]
+	obj._applySnapshot(snap)
+	registerLiveObject(obj)
+	return {**previous, "id": snap["id"]}
+
+
 def _isRepeatedFocus(focus: Any, snap: dict[str, Any], previous: dict[str, Any] | None) -> bool:
 	"""Whether a focus event only repeats what has the focus already. Games send such events again and
 	again for their window; as on Windows, they are not a new focus, and its name is not said again."""
@@ -741,7 +761,8 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		import eventHandler
 		from NVDAObjects.Wine import WineObject
 
-		if _isRepeatedFocus(eventHandler.lastQueuedFocusObject or api.getFocusObject(), snap, previous):
+		focus = eventHandler.lastQueuedFocusObject or api.getFocusObject()
+		if _isRepeatedFocus(focus, snap, _takeOver(focus, snap) or previous):
 			return
 		if arbitrator.recentlyClosedOwnGui():
 			focus = api.getFocusObject()
@@ -799,9 +820,15 @@ def _onForegroundWindowEvent(session: WineSession, method: str, params: dict[str
 
 	arbitrator.onWineForegroundWindow(session.sessionId, params)
 	if active and snap is not None and arbitrator.isWineForeground():
+		import api
+
+		if (previous := _takeOver(api.getForegroundObject(), snap)) is not None:
+			state.focusedSnapshot = previous
+			for obj in (api.getFocusObject(), *api.getFocusAncestors()):
+				_takeOver(obj, snap)
+			return
 		if wasActive and isinstance(hwnd, int) and prevHwnd == hwnd:
 			try:
-				import api
 				from NVDAObjects.Wine import WineObject
 
 				curFg = api.getForegroundObject()
