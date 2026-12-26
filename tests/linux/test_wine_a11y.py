@@ -343,6 +343,42 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 '''
 
 # Wine setup can show a progress dialog with no keyboard focus.
+REPEATED_FOCUS_C = r"""
+#include <windows.h>
+#include <stdio.h>
+static HWND other;
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+	static int step;
+	if (m == WM_TIMER) {
+		SetTimer(h, 1, 1200, NULL);
+		switch (++step) {
+		case 2: NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT, 0); break;
+		case 3: SetFocus(NULL); SetFocus(h); break;
+		case 4: NotifyWinEvent(EVENT_SYSTEM_FOREGROUND, h, OBJID_WINDOW, 0); break;
+		case 5: ShowWindow(other, SW_SHOW); SetForegroundWindow(other); SetFocus(other); break;
+		case 6: SetForegroundWindow(h); SetFocus(h); KillTimer(h, 1); break;
+		}
+		printf("%d\n", step);
+		fflush(stdout);
+		return 0;
+	}
+	if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+	return DefWindowProcW(h, m, w, l);
+}
+int wmain(void) {
+	WNDCLASSW c = {.lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"QuietGame"};
+	RegisterClassW(&c);
+	HWND h = CreateWindowExW(0, L"QuietGame", L"Quiet Game", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, c.hInstance, NULL);
+	other = CreateWindowExW(0, L"QuietGame", L"Second Window", WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, NULL, NULL, c.hInstance, NULL);
+	SetForegroundWindow(h);
+	SetFocus(h);
+	SetTimer(h, 1, 12000, NULL);
+	MSG m;
+	while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+	return 0;
+}
+"""
+
 SETUP_DIALOG_C = r"""
 #include <windows.h>
 #include <commctrl.h>
@@ -2425,6 +2461,27 @@ def test_setupDialogWithoutKeyboardFocus(wineRig: _WineTestHarness, tmp_path: Pa
 	children = wineRig.query("inspectChildren")["children"]
 	assert any(c["role"] == "PROGRESSBAR" and c["value"] == "35%" for c in children), children
 	assert any(c["role"] == "BUTTON" and c["name"] == "Install" for c in children), children
+	wineRig.finishClean()
+
+
+def test_repeatedFocusOfAGameIsSaidOnce(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""A game reports the focus of its window again and again; coming back from another window is news."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	assert game.stdout is not None
+	assert game.stdout.readline().strip() == "1"
+	mark = wineRig.desktop.mark()
+	for step in ("2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Second Window")
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
 	wineRig.finishClean()
 
 

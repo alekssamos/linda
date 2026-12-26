@@ -696,6 +696,20 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+def _isRepeatedFocus(focus: Any, snap: dict[str, Any], previous: dict[str, Any] | None) -> bool:
+	"""Whether a focus event only repeats what has the focus already. Games send such events again and
+	again for their window; as on Windows, they are not a new focus, and its name is not said again."""
+	from NVDAObjects.Wine import WineObject
+
+	return (
+		previous is not None
+		and isinstance(focus, WineObject)
+		and focus.sessionId == snap["sessionId"]
+		and focus.objectId == snap["id"] == previous.get("id")
+		and all(snap.get(key) == previous.get(key) for key in ("name", "value", "role", "states"))
+	)
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -705,6 +719,7 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		return
 	with _lock:
 		st = _sessions.get(session.sessionId)
+		previous = st.focusedSnapshot if st is not None else None
 		if st is not None:
 			st.focusedSnapshot = snap
 		_lastActiveSessionId = session.sessionId
@@ -726,6 +741,8 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		import eventHandler
 		from NVDAObjects.Wine import WineObject
 
+		if _isRepeatedFocus(eventHandler.lastQueuedFocusObject or api.getFocusObject(), snap, previous):
+			return
 		if arbitrator.recentlyClosedOwnGui():
 			focus = api.getFocusObject()
 			ti = getattr(focus, "treeInterceptor", None)
