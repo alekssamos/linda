@@ -19,7 +19,9 @@ the message after it; the font of the inserted text's end tells the notice, and 
 message before it. That is read as the insertion is handled, by when the history may have changed again,
 and only of what of the insertion it still holds where it was: Pidgin takes away nothing but a notice, a
 message is there for good, so the lines of it still there are the message, and a notice that went before
-the insertion was handled is not spoken. A notice is spoken each time it comes back, at most once in
+the insertion was handled is not spoken. An invisible character may go from a message at once as well, as
+was heard of a word joiner after the sender's name in conversations on Telegram, though not on WhatsApp,
+so such characters are not compared. A notice is spoken each time it comes back, at most once in
 TYPING_REPEAT_SECONDS for one conversation, until a message comes into it; the blank one is not spoken.
 Removals are not spoken either, the notice's among them.
 
@@ -30,6 +32,7 @@ logged here: a message the user sent is written into the history as well.
 
 import collections
 import time
+import unicodedata
 
 from logHandler import log
 
@@ -195,19 +198,32 @@ def _startsLine(node, offset: int) -> bool:
 	return offset == 0 or "\n" in _client().text(node, offset - 1, offset + 1)
 
 
-def _stillThere(inserted: str, now: str) -> tuple[int, int]:
-	"""The lines of inserted that the history still holds where they were inserted, as their start and end
-	in it, now being the history's text from the insertion's offset: all of them while nothing has changed
-	since; those after a notice that was taken away, as the blank one that comes in one insertion with the
-	message after it is; or those before a notice that was written over. (0, 0) when none is."""
+def _isVisible(character: str) -> bool:
+	"""Whether character is other than a format character, such as a word joiner."""
+	return unicodedata.category(character) != "Cf"
+
+
+def _stillThere(inserted: str, now: str) -> str:
+	"""The lines of inserted that the history still holds where they were inserted, as it holds them, now
+	being the history's text from the insertion's offset: all of them while nothing has changed since;
+	those after a notice that was taken away, as the blank one that comes in one insertion with the
+	message after it is; or those before a notice that was written over. Invisible characters may have
+	gone from them. Empty when none is there."""
 	if now == inserted:
-		return 0, len(inserted)
-	lines = [index for index, character in enumerate(inserted) if character == "\n"]
-	after = next((index for index in lines if now.startswith(inserted[index:])), len(inserted))
-	before = next((index for index in reversed(lines) if now.startswith(inserted[:index])), 0)
-	if len(inserted) - after >= before:
-		return after, len(inserted)
-	return 0, before
+		return inserted
+	was = "".join(filter(_isVisible, inserted))
+	left = "".join(filter(_isVisible, now))
+	lines = [index for index, character in enumerate(was) if character == "\n"]
+	after = next((index for index in (0, *lines) if left.startswith(was[index:])), len(was))
+	before = next((index for index in reversed(lines) if left.startswith(was[:index])), 0)
+	# Either way they are what now begins with.
+	remaining = max(len(was) - after, before)
+	for index, character in enumerate(now):
+		if not remaining:
+			return now[:index]
+		if _isVisible(character):
+			remaining -= 1
+	return now
 
 
 def _parts(node, offset: int, inserted: str) -> tuple[str, str]:
@@ -215,8 +231,7 @@ def _parts(node, offset: int, inserted: str) -> tuple[str, str]:
 	holds there: the notice is the run at its end that is in a notice's font and begins a line, and the
 	message what comes before it."""
 	c = _client()
-	start, end = _stillThere(inserted, c.text(node, offset, offset + len(inserted)))
-	kept = inserted[start:end]
+	kept = _stillThere(inserted, c.text(node, offset, offset + len(inserted)))
 	if not kept.strip():
 		return "", ""
 	attributes, runStart, _runEnd = c.attributeRun(node, offset + len(kept) - 1)
