@@ -22,6 +22,7 @@ import eventHandler
 import textInfos
 from controlTypes import Role, State
 from editableText import EditableText
+from linuxPlatform import inputHook
 from linuxPlatform.atspi import client as atspiClient
 from linuxPlatform.atspi import handler, typedChars
 from linuxPlatform.atspi.client import Node, NodeGone
@@ -428,6 +429,7 @@ class AtSpi(NVDAObject):
 				and {"Text", "EditableText"} <= ifaces
 			):
 				clsList.append(QtReadOnlyText)
+			clsList.append(CharacterMovement)
 			clsList.append(DeletionEcho)
 			clsList.append(EditableTextWithAutoSelectDetection)
 		elif role == Role.TERMINAL and "Text" in ifaces:
@@ -1637,6 +1639,75 @@ class WebKitEditor(AtSpi):
 	# Delete leaves the caret where it is, so that nothing tells of it: the script reads what it brings to
 	# the caret, as NVDA's does on Windows.
 	_deleteScriptHelper = EditableText._deleteScriptHelper
+
+
+class CharacterMovement:
+	"""Allow a late caret notification to complete character navigation in AT-SPI text fields."""
+
+	_pendingCharacter = None
+
+	def _caretMovementScriptHelper(self, gesture, unit) -> None:
+		event = getattr(gesture, "_linuxKeyEvent", None)
+		previous = getattr(self, "_lastSelectionPos", None)
+		if (
+			unit != textInfos.UNIT_CHARACTER
+			or event is None
+			or not isinstance(previous, AtspiTextInfo)
+			or not previous.isCollapsed
+		):
+			super()._caretMovementScriptHelper(gesture, unit)
+			return
+		# For a passed arrow the first live query may already see the destination.
+		# For a captured one the caret is still at the starting position.
+		if not event.reachedApplication:
+			try:
+				previous = self.makeTextInfo(textInfos.POSITION_CARET)
+			except (RuntimeError, NotImplementedError, LookupError):
+				gesture.send()
+				return
+		bookmark = previous.bookmark
+		gesture.send()
+		moved, info = self._hasCaretMoved(bookmark)
+		if moved or info is None:
+			self._caretScriptPostMovedHelper(unit, gesture, info)
+			return
+		# A slow application can still be answering queries at the old position when
+		# polling times out. Let its caret event finish the script without blocking the
+		# main loop. At a boundary there is no event, so make one final read.
+		self._pendingCharacter = (gesture, bookmark)
+		core.callLater(75, self._finishCharacter, gesture, final=True)
+
+	def event_caret(self) -> None:
+		super().event_caret()
+		if self._pendingCharacter is not None:
+			self._finishCharacter(self._pendingCharacter[0])
+
+	def event_loseFocus(self) -> None:
+		self._pendingCharacter = None
+		super().event_loseFocus()
+
+	def _finishCharacter(self, gesture, *, final=False) -> None:
+		if self._pendingCharacter is None or self._pendingCharacter[0] is not gesture:
+			return
+		_, bookmark = self._pendingCharacter
+		self._pendingCharacter = None
+		if (
+			self is not api.getFocusObject()
+			or eventHandler.isPendingEvents("gainFocus")
+			or inputHook.lastKeyDown() is not gesture._linuxKeyEvent
+		):
+			return
+		try:
+			info = self.makeTextInfo(textInfos.POSITION_CARET)
+		except (RuntimeError, NotImplementedError, LookupError):
+			return
+		if info.bookmark == bookmark:
+			if not final:
+				self._pendingCharacter = (gesture, bookmark)
+				return
+			if self.shouldFireCaretMovementFailedEvents:
+				eventHandler.executeEvent("caretMovementFailed", self, gesture=gesture)
+		self._caretScriptPostMovedHelper(textInfos.UNIT_CHARACTER, gesture, info)
 
 
 class MonacoEditor(AtSpi):

@@ -946,3 +946,42 @@ def test_webkitFollowsACaretWithoutAnEventOnlyInTheFocusedEditor(tmp_path: Path)
 	queued, probes = done.value
 	assert queued == [["gainFocus", "/paragraph/401"]]
 	assert len(probes) <= 3
+
+
+def test_lateCharacterIsDroppedAfterNewInputOrFocusChange(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from types import SimpleNamespace
+
+		import api
+		import eventHandler
+		from linuxPlatform import inputHook
+		from NVDAObjects.AtSpi import CharacterMovement
+
+		class Field(CharacterMovement):
+			def makeTextInfo(self, position):
+				return SimpleNamespace(bookmark=2)
+
+			def _caretScriptPostMovedHelper(self, unit, gesture, info):
+				spoken.append(info.bookmark)
+
+		field = Field()
+		gesture = SimpleNamespace(_linuxKeyEvent=object())
+		eventHandler.isPendingEvents = lambda name: False
+		api.getFocusObject = lambda: focus
+		inputHook.lastKeyDown = lambda: latest
+		spoken = []
+		for focus, latest in (
+			(field, object()),
+			(object(), gesture._linuxKeyEvent),
+			(field, gesture._linuxKeyEvent),
+		):
+			field._pendingCharacter = (gesture, 1)
+			field._finishCharacter(gesture)
+			field._finishCharacter(gesture, final=True)
+		result = spoken
+		""",
+	)
+	done.assertClean()
+	assert done.value == [2]

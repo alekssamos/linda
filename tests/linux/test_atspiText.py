@@ -89,3 +89,19 @@ def test_passwordIsNeverHeardOrLogged(text: TextSession):
 	assert not re.search(r"\bsec\b|'[sec]'", log), [
 		line for line in log.splitlines() if re.search(r"\bsec\b|'[sec]'", line)
 	]
+
+
+def test_characterAfterLateCaretMove(desktop: DesktopSession, tmp_path: Path):
+	text = TextSession(desktop, tmp_path / "text", "gtk3Delayed")
+	desktop.press("End")
+	for arrow, expected in (
+		("Left", "c"),
+		("Left", "e"),
+		("Right", "c"),
+		("Right", "blank"),
+		("Right", "blank"),
+	):
+		mark = text.run("caret_moveByCharacter", arrow)
+		text.expect(expected, since=mark)
+		assert [s for s in desktop.spokenSince(mark) if s.strip()] == [expected]
+	text.finish()
