@@ -460,7 +460,12 @@ def _getAvailableAddonsFromPath(
 	@param path: path from where to find addon directories.
 	"""
 	log.debug("Listing add-ons from %s", path)
-	for p in os.listdir(path):
+	entries = os.listdir(path)
+	if isFirstLoad and NVDAState.shouldWriteToDisk():
+		# An update marks the old copy for removal. On Linux, os.replace cannot put the
+		# pending directory in its place until the non-empty old directory is gone.
+		entries.sort(key=lambda name: name.endswith(ADDON_PENDINGINSTALL_SUFFIX))
+	for p in entries:
 		if p.endswith(DELETEDIR_SUFFIX):
 			if isFirstLoad and NVDAState.shouldWriteToDisk():
 				removeFailedDeletion(os.path.join(path, p))
