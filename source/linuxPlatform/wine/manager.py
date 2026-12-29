@@ -699,7 +699,14 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 def _takeOver(obj: Any, snap: dict[str, Any]) -> dict[str, Any] | None:
 	"""Move an object whose bridge has ended to the bridge that replaced it and now reports its window
 	as *snap*, so that this window is not news. Returns the object's earlier snapshot, or None if the
-	object is not in that window, or its bridge still runs."""
+	object is not in that window, or its bridge still runs.
+
+	The match must be confirmed, not merely plausible: every child of a window shares its
+	window, process and program, and siblings can share a role and a name too. The two
+	snapshots must also agree on everything that tells one object from another in the same
+	window, and the object's own place in it (its location, or its position among its
+	siblings) must be on record in both: two different same-named children are told apart
+	by that alone, and without it there is no confirmed match to substitute."""
 	from NVDAObjects.Wine import WineObject
 
 	if not isinstance(obj, WineObject) or not isSessionClosed(obj.sessionId):
@@ -707,8 +714,30 @@ def _takeOver(obj: Any, snap: dict[str, Any]) -> dict[str, Any] | None:
 	previous = obj._snapshot
 	if not previous.get("hwnd") or any(
 		previous.get(key) != snap.get(key)
-		for key in ("hwnd", "winPid", "linuxPid", "exeName", "role", "name")
+		for key in (
+			"hwnd",
+			"winPid",
+			"linuxPid",
+			"exeName",
+			"role",
+			"name",
+			"value",
+			"states",
+			"description",
+			"windowClassName",
+			"controlId",
+			"location",
+			"positionInfo",
+		)
 	):
+		return None
+	if (
+		previous.get("location") is None
+		and previous.get("positionInfo") is None
+		and (previous.get("parentId") or snap.get("parentId"))
+	):
+		# Nothing records where in the window the object is, and it is not the window
+		# itself, which has no parent in it: the window match alone does not confirm it.
 		return None
 	obj.sessionId, obj.objectId = snap["sessionId"], snap["id"]
 	obj._applySnapshot(snap)
