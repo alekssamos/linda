@@ -1372,15 +1372,70 @@ static bool get_file_dialog_folder(HWND dialog, wchar_t *path) {
 	return ok;
 }
 
+/* The full path the dialog itself last put in the name from a list or tree selection, and the dialog
+ * it belongs to. Only that path is stale once the dialog moves to another folder: a path the user
+ * typed into the name is theirs, and clearing it would send Open to the folder on show instead.
+ * A key press in the name marks its text as the user's own; the dialog's own fills send no key. */
+static HWND g_selection_name_dialog = NULL;
+static wchar_t g_selection_name[MAX_PATH + 2] = L"";
+static bool g_selection_name_user_edited = false;
+#define FILE_DIALOG_NAME_TIMER 0x4C4E
+
+static bool is_absolute_path_text(const wchar_t *name) {
+	const wchar_t *path = name[0] == L'"' ? name + 1 : name;
+	return path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\');
+}
+
+/* Remember what the dialog has filled in from a selection, if it is a full path. Called once the
+ * fill has settled: a selection notice is read on a timer, as the dialog can fill the name from
+ * a message it posted to itself while handling the notice. */
+static void remember_selection_name(HWND dialog) {
+	wchar_t name[MAX_PATH + 2];
+	if (GetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, name, ARRAYSIZE(name)) >= 3 &&
+		is_absolute_path_text(name)) {
+		g_selection_name_dialog = dialog;
+		wcsncpy(g_selection_name, name, ARRAYSIZE(g_selection_name) - 1);
+		g_selection_name[ARRAYSIZE(g_selection_name) - 1] = L'\0';
+		g_selection_name_user_edited = false;
+	} else if (g_selection_name_dialog == dialog) {
+		g_selection_name[0] = L'\0';
+	}
+}
+
+static void forget_selection_name(HWND dialog) {
+	if (g_selection_name_dialog == dialog) {
+		g_selection_name[0] = L'\0';
+		g_selection_name_user_edited = false;
+	}
+}
+
+/* A selection in the list or the tree has been made: the dialog is filling the name from it.
+ * The list and tree notices go to windows inside the dialog, not to the dialog itself, so this
+ * is seen from the hook, which sees every message, and the reading is left to a timer on the
+ * dialog once the fill has settled. */
+static void note_selection_name_notify(HWND recipient, const NMHDR *nm) {
+	if (nm->code != TVN_SELCHANGEDW && nm->code != TVN_SELCHANGEDA && nm->code != LVN_ITEMCHANGED) {
+		return;
+	}
+	HWND dialog = GetAncestor(recipient, GA_ROOT);
+	if (dialog && GetDlgItem(dialog, FILE_DIALOG_NAME_ID)) {
+		SetTimer(dialog, FILE_DIALOG_NAME_TIMER, 50, NULL);
+	}
+}
+
 /* The dialog puts the full path of a folder selected in the list in the name, and leaves it there when it
- * moves to another folder. Open would still choose the old one. */
+ * moves to another folder. Open would still choose the old one. Clear only that remembered path,
+ * and only while its text is still the dialog's fill: a path the user entered is not the dialog's
+ * to clear. */
 static void clear_old_file_dialog_folder(HWND dialog) {
 	wchar_t name[MAX_PATH + 2];
-	if (GetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, name, ARRAYSIZE(name)) >= 3) {
-		const wchar_t *path = name[0] == L'"' ? name + 1 : name;
-		if (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')) {
-			SetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, L"");
-		}
+	if (g_selection_name_dialog != dialog || !g_selection_name[0] || g_selection_name_user_edited) {
+		return;
+	}
+	if (GetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, name, ARRAYSIZE(name)) &&
+		wcscmp(name, g_selection_name) == 0) {
+		SetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, L"");
+		g_selection_name[0] = L'\0';
 	}
 }
 
@@ -1413,8 +1468,16 @@ static LRESULT CALLBACK file_dialog_proc(HWND hwnd, UINT message, WPARAM wParam,
 	}
 	if (name_filled) {
 		SetDlgItemTextW(hwnd, FILE_DIALOG_NAME_ID, L"");
+		forget_selection_name(hwnd);
 	} else if (command >= FILE_DIALOG_BACK_COMMAND && command < FILE_DIALOG_BACK_COMMAND + FILE_DIALOG_BUTTON_COUNT) {
 		clear_old_file_dialog_folder(hwnd);
+	}
+	/* A selection notice seen by the hook set this timer: the name now holds what the dialog
+	 * filled in from that selection. */
+	if (message == WM_TIMER && wParam == FILE_DIALOG_NAME_TIMER &&
+		GetDlgItem(hwnd, FILE_DIALOG_NAME_ID)) {
+		KillTimer(hwnd, FILE_DIALOG_NAME_TIMER);
+		remember_selection_name(hwnd);
 	}
 	/* Only now: the dialog does not answer the bridge while it opens the folder. */
 	if (tree && GetFocus() == tree) {
@@ -1540,6 +1603,15 @@ extern "C" LRESULT CALLBACK LindaHookProc(int code, WPARAM wParam, LPARAM lParam
 			}
 		} else if (cwp->message == WM_NOTIFY && cwp->lParam != 0) {
 			handle_item_notify((const NMHDR *)cwp->lParam);
+			note_selection_name_notify(cwp->hwnd, (const NMHDR *)cwp->lParam);
+		} else if (cwp->message == WM_KEYDOWN && GetDlgCtrlID(cwp->hwnd) == FILE_DIALOG_NAME_ID) {
+			/* A key in the name makes its text the user's own. The dialog's fills send
+			 * no key, so this tells an entered path from a filled one. */
+			HWND dialog = GetAncestor(cwp->hwnd, GA_ROOT);
+			if (dialog && (!g_selection_name_dialog || g_selection_name_dialog == dialog)) {
+				g_selection_name_dialog = dialog;
+				g_selection_name_user_edited = true;
+			}
 		} else if (cwp->message == WM_GETDLGCODE ||
 				   (cwp->message == WM_COMMAND && LOWORD(cwp->wParam) == IDOK)) {
 			prepare_file_dialog(cwp->hwnd);

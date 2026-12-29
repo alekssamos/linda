@@ -2131,20 +2131,23 @@ FOLDER_PICKER_C = r"""
 #include <windows.h>
 #include <shobjidl.h>
 #include <stdio.h>
+#include <wchar.h>
 
 int wmain(int argc, wchar_t **argv) {
 	IFileOpenDialog *dialog;
 	IShellItem *folder;
 	IShellItem *chosen;
 	wchar_t *path;
-	(void)argc;
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog,
 			(void **)&dialog)) ||
 		FAILED(SHCreateItemFromParsingName(argv[1], NULL, &IID_IShellItem, (void **)&folder))) {
 		return 1;
 	}
-	IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS);
+	/* With "file" as the second argument the same dialog chooses a file instead of a folder. */
+	if (argc < 3 || wcscmp(argv[2], L"file") != 0) {
+		IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS);
+	}
 	IFileOpenDialog_SetTitle(dialog, L"Select Folder");
 	IFileOpenDialog_SetFolder(dialog, folder);
 	if (FAILED(IFileOpenDialog_Show(dialog, NULL)) || FAILED(IFileOpenDialog_GetResult(dialog, &chosen)) ||
@@ -2543,6 +2546,63 @@ def test_folderPickerChoosesTheFolderItShows(
 	assert picker.stdout is not None
 	path = picker.stdout.readline().rstrip()
 	assert path == "Z:" + str((library / chosen).resolve()).replace("/", "\\")
+	wineRig.finishClean()
+
+
+def _pressUpInFileDialog(wineRig: _WineTestHarness) -> None:
+	"""From the File name field, go to the toolbar's Up button and press it."""
+	for key in ("shift+Tab", "Right", "Right", "Return"):
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+
+
+def test_folderPickerKeepsAPathTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+) -> None:
+	"""A folder path the user put in the name is still what Open chooses after moving Up: only
+	the stale path a list selection filled in may be cleared on a move."""
+	library = tmp_path / "library"
+	(library / "music" / "Alpha").mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(library / "music").replace("/", "\\"))
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(library / "music" / "Alpha").replace("/", "\\")
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
+	wineRig.finishClean()
+
+
+def test_fileDialogKeepsAFileNameTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+) -> None:
+	"""In the regular file dialog, a full file path the user entered survives moving Up, and
+	Open then chooses that file instead of leaving the dialog open."""
+	library = tmp_path / "library"
+	music = library / "music"
+	music.mkdir(parents=True)
+	(music / "note.txt").write_text("note", encoding="utf-8")
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(music).replace("/", "\\"), "file")
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(music / "note.txt").replace("/", "\\")
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
 	wineRig.finishClean()
 
 
