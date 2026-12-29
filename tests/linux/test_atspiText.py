@@ -10,10 +10,13 @@ nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_atspiText.py
 """
 
 import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import desktopSession
 import pytest
+import textSession
 from desktopSession import DesktopSession
 from textSession import TextSession
 
@@ -104,4 +107,27 @@ def test_characterAfterLateCaretMove(desktop: DesktopSession, tmp_path: Path):
 		mark = text.run("caret_moveByCharacter", arrow)
 		text.expect(expected, since=mark)
 		assert [s for s in desktop.spokenSince(mark) if s.strip()] == [expected]
+	text.finish()
+
+
+def test_characterAfterTwoQuickLateCaretMoves(desktop: DesktopSession, tmp_path: Path):
+	"""Two Left moves 60 ms apart in the delayed fixture: the last character spoken must be the
+	one at the caret once it settles, not the one the first move reached."""
+	text = TextSession(desktop, tmp_path / "text", "gtk3Delayed")
+	desktop.press("End")
+	mark = desktop.mark()
+	desktop.press("Left", "Left", gap=0.06)
+	entry = textSession._named(textSession.WINDOW_TITLE, "entry")
+	Atspi = desktopSession._atspi()
+	deadline = time.monotonic() + 10
+	while Atspi.Text.get_caret_offset(entry) != 17:
+		assert time.monotonic() < deadline, "the caret did not settle at offset 17"
+		time.sleep(0.05)
+	settled = Atspi.Text.get_text(entry, 0, -1)[17]
+
+	def finalSpeechIsSettled(spoken: list[str]) -> bool:
+		heard = [s.strip() for s in spoken if s.strip()]
+		return bool(heard) and heard[-1] == settled
+
+	text.waitFor(finalSpeechIsSettled, f"final speech {settled!r}", since=mark, timeout=10)
 	text.finish()

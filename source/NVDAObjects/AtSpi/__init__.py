@@ -1644,7 +1644,20 @@ class WebKitEditor(AtSpi):
 class CharacterMovement:
 	"""Allow a late caret notification to complete character navigation in AT-SPI text fields."""
 
-	_pendingCharacter = None
+	# Character moves still waiting for their caret notification, oldest first. A queue,
+	# not a single slot: with two quick moves the second script runs before the first
+	# move's notification arrives, and that late notification must complete the first
+	# move, not the second at the position the first move reached. Each entry is
+	# [gesture, bookmark, completions when queued, last caret bookmark a final read saw].
+	_pendingCharacters: list | None = None
+
+	def _pendingCharacterQueue(self) -> list:
+		if self._pendingCharacters is None:
+			self._pendingCharacters = []
+		return self._pendingCharacters
+
+	def _characterCompletions(self) -> int:
+		return getattr(self, "_characterCompletionCount", 0)
 
 	def _caretMovementScriptHelper(self, gesture, unit) -> None:
 		event = getattr(gesture, "_linuxKeyEvent", None)
@@ -1667,35 +1680,64 @@ class CharacterMovement:
 				return
 		bookmark = previous.bookmark
 		gesture.send()
+		queue = self._pendingCharacterQueue()
+		if queue:
+			# An earlier move is still waiting for its notification. Polling now would
+			# read that move's landing as this move's own. Wait in turn instead: the
+			# notifications complete the waiting moves in the order they were made.
+			queue.append([gesture, bookmark, self._characterCompletions(), None])
+			core.callLater(75, self._finishCharacter, gesture, final=True)
+			return
 		moved, info = self._hasCaretMoved(bookmark)
-		if moved or info is None:
+		if moved:
 			self._caretScriptPostMovedHelper(unit, gesture, info)
 			return
 		# A slow application can still be answering queries at the old position when
-		# polling times out. Let its caret event finish the script without blocking the
-		# main loop. At a boundary there is no event, so make one final read.
-		self._pendingCharacter = (gesture, bookmark)
+		# polling times out, and polling also gives up with no position at all when
+		# the next script is already waiting, as with a second quick move. Either way
+		# this move has not been read yet: let its caret event finish the script
+		# without blocking the main loop. At a boundary there is no event, so make
+		# one final read.
+		queue.append([gesture, bookmark, self._characterCompletions(), None])
 		core.callLater(75, self._finishCharacter, gesture, final=True)
 
 	def event_caret(self) -> None:
 		super().event_caret()
-		if self._pendingCharacter is not None:
-			self._finishCharacter(self._pendingCharacter[0])
+		queue = self._pendingCharacterQueue()
+		if queue:
+			# One notification completes one move: the oldest still waiting.
+			self._finishCharacter(queue[0][0])
 
 	def event_loseFocus(self) -> None:
-		self._pendingCharacter = None
+		self._pendingCharacters = []
 		super().event_loseFocus()
 
+	def _completeCharacter(self, queue: list, info, *, failed: bool) -> None:
+		gesture = queue.pop(0)[0]
+		self._characterCompletionCount = self._characterCompletions() + 1
+		if failed and self.shouldFireCaretMovementFailedEvents:
+			eventHandler.executeEvent("caretMovementFailed", self, gesture=gesture)
+		self._caretScriptPostMovedHelper(textInfos.UNIT_CHARACTER, gesture, info)
+		if queue:
+			# The next waiting move may get no notification of its own, for example at
+			# a boundary, or its one may already have been spent on the move above.
+			core.callLater(75, self._finishCharacter, queue[0][0], final=True)
+
 	def _finishCharacter(self, gesture, *, final=False) -> None:
-		if self._pendingCharacter is None or self._pendingCharacter[0] is not gesture:
+		queue = self._pendingCharacterQueue()
+		if not queue or queue[0][0] is not gesture:
 			return
-		_, bookmark = self._pendingCharacter
-		self._pendingCharacter = None
+		entry = queue[0]
+		bookmark = entry[1]
+		latest = inputHook.lastKeyDown()
 		if (
 			self is not api.getFocusObject()
 			or eventHandler.isPendingEvents("gainFocus")
-			or inputHook.lastKeyDown() is not gesture._linuxKeyEvent
+			or all(latest is not pending[0]._linuxKeyEvent for pending in queue)
 		):
+			# The focus moved on, or a key other than a waiting move was pressed last:
+			# every waiting completion is stale.
+			queue.clear()
 			return
 		try:
 			info = self.makeTextInfo(textInfos.POSITION_CARET)
@@ -1703,11 +1745,28 @@ class CharacterMovement:
 			return
 		if info.bookmark == bookmark:
 			if not final:
-				self._pendingCharacter = (gesture, bookmark)
+				# This move has not landed yet; its notification, or the final read,
+				# will finish it.
 				return
-			if self.shouldFireCaretMovementFailedEvents:
-				eventHandler.executeEvent("caretMovementFailed", self, gesture=gesture)
-		self._caretScriptPostMovedHelper(textInfos.UNIT_CHARACTER, gesture, info)
+			self._completeCharacter(queue, info, failed=True)
+			return
+		if not final:
+			self._completeCharacter(queue, info, failed=False)
+			return
+		# A final read that found the caret elsewhere. The landing it sees may belong
+		# to an earlier waiting move rather than this one. Complete at once only when
+		# nothing has completed since this move queued and it queues alone, so the
+		# landing can only be its own. Otherwise complete once the caret has been seen
+		# at the same place on two final reads: by then the notifications for the
+		# moves ahead of this one have had their chance to complete them.
+		if len(queue) == 1 and entry[2] == self._characterCompletions():
+			self._completeCharacter(queue, info, failed=False)
+			return
+		if entry[3] == info.bookmark:
+			self._completeCharacter(queue, info, failed=False)
+			return
+		entry[3] = info.bookmark
+		core.callLater(75, self._finishCharacter, gesture, final=True)
 
 
 class MonacoEditor(AtSpi):

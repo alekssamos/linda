@@ -977,7 +977,7 @@ def test_lateCharacterIsDroppedAfterNewInputOrFocusChange(tmp_path: Path):
 			(object(), gesture._linuxKeyEvent),
 			(field, gesture._linuxKeyEvent),
 		):
-			field._pendingCharacter = (gesture, 1)
+			field._pendingCharacterQueue().append((gesture, 1))
 			field._finishCharacter(gesture)
 			field._finishCharacter(gesture, final=True)
 		result = spoken
@@ -985,3 +985,62 @@ def test_lateCharacterIsDroppedAfterNewInputOrFocusChange(tmp_path: Path):
 	)
 	done.assertClean()
 	assert done.value == [2]
+
+
+def test_twoQuickLateMovesCompleteInOrder(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from types import SimpleNamespace
+
+		import api
+		import core
+		import eventHandler
+		from linuxPlatform import inputHook
+		from NVDAObjects.AtSpi import CharacterMovement
+
+		core.callLater = lambda *args, **kwargs: None
+
+		class Base:
+			def event_caret(self):
+				pass
+
+			def event_loseFocus(self):
+				pass
+
+		class Field(CharacterMovement, Base):
+			def makeTextInfo(self, position):
+				return SimpleNamespace(bookmark=caret[0])
+
+			def _caretScriptPostMovedHelper(self, unit, gesture, info):
+				spoken.append(info.bookmark)
+
+		field = Field()
+		first = SimpleNamespace(_linuxKeyEvent=object())
+		second = SimpleNamespace(_linuxKeyEvent=object())
+		eventHandler.isPendingEvents = lambda name: False
+		api.getFocusObject = lambda: field
+		# The second move was pressed last; the first move's late notification must
+		# still complete the first move, at the position that move reached.
+		inputHook.lastKeyDown = lambda: second._linuxKeyEvent
+		caret = [0]
+		spoken = []
+		field._pendingCharacterQueue().extend(((first, 0), (second, 0)))
+		caret[0] = 1
+		field.event_caret()
+		assert spoken == [1], spoken
+		assert len(field._pendingCharacterQueue()) == 1
+		caret[0] = 2
+		field.event_caret()
+		assert spoken == [1, 2], spoken
+		assert field._pendingCharacterQueue() == []
+		# A focus change drops every waiting move without speaking any of them.
+		field._pendingCharacterQueue().extend(((first, 2), (second, 2)))
+		field.event_loseFocus()
+		caret[0] = 3
+		field.event_caret()
+		result = spoken
+		""",
+	)
+	done.assertClean()
+	assert done.value == [1, 2]
