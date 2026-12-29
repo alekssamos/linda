@@ -186,6 +186,14 @@ def mapStates(raw: frozenset[str], role: Role, attributes: dict[str, str]) -> se
 			states.discard(State.CHECKED)
 			states.add(State.PRESSED)
 		states.discard(State.CHECKABLE)
+	if role == Role.SWITCH:
+		# GTK 4 reports a switch that is on as checked; NVDA says a switch is on or off, as browse mode
+		# and the Wine bridge already do for an ARIA switch.
+		if State.CHECKED in states:
+			states.discard(State.CHECKED)
+			states.add(State.ON)
+		states.discard(State.CHECKABLE)
+		states.discard(State.PRESSED)
 	if role == Role.PASSWORDEDIT:
 		states.add(State.PROTECTED)
 	kind = attributes.get("haspopup")
