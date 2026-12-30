@@ -240,6 +240,24 @@ def test_gtkTreeItemsAreCountedAmongTheirSiblings(desktop: DesktopSession, tmp_p
 	nvda.exitCleanly()
 
 
+def test_gtk4SwitchIsOnOrOff(desktop: DesktopSession, tmp_path: Path):
+	"""GTK 4 gives a switch that is on the AT-SPI state checked. NVDA says a switch is on or off; Linda
+	said "switch checked off" for one that was on, and "not checked off" for one that was off."""
+	app = startApp(desktop, "gtk4", "GTK4 fixture")
+	nvda = Reader(desktop, tmp_path)
+	nvda.command("ready")
+	app.stdin.write("focus switch\n")
+	app.stdin.flush()
+	desktop.expect("GTK 4 fixture", "Wi-Fi: switch off Alt plus W", since=0, timeout=STARTUP_TIMEOUT)
+	nvda.settle(0)
+	space = _press(desktop, "space")
+	nvda.step(space, "on")
+	nvda.step(lambda: nvda.gesture("NVDA+tab"), "Wi-Fi: switch focused on Alt plus W")
+	nvda.step(space, "off")
+	nvda.step(lambda: nvda.gesture("NVDA+tab"), "Wi-Fi: switch focused off Alt plus W")
+	nvda.exitCleanly()
+
+
 def test_gtk4ListItemsStatusBarAndContextMenu(desktop: DesktopSession, tmp_path: Path):
 	"""GTK 4 leaves its list items unnamed, with the text in a label inside, and its GtkPopoverMenu items
 	leave their accessible names empty and keep their text in labelled-by labels; Linda reads the item

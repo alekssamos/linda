@@ -287,6 +287,11 @@ def build():
 	W["expander"] = expander
 	row += 1
 
+	# GTK 4 only: GTK 3's switch is a toggle button to AT-SPI.
+	switch = Gtk.Switch(halign=Gtk.Align.START)
+	labelled(grid, row, TEXT["switchLabel"], switch, "switch")
+	row += 1
+
 	outer.append(status)
 	W["window"] = win
 	return win

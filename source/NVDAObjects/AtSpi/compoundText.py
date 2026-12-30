@@ -1,3 +1,8 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2015-2026 NV Access Limited, Mozilla Corporation, Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
+
 """The text of a rich text editor in Firefox, read as one across the objects it is made of.
 
 Firefox exposes an editable element of a page, such as the prompt field of a chat site, as an object
