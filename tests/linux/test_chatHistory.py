@@ -321,6 +321,20 @@ CHAT = """
 	result["the same in the first message"] = pump(
 		written(first, ("Ola: " + JOINER + "Pierwsza", None)), removed(first, len("Ola: "), len(JOINER))
 	)
+	# A message in an isolate, whose closing mark is an invisible character that stays at its end: alone,
+	# and with a notice written after it in the same batch.
+	ISOLATED = "\\u2067مرحبا\\u2069"
+	isolated = node(PIDGIN, "/isolated", behindPane, "text", "multi-line", "visible", "focusable")
+	result["the same in a message ending in an invisible character"] = pump(
+		written(isolated, ("Ola: " + JOINER + ISOLATED, None)),
+		removed(isolated, len("Ola: "), len(JOINER)),
+	)
+	start = end(isolated)
+	result["the same with a notice after it"] = pump(
+		written(isolated, ("\\nOla: " + JOINER + ISOLATED, None)),
+		removed(isolated, start + len("\\nOla: "), len(JOINER)),
+		inserted(isolated, end(isolated), "\\nOla pisze…", NOTICE),
+	)
 
 	result["notice behind"] = pump(inserted(behind, end(behind), "\\nBasia pisze…", NOTICE))
 	clock[0] += 1
@@ -346,8 +360,8 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 	into one insertion or in one batch; no notice that was gone by the time it was handled, alone or after a
 	message in one insertion with it, which is still spoken; text a buddy wrote smaller or lighter, and a
 	message's timestamp, as part of the message; a message that lost an invisible character by the time it
-	was handled; nothing with dynamic content off, nor from Pidgin in the background, nor from an
-	application whose app module does not ask; and nothing of a message logged."""
+	was handled, with one at its end kept; nothing with dynamic content off, nor from Pidgin in the
+	background, nor from an application whose app module does not ask; and nothing of a message logged."""
 	done = harness.runChild(tmp_path, CHAT, prepare="config", timeout=120, recordLevel=0)
 	done.assertClean()
 	assert done.value == {
@@ -376,6 +390,8 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 		"message whose word joiner was taken away": ["Tomek: Z wtyczki"],
 		"the same with a notice in one insertion": ["Tomek: Znowu z niej", "Tomek pisze…"],
 		"the same in the first message": ["Ola: Pierwsza"],
+		"the same in a message ending in an invisible character": ["Ola: \u2067مرحبا\u2069"],
+		"the same with a notice after it": ["Ola: \u2067مرحبا\u2069", "Ola pisze…"],
 		"notice behind": ["Basia pisze…"],
 		"the same notice a second later": [],
 		"dynamic content off": [],
@@ -395,6 +411,7 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 		"Hej",
 		"wtyczki",
 		"Pierwsza",
+		"مرحبا",
 	):
 		assert not any(text in record for record in done.logRecords), done.logRecords
 

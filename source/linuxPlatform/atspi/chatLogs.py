@@ -218,10 +218,12 @@ def _stillThere(inserted: str, now: str) -> str:
 	before = next((index for index in reversed(lines) if left.startswith(was[:index])), 0)
 	# Either way they are what now begins with.
 	remaining = max(len(was) - after, before)
+	if not remaining:
+		return ""
 	for index, character in enumerate(now):
-		if not remaining:
-			return now[:index]
 		if _isVisible(character):
+			if not remaining:
+				return now[:index]
 			remaining -= 1
 	return now
 
