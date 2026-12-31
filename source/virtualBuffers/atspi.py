@@ -676,6 +676,10 @@ class AtSpiBuffer(VirtualBuffer):
 				vbufLib.build(handle, rendered.stream)
 			finally:
 				rendered.stream.free()
+		except vbufEngine.DocumentGone as e:
+			log.debug(f"The document closed while it was loading: {e}")
+			queueHandler.queueFunction(queueHandler.eventQueue, self._closedWhileLoading)
+			return
 		except RuntimeError as e:
 			# The engine's own refusal, which names the application and the call that failed.
 			log.warning(f"The engine could not render the document, which is read without browse mode: {e}")
@@ -696,6 +700,11 @@ class AtSpiBuffer(VirtualBuffer):
 		if handle:
 			vbufLib.destroy(handle)
 		queueHandler.queueFunction(queueHandler.eventQueue, self._engineLoadDone, None, {})
+
+	def _closedWhileLoading(self) -> None:
+		"""On the main thread: let go of a document that closed before it had a buffer, saying nothing of it."""
+		self._loadProgressCallLater.Stop()
+		self.onEngineEvents(("gone",), {})
 
 	def _engineLoadDone(self, handle: int | None, info: dict) -> None:
 		"""On the main thread: take the built buffer, unless this interceptor died while it rendered."""

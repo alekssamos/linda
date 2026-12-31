@@ -2027,6 +2027,24 @@ def made():
 made()._engineLoadDone(None, {})
 result = {"unbuilt": list(calls)}
 calls.clear()
+
+
+def closed(*args, **kwargs):
+	raise atspi.vbufEngine.DocumentGone("gone")
+
+
+gone = made()
+gone._loadHold = None
+gone._tables, gone._linkUris = {}, {}
+gone._loadProgressCallLater = types.SimpleNamespace(Stop=lambda: calls.append("progress stopped"))
+atspi.vbufEngine.render = closed
+atspi.queueHandler.queueFunction = lambda queue, function, *args: function(*args)
+atspi.api.getFocusObject = lambda: None
+atspi.api.getFocusAncestors = lambda: []
+atspi.AtSpiBuffer.__contains__ = lambda self, obj: False
+gone._loadWithEngine(":1.7", "/doc2", 7)
+result["closed"] = [*calls, gone.isAlive, (":1.7", "/doc2") in atspi._unrenderable]
+calls.clear()
 held = made()
 held._loadHold = types.SimpleNamespace(Stop=lambda: calls.append("hold stopped"))
 held._loadProgressCallLater = types.SimpleNamespace(Stop=lambda: calls.append("progress stopped"))
@@ -2041,11 +2059,12 @@ atspi._unrenderable.discard((":1.7", "/doc"))
 
 def test_aBufferGoesWithoutWatchingOrSpeakingAfterItsDocument(tmp_path: Path):
 	"""A document whose buffer could not be built from the engine's render is no longer watched by the
-	engine; and a buffer terminated while it holds its first reading stops the timer that would say
-	"Loading document..." for a page already gone."""
+	engine; one whose document closed while it loaded goes in silence; and a buffer terminated while it
+	holds its first reading stops the timer that would say "Loading document..." for a page already gone."""
 	done = harness.runChild(tmp_path, LIFECYCLE_CHILD, prepare="config", timeout=60)
 	done.assertClean()
 	assert done.value == {
 		"unbuilt": ["unwatched", "done False", "killed", "said"],
+		"closed": ["progress stopped", "killed", False, False],
 		"heldTerminated": ["hold stopped", "progress stopped", "terminated"],
 	}, done.value

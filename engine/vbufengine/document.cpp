@@ -169,6 +169,8 @@ Task<bool> Engine::renderDoc(Doc& d, const Request& request, Json& info, bool& s
 			co_await fallback(d, *app, client, why);
 			continue;
 		}
+		// A closed document renders as an empty stream, which is not a buffer.
+		if (!sent && !walk.gone.empty()) throw std::runtime_error("gone");
 		if (app->gecko() && !app->actionsPrimed && walk.firstLink) {
 			auto& link = *walk.firstLink;
 			if (walk.objects.at(link).nActions > 0)
