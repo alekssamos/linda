@@ -2436,17 +2436,22 @@ class X11KeySource:
 			self._display.flush()
 			pending.append((keycode, modifiers, mods, label, requests))
 		refused = []
+		windowFailed = False
 		for keycode, modifiers, mods, label, requests in pending:
 			failed = self._xiGrabFailed(requests)
-			if failed is None or failed:
+			if failed is None:
+				windowFailed = True
+			elif failed:
 				if label not in refused:
 					refused.append(label)
-				if failed is not None:
-					succeeded = [mod for mod in mods if mod not in failed]
-					if succeeded:
-						self._xiPassiveUngrab(window, keycode, succeeded)
+				succeeded = [mod for mod in mods if mod not in failed]
+				if succeeded:
+					self._xiPassiveUngrab(window, keycode, succeeded)
 			else:
 				self._grabbed[keycode] = modifiers
+		if windowFailed:
+			# Most often a window that closed as the focus reached it: no other program holds the keys.
+			log.debugWarning("The NVDA keys could not be grabbed on a window, which may have closed")
 		for label in refused:
 			log.warning(
 				f"NVDA could not take the {label}, which another program holds; "
