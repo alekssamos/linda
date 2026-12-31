@@ -2474,12 +2474,12 @@ class X11KeySource:
 		for keycode, mods, requests in pending:
 			failed = self._xiGrabFailed(requests)
 			if failed is None:
-				refused += len(mods)
-			else:
-				refused += len(failed)
-				succeeded = set(mods) - failed
-				if succeeded:
-					self._boundGrabbed[keycode] = succeeded
+				# The window failed, not another program: _grabKeys has logged that.
+				continue
+			refused += len(failed)
+			succeeded = set(mods) - failed
+			if succeeded:
+				self._boundGrabbed[keycode] = succeeded
 		if refused:
 			# Asked again on every window the focus reaches, where another program's grab of a key it
 			# makes a shortcut of its own refuses NVDA's: the record is not worth a warning each time.

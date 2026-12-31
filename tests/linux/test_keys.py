@@ -1417,7 +1417,9 @@ import threading
 from Xlib.ext import xinput
 
 warnings = []
-x11.log.warning = lambda message, *args, **kwargs: warnings.append(message)
+x11.log.warning = x11.log.debugWarning = lambda message, *args, **kwargs: warnings.append(message)
+# A key bound in every program is grabbed along with the NVDA keys.
+source._boundSet = {38: {0}}
 
 def grabOn(window):
 	warnings.clear()
@@ -1448,5 +1450,5 @@ def test_aWindowThatClosedIsNotAnotherProgramHoldingTheKeys(tmp_path: Path):
 	"""A window that closes as the focus reaches it refuses the grabs of the NVDA keys, which is not
 	reported as another screen reader's doing; a key another program does hold still is."""
 	done = harness.runChild(tmp_path, REFUSED_GRAB_CHILD, prepare="config", timeout=60)
-	assert done.value["closed"] == [], done.value
+	assert len(done.value["closed"]) == 1 and "may have closed" in done.value["closed"][0], done.value
 	assert len(done.value["held"]) == 1 and "the Insert key" in done.value["held"][0], done.value
