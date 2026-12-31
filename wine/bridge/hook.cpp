@@ -1372,15 +1372,38 @@ static bool get_file_dialog_folder(HWND dialog, wchar_t *path) {
 	return ok;
 }
 
-/* The dialog puts the full path of a folder selected in the list in the name, and leaves it there when it
- * moves to another folder. Open would still choose the old one. */
-static void clear_old_file_dialog_folder(HWND dialog) {
-	wchar_t name[MAX_PATH + 2];
-	if (GetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, name, ARRAYSIZE(name)) >= 3) {
-		const wchar_t *path = name[0] == L'"' ? name + 1 : name;
-		if (path[1] == L':' || (path[0] == L'\\' && path[1] == L'\\')) {
-			SetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, L"");
+/* The full path the dialog itself last put in the name, for a folder selected in the list, and that dialog.
+ * It leaves the path there when it moves to another folder, and Open would still choose the old one. */
+static HWND g_filled_name_dialog = NULL;
+static wchar_t g_filled_name[MAX_PATH + 2] = L"";
+
+/* The dialog fills in the name with WM_SETTEXT, which typing and pasting never send. They only tell the
+ * dialog that the name changed: a path the user changed or entered is theirs from then on. */
+static void track_file_dialog_name(const CWPSTRUCT *cwp) {
+	if (cwp->message == WM_SETTEXT && GetDlgCtrlID(cwp->hwnd) == FILE_DIALOG_NAME_ID) {
+		HWND dialog = GetAncestor(cwp->hwnd, GA_ROOT);
+		const wchar_t *name = (const wchar_t *)cwp->lParam;
+		if (!IsWindowVisible(dialog) || !bridge_is_file_dialog_toolbar(GetDlgItem(dialog, FILE_DIALOG_TOOLBAR_ID))) {
+			return;
 		}
+		bool full_path = name && name[0] && (name[1] == L':' || (name[0] == L'\\' && name[1] == L'\\')) &&
+			wcslen(name) < ARRAYSIZE(g_filled_name);
+		g_filled_name_dialog = dialog;
+		wcscpy(g_filled_name, full_path ? name : L"");
+	} else if (cwp->message == WM_COMMAND && cwp->wParam == MAKEWPARAM(FILE_DIALOG_NAME_ID, EN_CHANGE) &&
+			   g_filled_name[0] && GetAncestor(cwp->hwnd, GA_ROOT) == g_filled_name_dialog) {
+		wchar_t name[MAX_PATH + 2];
+		GetWindowTextW((HWND)cwp->lParam, name, ARRAYSIZE(name));
+		if (wcscmp(name, g_filled_name) != 0) {
+			g_filled_name[0] = L'\0';
+		}
+	}
+}
+
+/* Called when the dialog has moved to another folder */
+static void clear_old_file_dialog_folder(HWND dialog) {
+	if (g_filled_name[0] && g_filled_name_dialog == dialog) {
+		SetDlgItemTextW(dialog, FILE_DIALOG_NAME_ID, L"");
 	}
 }
 
@@ -1499,6 +1522,7 @@ extern "C" LRESULT CALLBACK LindaHookProc(int code, WPARAM wParam, LPARAM lParam
 				g_browse_free(dres.units);
 			}
 		}
+		track_file_dialog_name(cwp);
 		if (cwp->message == WM_COPYDATA && cwp->lParam != 0) {
 			const COPYDATASTRUCT *cds = (const COPYDATASTRUCT *)cwp->lParam;
 			if (cds->dwData == LINDA_COPYDATA_UIA_VALUE_OP &&
