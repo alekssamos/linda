@@ -732,6 +732,8 @@ class _Ticket:
 	effective: int = 0
 	#: The XI2 master keyboard device ID holding the keyboard for this press.
 	device: int = 0
+	#: Whether the master press repeats a key that was already down.
+	repeat: bool = False
 	#: True to replay the key to the application, False to keep it; None until NVDA says.
 	verdict: bool | None = None
 	#: Whether the X server's held press has come.
@@ -835,6 +837,7 @@ class X11KeySource:
 		self._xiOpcode: int | None = None
 		#: XI2 master keyboard device IDs passive grabs are placed on.
 		self._masterKeyboards: tuple[int, ...] = ()
+		self._masterBySlave: dict[int, int] = {}
 		self._xkbOpcode: int | None = None
 		#: XKB's first event number, while XKB is used.
 		self._xkbEvent: int | None = None
@@ -986,6 +989,11 @@ class X11KeySource:
 
 	def holdKeyboard(self, hold: bool) -> None:
 		self._post(lambda: self._hold(hold))
+
+	@property
+	def holdsNvdaChord(self) -> bool:
+		"""Whether an NVDA chord still holds the X keyboard, including after its modifier goes up."""
+		return self._keptHold is not None
 
 	def awaitCommands(self, timeout: float) -> bool:
 		"""Wait until the X thread has done what was asked of it before now, up to timeout seconds;
@@ -1146,6 +1154,7 @@ class X11KeySource:
 		self._display = None
 		self._xiOpcode = None
 		self._masterKeyboards = ()
+		self._masterBySlave.clear()
 		self._grabbed = {}
 		self._boundGrabbed = {}
 		self._keysWindow = None
@@ -1252,6 +1261,7 @@ class X11KeySource:
 					self._display.close()
 				except (OSError, error.ConnectionClosedError):
 					log.debugWarning("Closing the key source's X connection", exc_info=True)
+			self._keptHold = None
 
 	def _serve(self) -> None:
 		d = self._display
@@ -1350,6 +1360,11 @@ class X11KeySource:
 		if ticket is not None:
 			# Taken for held from the grabs as they were; whether the server held it decides.
 			ticket.settled.wait(CAPTURE_EXPIRY)
+			trailingRepeat = ticket.frozen and self._isTrailingChordRepeat(
+				keycode, ticket.device, ticket.repeat
+			)
+			if trailingRepeat:
+				event = replace(event, typing=False, reachedApplication=False)
 			if not ticket.frozen:
 				# The application had it as it was typed, as it has every key not grabbed.
 				event = replace(event, captured=False, reachedApplication=True, nvdaKeyGrab=False)
@@ -1361,7 +1376,7 @@ class X11KeySource:
 					return False
 				# Kept for NVDA without its answer, as the NVDA key's chords are: NVDA's still.
 				ticket = None
-			elif event.vkCode in KEPT_UNDER_GRAB:
+			elif trailingRepeat or event.vkCode in KEPT_UNDER_GRAB:
 				kept = True
 			elif ticket.kind == CAPTURE_GRAB and not self._capturedNow(
 				keycode,
@@ -1389,6 +1404,9 @@ class X11KeySource:
 		oldMasters = self._masterKeyboards
 		masters = tuple(sorted(device.deviceid for device in devices if device.use == xinput.MasterKeyboard))
 		self._masterKeyboards = masters
+		self._masterBySlave = {
+			device.deviceid: device.attachment for device in devices if device.use == xinput.SlaveKeyboard
+		}
 		root = self._display.screen().root
 		for device in devices:
 			if device.use in (xinput.SlaveKeyboard, xinput.FloatingSlave):
@@ -1763,9 +1781,11 @@ class X11KeySource:
 		self._otherGrab = None
 		if self._serverGrab is None:
 			self._serverGrab = (device, keycode)
+		repeat = bool(data.flags & xinput.KeyRepeat)
 		for ticket in self._tickets:
 			if ticket.keycode == keycode and not ticket.frozen:
 				ticket.device = device
+				ticket.repeat = repeat
 				ticket.frozen = True
 				ticket.settled.set()
 				return
@@ -1787,6 +1807,7 @@ class X11KeySource:
 				grab=keycode,
 				effective=effective,
 				device=device,
+				repeat=repeat,
 				verdict=True,
 				frozen=True,
 			)
@@ -1796,6 +1817,7 @@ class X11KeySource:
 		# Its slave event has not come, and may never: deliver it from its raw event.
 		ticket = self._ticket(keycode, effective, now)
 		ticket.device = device
+		ticket.repeat = repeat
 		ticket.frozen = True
 		ticket.settled.set()
 		for index, (arrival, rawKeycode, rawIsUp, sourceid) in enumerate(self._raw):
@@ -1805,7 +1827,7 @@ class X11KeySource:
 				self._process(
 					keycode,
 					False,
-					bool(data.flags & xinput.KeyRepeat),
+					repeat,
 					data.mods,
 					data.groups,
 					sourceid,
@@ -1843,7 +1865,6 @@ class X11KeySource:
 			self._xiAllow(data.deviceid, xinput.SyncDevice)
 			self._display.flush()
 			return
-		self._keptHold = None
 		xinput.XIUngrabDevice(
 			display=self._display.display,
 			opcode=self._xiOpcode,
@@ -1851,7 +1872,9 @@ class X11KeySource:
 			deviceid=data.deviceid,
 			onerror=error.CatchError(),
 		)
-		self._display.flush()
+		# A menu opens on another X connection. Publish the release once the server has processed it.
+		self._display.sync()
+		self._keptHold = None
 
 	def _keepUntilReleased(self, held: _Ticket) -> None:
 		"""Before a press kept for NVDA under an NVDA key's grab is answered, make that grab one of this
@@ -2041,6 +2064,11 @@ class X11KeySource:
 				# AltGr is not a modifier to NVDA, so the key would be taken for its letter alone, and
 				# run that letter's quick navigation; as the character it types, it is trapped.
 				vk, scan, extended = keyMap.VK["PACKET"], ord(text), False
+			# Slave events can reach NVDA without their master grab's ticket.
+			master = (
+				ticket.device if ticket is not None and ticket.frozen else self._masterBySlave.get(sourceid)
+			)
+			trailingRepeat = self._isTrailingChordRepeat(keycode, master, repeat)
 			event = KeyEvent(
 				vkCode=vk,
 				scanCode=scan,
@@ -2048,10 +2076,14 @@ class X11KeySource:
 				injected=sourceid in self._xtestDevices,
 				isUp=isUp,
 				repeat=repeat,
-				reachedApplication=not self._held and (not underGrab if isUp else ticket is None),
+				reachedApplication=not trailingRepeat
+				and not self._held
+				and (not underGrab if isUp else ticket is None),
 				text=text,
 				# A dead key counts as typing. Its accent goes into the next character.
-				typing=(bool(text) and text.isprintable() or dead) and not effective & COMMAND_MODS,
+				typing=not trailingRepeat
+				and (bool(text) and text.isprintable() or dead)
+				and not effective & COMMAND_MODS,
 				time=arrival,
 				captured=ticket is not None,
 				capsLockWasOn=capsLockWasOn,
@@ -2066,6 +2098,15 @@ class X11KeySource:
 				self._releaseChord()
 			if isUp and sourceid not in self._xtestDevices and self._unsent and self._unsent[0][0] == keycode:
 				self._sendUnsent()
+
+	def _isTrailingChordRepeat(self, keycode: int, device: int | None, repeat: bool) -> bool:
+		return (
+			repeat
+			and device is not None
+			and device == self._keptHold
+			and keycode in self._keptKeys
+			and self._keptKeys.isdisjoint(NVDA_MODIFIER_KEYCODES)
+		)
 
 	def _answer(self, now: float) -> float | None:
 		"""Answer the press the keyboard is held on once NVDA has, or once it is overdue.
@@ -2096,7 +2137,11 @@ class X11KeySource:
 				ticket.answered = True
 				ticket.settled.set()
 			verdict = held.verdict
-			if verdict is None:
+			if self._isTrailingChordRepeat(held.keycode, held.device, held.repeat):
+				# A key kept for an NVDA chord can still repeat after its modifier goes up. Replaying
+				# that repeat would let go of the grab and send the application a key it never got.
+				verdict = False
+			elif verdict is None:
 				verdict = held.kind != NVDA_GRAB
 				# Which key it was is the user's typing, which stays out of the log.
 				log.debug(f"A key was answered without NVDA: {'replayed' if verdict else 'kept'}")
@@ -2109,8 +2154,10 @@ class X11KeySource:
 				self._grabChord(held)
 				self._xiAllow(held.device, xinput.ReplayDevice)
 				# A replay ends the grab it is under, a hold kept for a chord as much as a passive grab.
-				self._keptHold = None
-				self._keptKeys = set()
+				if self._keptHold is not None:
+					self._display.sync()
+					self._keptHold = None
+					self._keptKeys.clear()
 				self._replayed(held)
 			else:
 				self._keepUntilReleased(held)
