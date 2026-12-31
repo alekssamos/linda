@@ -110,24 +110,37 @@ def test_characterAfterLateCaretMove(desktop: DesktopSession, tmp_path: Path):
 	text.finish()
 
 
-def test_characterAfterTwoQuickLateCaretMoves(desktop: DesktopSession, tmp_path: Path):
-	"""Two Left moves 60 ms apart in the delayed fixture: the last character spoken must be the
-	one at the caret once it settles, not the one the first move reached."""
+@pytest.mark.parametrize(
+	("arrows", "gap", "offset"),
+	[
+		(("Left", "Left"), 0.06, 17),
+		(("Left",) * 6, 0.033, 13),
+		# The first arrow has nowhere to go, so the only notification is for the second
+		(("Right", "Left"), 0.06, 18),
+	],
+)
+def test_characterAfterQuickLateCaretMoves(
+	desktop: DesktopSession,
+	tmp_path: Path,
+	arrows: tuple[str, ...],
+	gap: float,
+	offset: int,
+):
+	"""After quick arrows in a field that acts on each late, the last character spoken is the one at
+	the caret once it settles, not one it passed or left."""
 	text = TextSession(desktop, tmp_path / "text", "gtk3Delayed")
-	desktop.press("End")
-	mark = desktop.mark()
-	desktop.press("Left", "Left", gap=0.06)
 	entry = textSession._named(textSession.WINDOW_TITLE, "entry")
 	Atspi = desktopSession._atspi()
-	deadline = time.monotonic() + 10
-	while Atspi.Text.get_caret_offset(entry) != 17:
-		assert time.monotonic() < deadline, "the caret did not settle at offset 17"
-		time.sleep(0.05)
-	settled = Atspi.Text.get_text(entry, 0, -1)[17]
-
-	def finalSpeechIsSettled(spoken: list[str]) -> bool:
-		heard = [s.strip() for s in spoken if s.strip()]
-		return bool(heard) and heard[-1] == settled
-
-	text.waitFor(finalSpeechIsSettled, f"final speech {settled!r}", since=mark, timeout=10)
+	for _ in range(3):
+		desktop.press("End")
+		time.sleep(1.0)
+		mark = desktop.mark()
+		desktop.press(*arrows, gap=gap)
+		# Past every landing and the last read
+		time.sleep(1.5)
+		assert Atspi.Text.get_caret_offset(entry) == offset
+		settled = Atspi.Text.get_text(entry, offset, offset + 1)
+		heard = [s.strip() for s in desktop.spokenSince(mark) if s.strip()]
+		assert heard and heard[-1] == settled, (settled, heard)
+		assert len(heard) <= len(arrows), heard
 	text.finish()
