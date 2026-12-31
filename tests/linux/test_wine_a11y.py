@@ -2521,6 +2521,8 @@ def test_folderPicker(wineRig: _WineTestHarness, tmp_path: Path, arch: str) -> N
 		((), "music"),
 		# Alpha is selected and in the name, but the dialog has moved to another folder since
 		(("Tab", "Tab", "Tab", "Down", "Tab", "Tab", "Left", "Return"), "."),
+		# The same, on a way that passes through the name, whose text is still the dialog's
+		(("Tab", "Tab", "Tab", "Down", *("shift+Tab",) * 4, "Left", "Return"), "."),
 	],
 )
 def test_folderPickerChoosesTheFolderItShows(
@@ -2550,15 +2552,24 @@ def test_folderPickerChoosesTheFolderItShows(
 
 
 def _pressUpInFileDialog(wineRig: _WineTestHarness) -> None:
-	"""From the File name field, go to the toolbar's Up button and press it."""
-	for key in ("shift+Tab", "Right", "Right", "Return"):
+	"""From the File name field, go to the toolbar's Up button and press it twice."""
+	for key in ("shift+Tab", "Right", "Right", "Return", "Return"):
 		wineRig.desktop.press(key)
 		time.sleep(1.0)
 
 
+@pytest.mark.parametrize(
+	"before",
+	[
+		(),
+		# Alpha is selected, so the dialog fills in the very path that is then typed over it
+		("Tab", "Tab", "Tab", "Down", "shift+Tab", "shift+Tab", "shift+Tab", "ctrl+a"),
+	],
+)
 def test_folderPickerKeepsAPathTheUserEntered(
 	wineRig: _WineTestHarness,
 	tmp_path: Path,
+	before: tuple[str, ...],
 ) -> None:
 	"""A folder path the user put in the name is still what Open chooses after moving Up: only
 	the stale path a list selection filled in may be cleared on a move."""
@@ -2571,6 +2582,9 @@ def test_folderPickerKeepsAPathTheUserEntered(
 		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
 	)
 	entered = "Z:" + str(library / "music" / "Alpha").replace("/", "\\")
+	for key in before:
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
 	wineRig.desktop.typeText(entered)
 	_pressUpInFileDialog(wineRig)
 	wineRig.desktop.press("alt+o")
