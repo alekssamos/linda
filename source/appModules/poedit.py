@@ -100,7 +100,6 @@ class AppModule(appModuleHandler.AppModule):
 	def __init__(self, *args, **kwargs) -> None:
 		super().__init__(*args, **kwargs)
 		self._controlsByTable: dict[Node, _EditorControls] = {}
-		self._lastControls: _EditorControls | None = None
 
 	def chooseNVDAObjectOverlayClasses(self, obj, clsList) -> None:
 		if TableRowItem in clsList:
@@ -166,30 +165,16 @@ class AppModule(appModuleHandler.AppModule):
 			return None
 		if controls is not None:
 			self._controlsByTable[table] = controls
-			self._lastControls = controls
 		return controls
 
 	def _currentControls(self) -> _EditorControls | None:
-		controls = self._lastControls
-		if controls is not None:
-			try:
-				_client().states(controls.needsWorkButton)
-				return controls
-			except NodeGone:
-				self._lastControls = None
-		try:
-			foreground = api.getForegroundObject()
-		except Exception:  # noqa: BLE001
-			return None
-		if not isinstance(foreground, AtSpi):
+		# A command can run in another window without a row focus event in between.
+		# Use its own editor even when the previous window's controls are still showing.
+		foreground = api.getForegroundObject()
+		if not isinstance(foreground, AtSpi) or foreground.appModule is not self:
 			return None
 		button = self._findShowingToggleButton(foreground.node)
-		if button is None:
-			return None
-		controls = self._controlsFromButton(button)
-		if controls is not None:
-			self._lastControls = controls
-		return controls
+		return self._controlsFromButton(button) if button is not None else None
 
 	@staticmethod
 	def _labelText(node: Node) -> str:

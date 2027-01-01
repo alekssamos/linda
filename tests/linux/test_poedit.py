@@ -18,6 +18,8 @@ from pathlib import Path
 import harness
 
 CHILD = r"""
+from unittest.mock import Mock
+
 import appModuleHandler
 from appModules import EXECUTABLE_NAMES_TO_APP_MODS, poedit
 from linuxPlatform import processes
@@ -148,7 +150,8 @@ fake = FakeClient()
 poedit._client = lambda: fake
 module = object.__new__(poedit.AppModule)
 module._controlsByTable = {}
-module._lastControls = None
+foreground = Mock(spec=poedit.AtSpi, node=FRAME, appModule=module)
+poedit.api.getForegroundObject = lambda: foreground
 result = {}
 
 classes = [TableRowItem]
@@ -226,7 +229,42 @@ module.script_reportAutoCommentsWindow(None)
 module.script_reportCommentsWindow(None)
 module.script_reportOldSourceText(None)
 module.script_reportTranslationWarning(None)
-result["emptyMessages"] = messages
+result["emptyMessages"] = list(messages)
+
+# Two documents in one process. The first table is cached, and an untranslated row
+# returns its status before consulting the editor controls.
+otherFrame, split, editor, toggle, sidebar, warning, table = [node("/other/" + str(i)) for i in range(7)]
+labels = [node(f"/other/label{i}") for i in range(13)]
+parents = {table: split, split: otherFrame, editor: split, toggle: editor}
+roles = {otherFrame: "frame", toggle: "toggle button"}
+children = {otherFrame: [split, sidebar], split: [editor], editor: [toggle, warning], sidebar: labels}
+names = {labels[NOTES_INDEX]: "Notes B", labels[COMMENT_INDEX]: "Comment B", labels[PREVIOUS_INDEX]: "Old B"}
+fake.parent = lambda n: parents.get(n, FakeClient.parent(fake, n))
+fake.role = lambda n: roles.get(n, FakeClient.role(fake, n))
+fake.children = lambda n: children.get(n, FakeClient.children(fake, n))
+fake.name = lambda n: names.get(n, FakeClient.name(fake, n))
+fake.description = lambda n: "Issue B" if n == warning else FakeClient.description(fake, n)
+fake.notes, fake.comment, fake.previous, fake.issue = "Notes A", "Comment A", "Old A", "Issue A"
+
+def readWindow(frame, currentTable, translation):
+	foreground.node = frame
+	entry = FakeEntry("Hello", translation)
+	entry._rowTable = (currentTable, "table", COLUMNS)
+	module.entryStatus(entry)
+	messages.clear()
+	module.script_reportAutoCommentsWindow(None)
+	module.script_reportCommentsWindow(None)
+	module.script_reportOldSourceText(None)
+	module.script_reportTranslationWarning(None)
+	return list(messages)
+
+result["switches"] = [
+	readWindow(FRAME, TABLE, "Hallo"),
+	readWindow(otherFrame, table, "Hallo"),
+	readWindow(FRAME, TABLE, "Hallo"),
+	readWindow(otherFrame, table, "Hallo"),
+	readWindow(FRAME, TABLE, ""),
+]
 """
 
 
@@ -284,3 +322,6 @@ def test_entryStateBeepsNamesAndCommands(tmp_path: Path):
 		"No previous source text",
 		"No translation issue",
 	], v["emptyMessages"]
+	a = ["Notes A", "Comment A", "Old A", "Issue A"]
+	b = ["Notes B", "Comment B", "Old B", "Issue B"]
+	assert v["switches"] == [a, b, a, b, a]
