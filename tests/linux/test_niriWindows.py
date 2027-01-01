@@ -101,3 +101,48 @@ def test_aWindowOfNvdasGetsTheKeyboardFromAFullScreenOne(tmp_path: Path):
 		"normal": True,
 		"othersLeftAlone": True,
 	}
+
+
+@pytest.mark.rigSession("x11")
+def test_focusRequestIsStillWantedAfterListingWindows(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+import os
+from unittest.mock import patch
+from linuxPlatform import niri
+
+def check(case):
+	over = False
+	actions = []
+
+	def reply(path, what):
+		nonlocal over
+		if what == "Windows":
+			over = case == "cancelled"
+			if case == "late":
+				clock.monotonic.return_value = 1.1
+			return {"Windows": [{"title": "Dialog", "pid": os.getpid(), "id": 7}]}
+		actions.append(what)
+		return {}
+
+	with (
+		patch.object(niri, "socketPath", return_value="/standin"),
+		patch.object(niri, "request", reply),
+		patch.object(niri, "time") as clock,
+		patch.object(niri, "threading") as worker,
+	):
+		clock.monotonic.return_value = 0.0
+		niri.giveKeyboardTo("Dialog", lambda: over, 1)
+		worker.Thread.call_args.kwargs["target"]()
+	return actions
+
+result = {case: check(case) for case in ("active", "cancelled", "late")}
+""",
+	)
+	done.assertClean()
+	assert done.value == {
+		"active": [{"Action": {"FocusWindow": {"id": 7}}}],
+		"cancelled": [],
+		"late": [],
+	}

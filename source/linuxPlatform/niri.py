@@ -66,6 +66,9 @@ def giveKeyboardTo(title: str, isOver: Callable[[], bool], seconds: float) -> No
 					if window["pid"] == os.getpid() and (window["title"] or "") == title
 				]
 				if ids:
+					# Listing the windows can outlast the dialog or its activation deadline.
+					if isOver() or time.monotonic() >= deadline:
+						return
 					request(path, {"Action": {"FocusWindow": {"id": max(ids)}}})
 					return
 				time.sleep(_LOOK_SECONDS)
