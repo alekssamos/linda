@@ -62,9 +62,9 @@ CHORD = ["KEY_BACKSPACE", "KEY_ESC", "KEY_ENTER"]
 #: The lights as bits of their LED codes: Num Lock 1, Caps Lock 2.
 NUM, CAPS = 1, 2
 LATENCY_KEYS = [f"KEY_{c}" for c in "QWERTYUIOPASDFGHJKLZ"]
-#: STALL_LIMIT in protocol.rs.
+#: STALL_LIMIT in protocol.hpp.
 STALL = 1.0
-#: The exit status of a helper its watchdog thread ends, WATCHDOG_EXIT in main.rs.
+#: The exit status when the watchdog stops the helper. See startWatchdog in main.cpp.
 WATCHDOG_EXIT = 70
 #: WatchdogSec in linda-keyd.service.in, which counts from the loop's last feed, before any stop.
 WATCHDOG = 2.0
@@ -92,7 +92,7 @@ CONSOLE_GAP = 0.2
 #: in this suite on sway, where the switch back follows a switch away made while typing, a key typed
 #: 1.01 s after the grab was lost (results/VX-guests.txt), so twice that.
 RESETTLE = 2.0
-#: HEARTBEAT_TIMEOUT in protocol.rs: a client silent this long is dropped.
+#: HEARTBEAT_TIMEOUT in protocol.hpp: a client silent this long is dropped.
 HEARTBEAT = 2.0
 #: Seconds the helper's own work may take between its line for the kernel's switch and its line for
 #: the let-go, past the time the kernel spent in its ungrabs and in closing the keyboards: reading

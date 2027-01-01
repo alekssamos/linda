@@ -87,6 +87,9 @@ def test_exitIsClean(session: Session):
 	session.nvda.waitForExit(EXIT_BOUND)
 	assert session.nvda.process.returncode == 0, session.nvda.describe()
 	session.nvda.assertClean(logNames=("nvda.log",))
+	# The next run opens the same page. Its focus and wrapping checks can otherwise
+	# match this browser before the new window is even shown.
+	session.desktop.close()
 
 
 def test_aProgramThatDoesNotTellWhereLinesWrapIsLoggedOnce(tmp_path_factory: pytest.TempPathFactory):

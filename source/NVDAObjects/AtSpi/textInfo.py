@@ -18,7 +18,7 @@ import textUtils
 from colors import RGB
 from controlTypes.formatFields import TextAlign, TextPosition
 from linuxPlatform.atspi.client import NodeGone
-from linuxPlatform.atspi.textSource import TextSource, toolkitOf, unitFor
+from linuxPlatform.atspi.textSource import TextSource, unitFor
 from locationHelper import RectLTWH
 from logHandler import log
 from textInfos.offsets import OffsetsTextInfo, findEndOfLine, findStartOfLine
@@ -179,8 +179,7 @@ class AtspiTextInfo(OffsetsTextInfo):
 		source = self.__dict__.get("textSourceCache")
 		if source is None:
 			obj = self.obj
-			toolkit = getattr(obj, "toolkit", None) or toolkitOf(obj.node)
-			source = self.textSourceCache = TextSource(obj.node, unitFor(toolkit), toolkit)
+			source = self.textSourceCache = TextSource(obj.node, unitFor(obj.toolkit), obj.toolkit)
 		return source
 
 	def _get_encoding(self) -> str | None:
@@ -303,8 +302,8 @@ class AtspiTextInfo(OffsetsTextInfo):
 		return (start, end)
 
 	def _getWordOffsets(self, offset: int) -> tuple[int, int]:
-		toolkit = getattr(self.obj, "toolkit", None)
-		if toolkit == GECKO or (toolkit == CHROMIUM and not getattr(self.obj, "_isMonacoEditor", False)):
+		toolkit = self.obj.toolkit
+		if toolkit == GECKO or (toolkit == CHROMIUM and not self.obj._isMonacoEditor):
 			return self._getToolkitWordOffsets(offset)
 		return self._getOwnWordOffsets(offset)
 
@@ -402,11 +401,9 @@ class AtspiTextInfo(OffsetsTextInfo):
 			attributes, start, end = self.textSource.attributeRun(offset)
 			if not attributes and offset > 0 and offset >= self._storyLengthCached():
 				attributes, start, end = self.textSource.attributeRun(offset - 1)
-			objAttrs = getattr(self.obj, "atspiAttributes", None)
+			attributes = {**self.obj.atspiAttributes, **attributes}
 		except NodeGone:
 			return (textInfos.FormatField(), (self._startOffset, self._endOffset))
-		if isinstance(objAttrs, dict) and objAttrs:
-			attributes = {**objAttrs, **attributes}
 		language = attributes.get("language")
 		defaultLanguage = (
 			self._defaultLanguage() if language and language.lower() not in ("c", "posix") else None

@@ -7,9 +7,7 @@ on:
   push:
     branches: [main]
     paths:
-      - engine/Cargo.toml
-      - engine/Cargo.lock
-      - engine/crates/keyd/**
+      - engine/keyd/**
       - linux/keyd/**
       - meson.build
       - meson.options

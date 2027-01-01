@@ -100,7 +100,6 @@
           python = pythonInterpreter.withPackages pythonPackages;
 
           louisTables = "${pkgs.liblouis}/share/liblouis/tables";
-          cargoVendorDir = pkgs.rustPlatform.importCargoLock { lockFile = ./engine/Cargo.lock; };
           nvdaCldr = pkgs.callPackage ./nix/nvda-cldr.nix { };
           mathcatForC = pkgs.callPackage ./nix/mathcat-for-c.nix { };
           espeak = pkgs.callPackage ./nix/espeak-ng.nix { };
@@ -144,7 +143,6 @@
           # names as well; the program installs them from it, so that a change to the Python tree
           # rebuilds neither them nor the shell.
           libraries = pkgs.callPackage ./nix/linda.nix {
-            inherit cargoVendorDir;
             python = pythonInterpreter.withPackages pythonPackages;
             librariesOnly = true;
             keydService = true;
@@ -152,7 +150,6 @@
           linda = pkgs.callPackage ./nix/linda.nix {
             inherit
               python
-              cargoVendorDir
               runtimeEnv
               louisTables
               nvdaCldr
@@ -178,24 +175,6 @@
             type = "app";
             program = "${linda}/bin/${name}";
             meta = { inherit description; };
-          };
-
-          bench = pkgs.rustPlatform.buildRustPackage {
-            pname = "linda-bench";
-            inherit ((lib.importTOML ./engine/Cargo.toml).workspace.package) version;
-            src = lib.fileset.toSource {
-              root = ./engine;
-              fileset = lib.fileset.unions [
-                ./engine/Cargo.toml
-                ./engine/Cargo.lock
-                ./engine/crates
-              ];
-            };
-            cargoLock.lockFile = ./engine/Cargo.lock;
-            cargoBuildFlags = [ "--package" "linda-bench" ];
-            # The engine's tests speak D-Bus and refuse to run outside tests/linux/rig,
-            # which a Nix build cannot enter; cargo test in engine/ runs them there.
-            doCheck = false;
           };
 
           # Cross-compilers and static mcfgthread libraries for Wine-side 32-bit and 64-bit PE targets.
@@ -243,7 +222,7 @@
               ;
             nvda-cldr = nvdaCldr;
             mathcat-for-c = mathcatForC;
-            linda-bench = bench;
+            linda-bench = libraries.bench;
             espeak-ng = espeak;
             openevv-libeci = openevvLibeci;
             openevv-driver = openevvDriver;
@@ -265,11 +244,6 @@
             nativeBuildInputs = with pkgs; [
               # The program's own; a let binding takes precedence over with.
               python
-              cargo
-              rustc
-              clippy
-              rustfmt
-              maturin
               # The pinned ruff: a let binding takes precedence over with.
               ruff
               pkg-config
@@ -323,8 +297,6 @@
               iproute2
               util-linux
               git
-              # libclang, for crates whose bindings bindgen generates.
-              rustPlatform.bindgenHook
               # Wine-side 32-bit and 64-bit PE cross-compilers and WoW64 Wine runtime.
               mingw64Cc
               mingw32Cc
@@ -332,14 +304,13 @@
               pkgs.wineWow64Packages.stable
             ];
 
-            # PipeWire's headers and pkg-config file, for crates that link
-            # libpipewire, and those of the libraries the Meson build looks for. Named here rather than listed as an input, because
+            # Header and pkg-config paths for Meson. Listed here because
             # stdenv puts every input's bin directory on PATH. Audio fixtures
             # get a separate search path so the program under test doesn't get
             # the daemon tools on its PATH.
             PKG_CONFIG_PATH = lib.makeSearchPath "lib/pkgconfig" (
-              map lib.getDev (with pkgs; [ pipewire icu liblouis at-spi2-core ])
-            );
+              map lib.getDev (with pkgs; [ pipewire glib dbus libevdev icu liblouis at-spi2-core ])
+            ) + ":${pkgs.nlohmann_json}/share/pkgconfig";
             LINDA_PULSE_LIB = "${pkgs.pulseaudio}/lib/libpulse.so.0";
             # The library the PipeWire sink loads, the same file the package's wrappers name, and the
             # recorder its tests listen with. The shell does not choose the sink: a run that wants
@@ -379,18 +350,13 @@
 
             # Linda uses these tables and builds dictionaries from the CLDR inputs.
             LINDA_LOUIS_TABLES_DIR = "${louisTables}";
-            # The crates engine/Cargo.lock names, for a Meson build that must not fetch them.
-            LINDA_CARGO_VENDOR_DIR = "${cargoVendorDir}";
             LINDA_NVDA_CLDR_DIR = "${nvdaCldr}";
             # A distribution's CLDR data, a later release than nvda-cldr's, which
             # tools/cldrDictionaries.py generates the dictionaries from in its tests.
             LINDA_CLDR_ANNOTATIONS_DIR = "${pkgs.cldr-annotations}/share/unicode/cldr/common";
             LINDA_LIBLOUIS_VERSION = pkgs.liblouis.version;
 
-            # Where tests/linux/bench/run finds the bench once nix build
-            # .#linda-bench has built it. Stripped of its dependency on the
-            # package, so that entering the shell never builds the engine.
-            LINDA_BENCH_BIN = builtins.unsafeDiscardStringContext "${bench}/bin/linda-bench";
+            LINDA_BENCH_BIN = "${libraries.bench}/bin/linda-bench";
 
             # The Qt fixture sets QT_PLUGIN_PATH from it, so that a test needs no
             # rig env to give Qt its X platform plugin. PyQt6's own Qt.
@@ -496,6 +462,12 @@
                 export LINDA_WINE_DIR=''${LINDA_WINE_DIR:-${wineBridge}}
               ''}
             '';
+          });
+
+          # Only the separate upstream MathCATForC package needs Cargo to
+          # prepare its offline sources for the openSUSE Build Service.
+          devShells.obs = self.devShells.${system}.default.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.cargo pkgs.curl pkgs.zstd ];
           });
 
           devShells.python314 = devShellOn pkgs.python314 pythonPackages;

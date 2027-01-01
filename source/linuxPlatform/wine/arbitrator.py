@@ -103,26 +103,14 @@ def isXWaylandFrameHelperPid(pid: int | None) -> bool:
 def isXWaylandFrameNode(node: Any, pid: int | None = None) -> bool:
 	"""Whether AT-SPI *node* belongs to a compositor XWayland decoration frame helper (issue #108)."""
 	if node is not None:
-		path = getattr(node, "path", "")
-		if isinstance(path, str) and path.startswith(_XWAYLAND_FRAME_PATH_PREFIX):
+		from linuxPlatform.atspi import handler as atspiHandler
+
+		if node.path.startswith(_XWAYLAND_FRAME_PATH_PREFIX):
 			return True
-		try:
-			from linuxPlatform.atspi import handler as atspiHandler
-
-			busName = getattr(node, "busName", "")
-			if busName:
-				appName = atspiHandler._applicationNames.get(busName, "")
-				if appName.lower() in _XWAYLAND_FRAME_APP_NAMES:
-					return True
-		except Exception:  # noqa: BLE001, S110
-			pass
-	if pid is None and node is not None:
-		try:
-			from linuxPlatform.atspi import handler as atspiHandler
-
+		if atspiHandler._applicationNames.get(node.busName, "").lower() in _XWAYLAND_FRAME_APP_NAMES:
+			return True
+		if pid is None:
 			pid = atspiHandler.processIDOf(node)
-		except Exception:  # noqa: BLE001
-			pid = None
 	return isXWaylandFrameHelperPid(pid)
 
 
@@ -173,7 +161,7 @@ def unbridgedSetupDialog(pid: int | None, classes: tuple[str, ...]) -> str | Non
 
 def _getXDisplay(*, allowXWayland: bool = False) -> Any | None:
 	global _xDisplay
-	if displayServer.kind() != "x11" and not (allowXWayland and os.environ.get("DISPLAY")):
+	if displayServer.kind() != "x11" and not (allowXWayland and displayServer.xDisplayName()):
 		return None
 	with _x11Lock:
 		if _xDisplay is not None:
@@ -188,7 +176,7 @@ def _getXDisplay(*, allowXWayland: bool = False) -> Any | None:
 
 
 def _repairSwayXWaylandInputFocus(winId: int) -> None:
-	if not winId or not os.environ.get("DISPLAY") or displayServer.compositor() != "sway":
+	if not winId or not displayServer.xDisplayName() or displayServer.compositor() != "sway":
 		return
 	with _x11Lock:
 		d = _getXDisplay(allowXWayland=True)
@@ -274,7 +262,7 @@ def _x11ActiveWindowInfo() -> tuple[int | None, tuple[str, ...]] | None:
 
 def _xwaylandFocusedWinePid() -> int | None:
 	"""Identify Wine through matching XWayland activation and keyboard focus."""
-	if not displayServer.isWayland() or not os.environ.get("DISPLAY"):
+	if not displayServer.isWayland() or not displayServer.xDisplayName():
 		return None
 
 	with _x11Lock:
@@ -444,21 +432,14 @@ def _atspiActiveOwnerPid() -> tuple[bool, int]:
 
 def _isOwnGuiAtspiObject(obj: Any) -> tuple[bool, bool]:
 	"""Return (is_own_gui_atspi, is_live)."""
-	if obj is None:
-		return False, False
-	try:
-		from NVDAObjects.AtSpi import AtSpi
+	from NVDAObjects.AtSpi import AtSpi
 
-		from linuxPlatform.atspi import handler as atspiHandler
-	except Exception:  # noqa: BLE001
+	from linuxPlatform.atspi import handler as atspiHandler
+
+	if not isinstance(obj, AtSpi) or obj.processID != os.getpid():
 		return False, False
-	if not isinstance(obj, AtSpi) or getattr(obj, "processID", None) != os.getpid():
-		return False, False
-	node = getattr(obj, "node", None)
-	if node is None:
-		return True, False
 	try:
-		states = atspiHandler.client().states(node)
+		states = atspiHandler.client().states(obj.node)
 		if "defunct" in states or "showing" not in states:
 			return True, False
 		return True, bool(states & {"focused", "selected", "active", "showing"})
@@ -964,8 +945,6 @@ def _onGamescopeFocusPid(pid: int, winId: int) -> None:
 		from ..atspi import handler as atspiHandler
 
 		client = atspiHandler.client()
-		if client is None:
-			return
 		for app in atspiHandler.applications():
 			try:
 				if atspiHandler.processIDOf(app) != pid:
@@ -1023,7 +1002,7 @@ def _gamescopeWatchLoop(stopEvent: threading.Event, wakeRead: int) -> None:
 	try:
 		from Xlib import X, display
 
-		d = display.Display(os.environ.get("DISPLAY"))
+		d = display.Display(displayServer.xDisplayName())
 		root = d.screen().root
 		focusedAtom = d.intern_atom("GAMESCOPE_FOCUSED_WINDOW")
 		focusableAtom = d.intern_atom("GAMESCOPE_FOCUSABLE_WINDOWS")
@@ -1124,7 +1103,7 @@ def initialize() -> None:
 	global _initialized
 	with _lock:
 		_initialized = True
-	if displayServer.isGamescope() and os.environ.get("DISPLAY"):
+	if displayServer.isGamescope() and displayServer.xDisplayName():
 		_startGamescopeWatcher()
 
 

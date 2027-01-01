@@ -70,6 +70,8 @@ def reuse(ID: int) -> str:
 class Stream:
 	"""A render stream in memory this object keeps, as vbufLib takes the engine's."""
 
+	replacement = None
+
 	def __init__(self, value: str) -> None:
 		data = value.encode("utf-16-le", "surrogatepass")
 		self.length = len(data) // 2
@@ -1267,6 +1269,8 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 		from linuxPlatform import vbufEngine, vbufLib, vbufUpdates
 
 		class FakeStream:
+			replacement = None
+
 			def __init__(self, value):
 				data = value.encode("utf-16-le", "surrogatepass")
 				self.array = (ctypes.c_uint16 * (len(data) // 2)).from_buffer_copy(data)
@@ -1298,6 +1302,9 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 				vbufLib.build(self.VBufHandle.value, FakeStream({document()!r}))
 				self.seen = []
 
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
+
 			def onEngineEvents(self, events, info):
 				self.seen.append({{
 					"mainThread": threading.current_thread() is threading.main_thread(),
@@ -1307,12 +1314,7 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 				}})
 
 		result = {{}}
-		vars(vbufEngine).pop("next", None)
 		buffer = FakeBuffer()
-		vbufUpdates.register(buffer)
-		result["withoutNext"] = vbufUpdates._thread is None
-		vbufUpdates.unregister(buffer)
-
 		streams = [FakeStream({update!r}), FakeStream({update!r})]
 		batches = [
 			Batch(streams[0], ":1.5", "/org/a11y/atspi/accessible/7", ("complete",), {{"complete": True}}),
@@ -1358,7 +1360,6 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 	)
 	done.assertClean()
 	value = done.value
-	assert value["withoutNext"]
 	assert value["seen"] == [
 		{
 			"mainThread": True,
@@ -1403,6 +1404,8 @@ def test_theRestOfALargePageIsBuiltOffTheMainThread(tmp_path: Path, library: Pat
 		from linuxPlatform import vbufEngine, vbufLib, vbufUpdates
 
 		class FakeStream:
+			replacement = None
+
 			def __init__(self, value):
 				data = value.encode("utf-16-le", "surrogatepass")
 				self.array = (ctypes.c_uint16 * (len(data) // 2)).from_buffer_copy(data)
@@ -1444,6 +1447,9 @@ def test_theRestOfALargePageIsBuiltOffTheMainThread(tmp_path: Path, library: Pat
 				vbufLib.build(self.VBufHandle.value, FakeStream({top!r}))
 				lib.VBuf_setSelectionOffsets(self.VBufHandle, {caretAt}, {caretAt})
 				self.done = False
+
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
 
 			def onEngineEvents(self, events, info):
 				self.done = True
@@ -1744,13 +1750,15 @@ def test_droppedPreRegisterBatchTriggersResyncAndHeldBatchesApplyInOrder(tmp_pat
 				self.VBufHandle = ctypes.c_void_p(vbufLib.create())
 				vbufLib.build(self.VBufHandle.value, FakeStream({doc!r}))
 				self.events = []
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
 			def onEngineEvents(self, events, info):
 				self.events.append(list(events))
 
 		resyncCalls = []
 		vbufEngine.resync = lambda bus, docPath: resyncCalls.append((bus, docPath))
 		# Prevent background _run thread from racing with direct _apply() calls in this unit test.
-		vbufUpdates._engineNext = lambda: None
+		vbufUpdates._start = lambda: None
 
 		# Case 1: incremental batch arrives before register() -> dropped -> register() triggers resync.
 		buf1 = FakeBuffer("/org/a11y/atspi/accessible/661")
@@ -1817,6 +1825,65 @@ def test_droppedPreRegisterBatchTriggersResyncAndHeldBatchesApplyInOrder(tmp_pat
 	}
 
 
+def test_activationAndDelayedStateEventAnnounceTheSameCheckOnce(tmp_path: Path):
+	"""Gecko can report focus before a radio button's updated state reaches the focus object."""
+	res = harness.runChild(
+		tmp_path,
+		"""
+		from unittest.mock import patch
+		import NVDAHelper
+		import speech
+		from controlTypes import OutputReason, Role, State
+		from speech.speech import getObjectPropertiesSpeech
+		from virtualBuffers.atspi import AtSpiBuffer
+
+		class Radio:
+			role = Role.RADIOBUTTON
+			states = {State.FOCUSABLE, State.FOCUSED}
+			def invalidateCache(self):
+				pass
+			def __eq__(self, other):
+				return isinstance(other, Radio)
+
+		spoken = []
+		def announce(obj, reason):
+			spoken.extend(getObjectPropertiesSpeech(obj, reason=reason, states=True))
+
+		# Two wrappers for the same node. The wrapper retained before activation
+		# sees the new state first. The focus event still sees the previous state.
+		pending, focus = Radio(), Radio()
+		announce(pending, OutputReason.ONLYCACHE)
+		pending.states = pending.states | {State.CHECKED}
+		buf = AtSpiBuffer.__new__(AtSpiBuffer)
+		buf.VBufHandle = 1
+		buf.isLoading = False
+		buf.rootNVDAObject = object()
+		buf._hadFirstGainFocus = True
+		buf._enteringFromOutside = False
+		buf._passThrough = False
+		buf.currentExpandedControl = None
+		buf._lastFocusObj = None
+		buf._objPendingFocusBeforeActivate = pending
+		buf._inVBuf = lambda obj: True
+		buf.makeTextInfo = lambda obj: object()
+		with patch.object(speech, "speakObject", announce):
+			buf.event_gainFocus(focus, lambda: None)
+		afterFocus = list(spoken)
+		focus.states = pending.states
+		announce(focus, OutputReason.CHANGE)
+		afterEvent = list(spoken)
+		focus.states = focus.states - {State.CHECKED}
+		announce(focus, OutputReason.CHANGE)
+		spoken.clear()
+		focus.states = focus.states | {State.CHECKED}
+		announce(focus, OutputReason.CHANGE)
+		result = [afterFocus, afterEvent, spoken]
+		""",
+	)
+	res.assertClean()
+	assert res.value == [["checked"], ["checked"], ["checked"]]
+
+
 def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path: Path):
 	"""Activating a dead AT-SPI object in browse mode distinguishes NodeGone from AppHung, never
 	climbs onto the Desktop object or reports 'cannot click here', requests a resync, and retries
@@ -1859,6 +1926,7 @@ def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path
 			buf._terminated = False
 			buf._gone = False
 			buf._tables = {}
+			buf._linkUris = {(1, 2): "https://example.org/stale"}
 			buf._loadHold = None
 			buf._unplacedFocus = None
 			buf._pendingActivateRetry = None
@@ -1892,6 +1960,7 @@ def test_activateDeadAtSpiObjectResyncsAndRetriesWithoutClickingDesktop(tmp_path
 		buf._activateNVDAObject(deadObj)
 		afterFirstTry = (list(cannotClickCalls), list(resyncCalls), list(activatedLive))
 		buf.onEngineEvents(("resync",), {})
+		assert not buf._linkUris
 		afterResync = (list(cannotClickCalls), list(activatedLive), list(reconcileCalls))
 
 		# 2. Hung app (AppHung) -> stops quietly, no resync, no cannot-click.

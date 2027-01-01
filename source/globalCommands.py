@@ -299,9 +299,9 @@ class GlobalCommands(ScriptableObject):
 	)
 	def script_leftMouseClick(self, gesture):
 		# Translators: Reported when left mouse button is clicked.
-		ui.message(_("Left click"))
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_LEFTDOWN, 0, 0)
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_LEFTUP, 0, 0)
+		mouseHandler.executeButtonCommand(
+			_("Left click"), winUser.MOUSEEVENTF_LEFTDOWN, winUser.MOUSEEVENTF_LEFTUP
+		)
 
 	@script(
 		# Translators: Input help mode message for right mouse click command.
@@ -311,9 +311,9 @@ class GlobalCommands(ScriptableObject):
 	)
 	def script_rightMouseClick(self, gesture):
 		# Translators: Reported when right mouse button is clicked.
-		ui.message(_("Right click"))
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_RIGHTDOWN, 0, 0)
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_RIGHTUP, 0, 0)
+		mouseHandler.executeButtonCommand(
+			_("Right click"), winUser.MOUSEEVENTF_RIGHTDOWN, winUser.MOUSEEVENTF_RIGHTUP
+		)
 
 	@script(
 		# Translators: Input help mode message for left mouse lock/unlock toggle command.
@@ -5368,10 +5368,6 @@ platformFeatures.hideUnsupportedScripts(
 		"toggleScreenCurtain": Feature.SCREEN_CURTAIN,
 		"reportScreenCurtainState": Feature.SCREEN_CURTAIN,
 		"activateVisionSettingsDialog": Feature.VISUAL_HIGHLIGHT,
-		"leftMouseClick": Feature.POINTER,
-		"rightMouseClick": Feature.POINTER,
-		"toggleLeftMouseButton": Feature.POINTER,
-		"toggleRightMouseButton": Feature.POINTER,
 		"mouseScrollUp": Feature.POINTER,
 		"mouseScrollDown": Feature.POINTER,
 		"mouseScrollLeft": Feature.POINTER,

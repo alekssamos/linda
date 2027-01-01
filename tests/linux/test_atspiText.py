@@ -10,10 +10,13 @@ nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_atspiText.py
 """
 
 import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import desktopSession
 import pytest
+import textSession
 from desktopSession import DesktopSession
 from textSession import TextSession
 
@@ -89,3 +92,55 @@ def test_passwordIsNeverHeardOrLogged(text: TextSession):
 	assert not re.search(r"\bsec\b|'[sec]'", log), [
 		line for line in log.splitlines() if re.search(r"\bsec\b|'[sec]'", line)
 	]
+
+
+def test_characterAfterLateCaretMove(desktop: DesktopSession, tmp_path: Path):
+	text = TextSession(desktop, tmp_path / "text", "gtk3Delayed")
+	desktop.press("End")
+	for arrow, expected in (
+		("Left", "c"),
+		("Left", "e"),
+		("Right", "c"),
+		("Right", "blank"),
+		("Right", "blank"),
+	):
+		mark = text.run("caret_moveByCharacter", arrow)
+		text.expect(expected, since=mark)
+		assert [s for s in desktop.spokenSince(mark) if s.strip()] == [expected]
+	text.finish()
+
+
+@pytest.mark.parametrize(
+	("arrows", "gap", "offset"),
+	[
+		(("Left", "Left"), 0.06, 17),
+		(("Left",) * 6, 0.033, 13),
+		# The first arrow has nowhere to go, so the only notification is for the second
+		(("Right", "Left"), 0.06, 18),
+	],
+)
+def test_characterAfterQuickLateCaretMoves(
+	desktop: DesktopSession,
+	tmp_path: Path,
+	arrows: tuple[str, ...],
+	gap: float,
+	offset: int,
+):
+	"""After quick arrows in a field that acts on each late, the last character spoken is the one at
+	the caret once it settles, not one it passed or left."""
+	text = TextSession(desktop, tmp_path / "text", "gtk3Delayed")
+	entry = textSession._named(textSession.WINDOW_TITLE, "entry")
+	Atspi = desktopSession._atspi()
+	for _ in range(3):
+		desktop.press("End")
+		time.sleep(1.0)
+		mark = desktop.mark()
+		desktop.press(*arrows, gap=gap)
+		# Past every landing and the last read
+		time.sleep(1.5)
+		assert Atspi.Text.get_caret_offset(entry) == offset
+		settled = Atspi.Text.get_text(entry, offset, offset + 1)
+		heard = [s.strip() for s in desktop.spokenSince(mark) if s.strip()]
+		assert heard and heard[-1] == settled, (settled, heard)
+		assert len(heard) <= len(arrows), heard
+	text.finish()

@@ -9,8 +9,8 @@
   <!-- Asked by linda-keyd of each process that would be its client, never with a password: a
        process it is not allowed is turned away, and gets no keys from the helper. -->
   <action id="io.github.mudb0y.linda.keyd.capture">
-    <description>Take the keyboards for the screen reader</description>
-    <message>A screen reader wants to read every key before the programs do</message>
+    <description>Capture the keyboard and send keyboard and pointer input</description>
+    <message>A screen reader wants to read every key and send keyboard and pointer input</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

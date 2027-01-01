@@ -2,9 +2,8 @@
 focus mode, through synchronous grabs on the rig's display, which a slow or stopped NVDA must never
 hold for long.
 
-LINDA_VBUF_LIB=ROOT/engine/target/vbuf/libnvdaVbuf.so \
-LINDA_VBUF_ENGINE=ROOT/engine/target/release/libbre_vbuf.so \
-LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_browseKeys.py
+nix develop . -c meson compile -C build
+LINDA_RIG_WM=marco nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_browseKeys.py'
 """
 
 import os

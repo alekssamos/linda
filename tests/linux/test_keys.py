@@ -67,6 +67,59 @@ def keyboard() -> Iterator[Keyboard]:
 	board.close()
 
 
+@pytest.mark.rigSession("x11")
+@pytest.mark.parametrize("layoutName", LAYOUTS)
+@pytest.mark.parametrize(
+	("nvdaFirst", "releaseGap", "holdBoth"),
+	[(False, 0.2, 0), (True, 0.2, 0), (True, 0, 0), (False, 4, 0), (False, 0.2, 1.2), (True, 1.2, 0)],
+	ids=["n-first", "nvda-first", "nvda-first-quick", "nvda-held", "chord-repeats", "n-repeats"],
+)
+def test_nvdaMenuWaitsForChord(
+	desktop: DesktopSession,
+	keyboard: Keyboard,
+	tmp_path: Path,
+	layoutName: str,
+	nvdaFirst: bool,
+	releaseGap: float,
+	holdBoth: float,
+):
+	keys = KeySession(desktop, tmp_path, layoutName)
+	menu = "Preferences sub Menu P 1 of 9"
+	first, last = (keys.nvda, "n") if nvdaFirst else ("n", keys.nvda)
+	previousText = ENTRY_TEXT
+	for text in ("a", "b"):
+		mark = desktop.mark()
+		keyboard.down(keys.nvda)
+		keyboard.down("n")
+		# The long joint hold lets N auto-repeat while the modifier is still down.
+		time.sleep(holdBoth)
+		keyboard.up(first)
+		# Let Linda try to open the menu while the last key still holds its keyboard grab.
+		time.sleep(releaseGap)
+		openedWhileHeld = menu in desktop.spokenSince(mark)
+		keyboard.up(last)
+		assert not openedWhileHeld
+		desktop.expect(menu, since=mark)
+		keyboard.press("Escape")
+		assert entryState()[0] == previousText
+		keyboard.press("control+a", text)
+		waitForEntry(text)
+		previousText = text
+		spoken = desktop.spokenSince(mark)
+		assert spoken.count(menu) == 1
+		assert "n" not in spoken
+	mark = desktop.mark()
+	keyboard.down(keys.nvda)
+	keyboard.down("control")
+	keyboard.down("g")
+	keyboard.up(keys.nvda)
+	keyboard.up("g")
+	keyboard.up("control")
+	desktop.expect("Linda Settings: General (normal configuration) dialog", since=mark)
+	keyboard.press("Escape")
+	keys.quit().assertClean(logNames=("nvda.log",))
+
+
 @pytest.mark.parametrize("layoutName", LAYOUTS)
 def test_nvdaChordWithoutACommandReachesTheApplication(
 	desktop: DesktopSession, keyboard: Keyboard, tmp_path: Path, layoutName: str
@@ -1406,3 +1459,49 @@ def test_aBusyThreadKeepsItsWakePipe(tmp_path: Path):
 		"watcherWhileBusy": [True, True],
 		"sourceWhenDone": [False, False],
 	}, done.value
+
+
+#: The NVDA keys grabbed on a window that has just closed, then on one where another program has Insert.
+REFUSED_GRAB_CHILD = (
+	SOURCE_CHILD
+	+ r"""
+import threading
+
+from Xlib.ext import xinput
+
+warnings = []
+x11.log.warning = x11.log.debugWarning = lambda message, *args, **kwargs: warnings.append(message)
+# A key bound in every program is grabbed along with the NVDA keys.
+source._boundSet = {38: {0}}
+
+def grabOn(window):
+	warnings.clear()
+	done = threading.Event()
+	source._post(lambda: (source._grabKeys(window), done.set()))
+	assert done.wait(5)
+	return list(warnings)
+
+closed = makeWindow()
+closed.destroy()
+app.sync()
+result = {"closed": grabOn(closed)}
+held = root.create_window(0, 0, 50, 50, 0, app.screen().root_depth)
+app.xinput_query_version()
+for master in source._masterKeyboards:
+	held.xinput_grab_keycode(
+		master, X.CurrentTime, x11.INSERT_KEY + 8, xinput.GrabModeAsync, xinput.GrabModeAsync, False,
+		xinput.KeyPressMask, [x11.XI_ANY_MODIFIER],
+	)
+app.sync()
+result["held"] = grabOn(held)
+source.stop()
+"""
+)
+
+
+def test_aWindowThatClosedIsNotAnotherProgramHoldingTheKeys(tmp_path: Path):
+	"""A window that closes as the focus reaches it refuses the grabs of the NVDA keys, which is not
+	reported as another screen reader's doing; a key another program does hold still is."""
+	done = harness.runChild(tmp_path, REFUSED_GRAB_CHILD, prepare="config", timeout=60)
+	assert len(done.value["closed"]) == 1 and "may have closed" in done.value["closed"][0], done.value
+	assert len(done.value["held"]) == 1 and "the Insert key" in done.value["held"][0], done.value

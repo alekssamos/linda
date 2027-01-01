@@ -1,3 +1,10 @@
+/*
+A part of NonVisual Desktop Access (NVDA)
+Copyright (C) 2006-2026 NV Access Limited, Leonard de Ruijter, Ethin Probst, Linda contributors
+This file may be used under the terms of the GNU Lesser General Public License, version 2.1.
+For more details see: https://www.gnu.org/licenses/lgpl-2.1.html
+*/
+
 #ifndef LINDA_NVDA_CONTROLLER_H
 #define LINDA_NVDA_CONTROLLER_H
 

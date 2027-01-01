@@ -71,13 +71,13 @@ session.isGreeter = lambda: True
 displayServer.isWayland = lambda: True
 os.environ.pop("XDG_RUNTIME_DIR", None)
 try:
-	linda._gdmArguments()
+	linda._greeterArguments(gdm=True)
 except SystemExit as error:
 	result.append(error.code)
 
 with tempfile.TemporaryDirectory() as runtime:
 	os.environ["XDG_RUNTIME_DIR"] = runtime
-	argv, configuration = linda._gdmArguments()
+	argv, configuration = linda._greeterArguments(gdm=True)
 	options = getParser().parse_args(argv)
 	result.extend((
 		options.secure, options.minimal, options.disableAddons,
@@ -343,3 +343,66 @@ for greeter, target, level, sleepMode in (
 		["foreground:window", "focusEntered:panel"],
 		[],
 	]
+
+
+def test_supervisedGreeterHasNoUserProfileOrKeyboardCapture(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+import linda
+from argsParsing import getParser
+from linuxPlatform import displayServer, inputHook, keys, session
+
+sys.argv = ["linda", "--session-greeter", "--config-path", "/tmp/unused"]
+try:
+	linda.main()
+except SystemExit as error:
+	assert error.code == 1
+else:
+	raise AssertionError("accepted another option alongside --session-greeter")
+
+def refused(code):
+	try:
+		linda._greeterArguments(gdm=False)
+	except SystemExit as error:
+		assert error.code == code
+	else:
+		raise AssertionError("accepted invalid greeter session")
+
+session.isGreeter = lambda: False
+refused(0)
+session.isGreeter = lambda: True
+displayServer.kind = lambda: "none"
+refused(1)
+displayServer.kind = lambda: "x11"
+original = os.geteuid
+os.geteuid = lambda: 0
+refused(1)
+os.geteuid = original
+with tempfile.TemporaryDirectory() as runtime:
+	os.environ["XDG_RUNTIME_DIR"] = runtime
+	os.chmod(runtime, 0o755)
+	refused(1)
+	os.chmod(runtime, 0o700)
+	argv, configuration = linda._greeterArguments(gdm=False)
+	options = getParser().parse_args(argv)
+	assert session.isRestrictedGreeter() and not session.isGdmGreeter()
+	def unexpected(*args):
+		raise AssertionError("attempted to create an input source")
+	keys.createSource = unexpected
+	inputHook._startSource()
+	profile = Path(options.configPath)
+	assert profile.parent == Path(runtime)
+	assert profile.stat().st_mode & 0o777 == 0o700
+	assert not list(profile.iterdir())
+	configuration.cleanup()
+	result = [options.secure, options.minimal, options.disableAddons, profile.exists()]
+""",
+		prepare="appDir",
+	)
+	assert done.error is None, done.error
+	assert done.value == [True, True, True, False]

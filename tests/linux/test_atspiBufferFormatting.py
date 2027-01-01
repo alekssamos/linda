@@ -25,12 +25,14 @@ import NVDAHelper  # noqa: F401
 import config
 import languageHandler
 import textInfos
+from controlTypes import OutputReason
 from controlTypes.formatFields import TextPosition
 from linuxPlatform.atspi.client import NodeGone
+from NVDAObjects.AtSpi.chromium import ChromiumRichTextEditor
 from NVDAObjects.AtSpi.textInfo import formatField
 from speech.commands import LangChangeCommand
 from speech.languageHandling import getSpeechSequenceWithLangs
-from virtualBuffers.atspi import AtSpiBufferTextInfo
+from virtualBuffers.atspi import AtSpiBuffer, AtSpiBufferTextInfo
 
 languageHandler.setLanguage("en")
 
@@ -47,6 +49,18 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		info._startOffset = start
 		info._endOffset = end
 		return info
+
+	def test_focusModeCachesTheEditorsContextAtTheBrowseCaret(self):
+		buffer = object.__new__(AtSpiBuffer)
+		editor = object.__new__(ChromiumRichTextEditor)
+		with patch("browseMode.speech.speakTextInfo") as speak:
+			for obj, end, expectedEnd in ((editor, 50000, 5), (editor, 3, 3), (object(), 50000, 50000)):
+				info = self._makeInfo(3, end)
+				# The first character takes two buffer offsets.
+				info._getCharacterOffsets = lambda offset: (offset, offset + 2)
+				buffer._cacheFocusSpeech(obj, info)
+				speak.assert_called_with(info, reason=OutputReason.ONLYCACHE)
+				self.assertEqual((info._startOffset, info._endOffset), (3, expectedEnd))
 
 	def test_singleCharacterInjectsFormatField(self):
 		info = self._makeInfo(0, 1)
@@ -280,7 +294,7 @@ result = res.testsRun
 def test_atspiBufferFormattingUnitTests(tmp_path: Path):
 	done = harness.runChild(tmp_path, UNIT_TESTS_CHILD, timeout=60)
 	done.assertClean()
-	assert done.value == 7
+	assert done.value == 8
 
 
 def _step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:

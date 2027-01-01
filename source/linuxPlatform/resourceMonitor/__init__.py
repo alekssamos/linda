@@ -34,7 +34,6 @@ from .formatting import (
 	formatTemperature,
 	formatUptime,
 	getConfigValue,
-	tr,
 )
 from .gpu import (
 	BaseGpuProvider,
@@ -221,7 +220,7 @@ def getUptimeReportSafe() -> str:
 		return getUptimeReport()
 	except (OSError, ValueError, IndexError):
 		# Translators: Reported when reading /proc/uptime fails.
-		return tr("Failed to get the system's uptime.")
+		return _("Failed to get the system's uptime.")
 
 
 def getGpuReport() -> str:
@@ -231,7 +230,7 @@ def getGpuReport() -> str:
 	except Exception:
 		log.debug("Failed to collect GPU telemetry", exc_info=True)
 		# Translators: Reported when collecting GPU usage or temperature fails unexpectedly.
-		return tr("Failed to get GPU information.")
+		return _("Failed to get GPU information.")
 	return formatGpuInfoReport(items)
 
 
@@ -242,7 +241,7 @@ def getGpuMemoryReport() -> str:
 	except Exception:
 		log.debug("Failed to collect GPU memory telemetry", exc_info=True)
 		# Translators: Reported when collecting GPU memory usage fails unexpectedly.
-		return tr("Failed to get GPU memory information.")
+		return _("Failed to get GPU memory information.")
 	return formatGpuMemoryReport(items)
 
 
@@ -344,8 +343,7 @@ class ResourceMonitorLayerController:
 		with contextlib.suppress(ImportError, KeyError, AttributeError, TypeError):
 			import config
 
-			if config.conf is not None:
-				timeoutMs = int(config.conf["keyboard"]["multiPressTimeout"])
+			timeoutMs = int(config.conf["keyboard"]["multiPressTimeout"])
 		# Add a small grace margin so a second press right at multiPressTimeout is still caught.
 		delaySec = max(0.05, timeoutMs / 1000.0 + 0.05)
 		generation = self._timerGeneration
@@ -395,7 +393,7 @@ class ResourceMonitorLayerController:
 		tones.beep(100 * level, 10)
 		if braille.handler:
 			# Translators: Shown on a braille display when entering the Resource Monitor command layer.
-			braille.handler.message(tr("Resource Monitor"))
+			braille.handler.message(_("Resource Monitor"))
 
 	def exitLayer(self, *, playTone: bool = True) -> None:
 		"""Exit the Resource Monitor command layer, optionally playing the exit tone."""

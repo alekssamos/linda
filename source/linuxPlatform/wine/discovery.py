@@ -86,8 +86,7 @@ _COPY_ENV_KEYS = (
 	"STEAM_COMPAT_DATA_PATH",
 	"STEAM_COMPAT_CLIENT_INSTALL_PATH",
 	"STEAM_COMPAT_TOOL_PATHS",
-	"DISPLAY",
-	"WAYLAND_DISPLAY",
+	*displayServer.DISPLAY_VARIABLES,
 	"XAUTHORITY",
 	"DBUS_SESSION_BUS_ADDRESS",
 	"XDG_RUNTIME_DIR",
@@ -106,12 +105,9 @@ def _isTruthy(value: str | None) -> bool:
 
 
 def _isSecureMode() -> bool:
-	try:
-		import globalVars
+	import globalVars
 
-		return bool(getattr(getattr(globalVars, "appArgs", None), "secure", False))
-	except Exception:  # noqa: BLE001
-		return False
+	return globalVars.appArgs.secure
 
 
 def shouldEnableDiscovery() -> bool:
@@ -397,7 +393,7 @@ def _liveWineServerSocketStats(
 	wsToStat: dict[int, tuple[int, int]] = {}
 	for root in tmpRoots:
 		wineTmp = root / f".wine-{uid}"
-		if not wineTmp.is_dir() or wineTmp.is_symlink():
+		if wineTmp.is_symlink():
 			continue
 		try:
 			for entry in wineTmp.iterdir():
@@ -413,29 +409,26 @@ def _liveWineServerSocketStats(
 				lockStr = str(lockPath)
 				lockReal = os.path.realpath(lockPath)
 				matchedPid: int | None = None
-				if lockPath.is_file():
-					try:
-						lst = os.lstat(lockPath)
-						lockKey = (os.major(lst.st_dev), os.minor(lst.st_dev), lst.st_ino)
-						if (ownerPid := locksByDevIno.get(lockKey)) is not None:
-							matchedPid = ownerPid
-						elif lst.st_uid == uid and (inoMatches := locksByIno.get(lst.st_ino)):
-							# On Btrfs subvolumes, os.lstat(lock).st_dev (anonymous bdev) differs
-							# from /proc/locks s_dev, so match on lock inode + wineserver PID.
-							for _maj, _min, _ino, candPid in inoMatches:
-								candCwd = wsCwds.get(candPid, "")
-								if candCwd and candCwd not in (entryStr, entryReal):
-									continue
-								candFds = wsFdTargets.get(candPid, set())
-								hasServerLockFd = any(
-									t.endswith("/lock") and "/server-" in t for t in candFds
-								)
-								if hasServerLockFd and lockStr not in candFds and lockReal not in candFds:
-									continue
-								matchedPid = candPid
-								break
-					except OSError:
-						pass
+				try:
+					lst = os.lstat(lockPath)
+					lockKey = (os.major(lst.st_dev), os.minor(lst.st_dev), lst.st_ino)
+					if (ownerPid := locksByDevIno.get(lockKey)) is not None:
+						matchedPid = ownerPid
+					elif lst.st_uid == uid and (inoMatches := locksByIno.get(lst.st_ino)):
+						# On Btrfs subvolumes, os.lstat(lock).st_dev (anonymous bdev) differs
+						# from /proc/locks s_dev, so match on lock inode + wineserver PID.
+						for _maj, _min, _ino, candPid in inoMatches:
+							candCwd = wsCwds.get(candPid, "")
+							if candCwd and candCwd not in (entryStr, entryReal):
+								continue
+							candFds = wsFdTargets.get(candPid, set())
+							hasServerLockFd = any(t.endswith("/lock") and "/server-" in t for t in candFds)
+							if hasServerLockFd and lockStr not in candFds and lockReal not in candFds:
+								continue
+							matchedPid = candPid
+							break
+				except OSError:
+					pass
 				if matchedPid is not None:
 					liveStats.add(pair)
 					wsToStat[matchedPid] = pair
@@ -480,7 +473,7 @@ def _findPrefixesBySocketStats(
 	missing: set[tuple[int, int]] = set()
 	for key in liveSocketStats:
 		cached = cache.get(key)
-		if cached and Path(cached).is_dir():
+		if cached:
 			try:
 				st = os.stat(cached)
 				if (st.st_dev, st.st_ino) == key:
@@ -605,9 +598,7 @@ def _resolvePrefixForEntry(entry: _ProcEntry, liveSocketStats: set[tuple[int, in
 	if not entry.envReadable:
 		return None
 	defaultWine = os.path.expanduser("~/.wine")
-	if Path(defaultWine).is_dir() and (
-		(Path(defaultWine) / "system.reg").is_file() or (Path(defaultWine) / "drive_c").is_dir()
-	):
+	if (Path(defaultWine) / "system.reg").is_file() or (Path(defaultWine) / "drive_c").is_dir():
 		try:
 			st = os.stat(defaultWine)
 			if not liveSocketStats or (st.st_dev, st.st_ino) in liveSocketStats:
@@ -618,12 +609,7 @@ def _resolvePrefixForEntry(entry: _ProcEntry, liveSocketStats: set[tuple[int, in
 
 
 def _isExecutable(path: str | None) -> bool:
-	if not path:
-		return False
-	try:
-		return os.path.isfile(path) and os.access(path, os.X_OK)
-	except OSError:
-		return False
+	return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
 def _resolveRunnerForGroup(
@@ -797,26 +783,19 @@ class WinePrefixDiscovery:
 		if stdinPipe is None:
 			return
 		try:
-			if proc.poll() is None and not getattr(stdinPipe, "closed", False):
+			with stdinPipe:
 				stdinPipe.write(b"quit\n")
-				stdinPipe.flush()
 		except (OSError, ValueError):
+			# It has already gone, or its pipe is closed.
 			pass
-		finally:
-			try:
-				if not getattr(stdinPipe, "closed", False):
-					stdinPipe.close()
-			except (OSError, ValueError):
-				pass
-			proc.stdin = None
+		proc.stdin = None
 
 	def _abortSpawnedProc(self, proc: subprocess.Popen[bytes]) -> None:
 		stdinPipe = proc.stdin
 		if stdinPipe is not None:
 			try:
-				if not getattr(stdinPipe, "closed", False):
-					stdinPipe.close()
-			except (OSError, ValueError):
+				stdinPipe.close()
+			except OSError:
 				pass
 			proc.stdin = None
 		self._terminateProc(proc, time.monotonic())
@@ -1078,8 +1057,7 @@ class WinePrefixDiscovery:
 			if hostRuntime and os.path.isabs(hostRuntime):
 				runnerEnv["WINE_HOST_XDG_RUNTIME_DIR"] = hostRuntime
 			for fallbackKey in (
-				"DISPLAY",
-				"WAYLAND_DISPLAY",
+				*displayServer.DISPLAY_VARIABLES,
 				"XAUTHORITY",
 				"DBUS_SESSION_BUS_ADDRESS",
 				"XDG_RUNTIME_DIR",
@@ -1132,13 +1110,12 @@ class WinePrefixDiscovery:
 	) -> None:
 		manifestPath = self._manifestPath(prefixReal)
 		manifest: dict[str, str] = {}
-		if manifestPath.is_file():
-			try:
-				loaded = json.loads(manifestPath.read_text(encoding="utf-8"))
-				if isinstance(loaded, dict):
-					manifest = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str)}
-			except (OSError, ValueError):
-				manifest = {}
+		try:
+			loaded = json.loads(manifestPath.read_text(encoding="utf-8"))
+			if isinstance(loaded, dict):
+				manifest = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str)}
+		except (OSError, ValueError):
+			pass
 
 		if not self._knownAssetHashes:
 			for p in (
@@ -1179,17 +1156,12 @@ class WinePrefixDiscovery:
 		if arch == "win32":
 			# Clean up Linda-owned 64-bit/syswow64 shims if an earlier race staged win64 DLLs
 			# into a win32 prefix; never touch third-party files or non-empty syswow64 dirs.
-			staleCandidates = [sys32 / "nvdaControllerClient64.dll"]
-			if syswow64.is_dir():
-				staleCandidates.extend(
-					[
-						syswow64 / "nvdaControllerClient32.dll",
-						syswow64 / "nvdaControllerClient.dll",
-					]
-				)
+			staleCandidates = [
+				sys32 / "nvdaControllerClient64.dll",
+				syswow64 / "nvdaControllerClient32.dll",
+				syswow64 / "nvdaControllerClient.dll",
+			]
 			for stale in staleCandidates:
-				if not stale.is_file():
-					continue
 				try:
 					staleHash = setup.fileSha256(stale)
 				except OSError:
@@ -1201,11 +1173,10 @@ class WinePrefixDiscovery:
 						changed = True
 					except OSError:
 						pass
-			if syswow64.is_dir():
-				try:
-					syswow64.rmdir()
-				except OSError:
-					pass
+			try:
+				syswow64.rmdir()
+			except OSError:
+				pass
 
 		for src, dest in targets:
 			try:
@@ -1234,7 +1205,7 @@ class WinePrefixDiscovery:
 		with self._lock:
 			states = list(self._managed.values())
 		for state in states:
-			reapedFailure = False
+			reapedFailure = ""
 			for attr in ("bridgeProc", "ncalrpcProc"):
 				with self._lock:
 					proc = getattr(state, attr)
@@ -1246,9 +1217,8 @@ class WinePrefixDiscovery:
 				stdinPipe = proc.stdin
 				if stdinPipe is not None:
 					try:
-						if not getattr(stdinPipe, "closed", False):
-							stdinPipe.close()
-					except (OSError, ValueError):
+						stdinPipe.close()
+					except OSError:
 						pass
 					proc.stdin = None
 				with self._lock:
@@ -1258,7 +1228,7 @@ class WinePrefixDiscovery:
 				spawnedAt = state.bridgeSpawnedAt if attr == "bridgeProc" else state.ncalrpcSpawnedAt
 				shortLived = spawnedAt > 0.0 and (now - spawnedAt) < SHORT_LIVED_HELPER_SEC
 				if rc != 0 or shortLived:
-					reapedFailure = True
+					reapedFailure = f"{attr} ended with code {rc} after {now - spawnedAt:.1f}s"
 			if reapedFailure:
 				with self._lock:
 					state.failures += 1
@@ -1266,7 +1236,7 @@ class WinePrefixDiscovery:
 					state.backoffUntil = now + delay
 					failures = state.failures
 				log.debugWarning(
-					f"Wine discovery: helper exited (failures={failures}) for {state.prefixReal}; "
+					f"Wine discovery: helper exited (failures={failures}) for {state.prefixReal}: {reapedFailure}; "
 					f"backoff {delay:.1f}s"
 				)
 

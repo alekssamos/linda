@@ -15,7 +15,7 @@ where it got no answer in time.
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import watchdog
 from gi.repository import Gio, GLib
@@ -94,7 +94,9 @@ def available() -> bool:
 	return _bus() is not None
 
 
-def run(calls: Sequence[Call], timeout: float) -> list:
+def run(
+	calls: Sequence[Call], timeout: float, *, unpack: Callable[[GLib.Variant], object] = GLib.Variant.unpack
+) -> list:
 	"""Make every call, and return each one's reply, unpacked, in the calls' order: None for a call that
 	failed, and UNANSWERED for one that was not answered within timeout seconds of the start, when those
 	still unanswered are cancelled and none is sent any more."""
@@ -111,7 +113,7 @@ def run(calls: Sequence[Call], timeout: float) -> list:
 		nonlocal pending
 		pending -= 1
 		try:
-			results[index] = source.call_finish(result).unpack()
+			results[index] = unpack(source.call_finish(result))
 		except GLib.Error as e:
 			unanswered = e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED) or e.matches(
 				Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT
@@ -197,11 +199,27 @@ def states(targets: Sequence[tuple[str, str]], timeout: float) -> list:
 
 def texts(targets: Sequence[tuple[str, str]], timeout: float) -> list:
 	"""The whole text of each accessible that has the Text interface; None for one that has not."""
-	replies = run(
-		[(busName, path, TEXT, "GetText", GLib.Variant("(ii)", (0, -1)), "(s)") for busName, path in targets],
+	whole = GLib.Variant("(ii)", (0, -1))
+	return run(
+		[(busName, path, TEXT, "GetText", whole, "(s)") for busName, path in targets],
 		timeout,
+		unpack=lambda reply: reply.get_child_value(0).get_string(),
 	)
-	return [_first(reply) for reply in replies]
+
+
+def displays(targets: Sequence[tuple[str, str]], timeout: float) -> list:
+	"""Each object's CSS display, or an empty string if unspecified."""
+
+	def display(reply: GLib.Variant) -> str:
+		# Avoid unpacking every attribute of every paragraph into Python.
+		value = reply.get_child_value(0).lookup_value("display", None)
+		return value.get_string() if value is not None else ""
+
+	return run(
+		[(busName, path, ACCESSIBLE, "GetAttributes", None, "(a{ss})") for busName, path in targets],
+		timeout,
+		unpack=display,
+	)
 
 
 def children(targets: Sequence[tuple[str, str]], timeout: float) -> list:

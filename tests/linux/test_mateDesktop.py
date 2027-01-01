@@ -131,6 +131,33 @@ def test_cajaFindsFilesByFirstLetter(desktop: DesktopSession, tmp_path: Path):
 	assertQuitCleanly(desktop, nvda)
 
 
+def test_cajaFirstLetterAsAFolderOpens(desktop: DesktopSession, tmp_path: Path):
+	"""As soon as Caja names a folder, a letter searches its files without opening the search entry (#263)."""
+	folder = makeFolder(tmp_path / "Documents", "Downloads/", "other.txt")
+	# Both folders have the same number of files. The names read in the first no longer apply.
+	makeFolder(folder / "Downloads", "Empty/", "Target.txt")
+	desktop.startApp(["caja", "--no-desktop", str(folder)], title="Documents", timeout=WINDOW_TIMEOUT)
+	desktopSession.activate("Documents")
+	nvda = startNVDA(desktop, "Documents", "Icon View list")
+	step(desktop, "d", "Downloads 1 of 2")
+	mark = desktop.mark()
+	desktop.press("Return", gap=0)
+	desktop.expect("Downloads", since=mark)
+	mark = step(desktop, "t", "Target dot txt 2 of 2")
+	step(desktop, "Insert+Tab", "Target dot txt list item focused selected 2 of 2")
+	assert not any(line.startswith("edit") for line in desktop.spokenSince(mark))
+
+	# An empty folder is still announced, and an unmatched letter leaves the focus on the view.
+	step(desktop, "Home", "Empty 1 of 2")
+	step(desktop, "Return", "Empty")
+	mark = desktop.mark()
+	desktop.press("z")
+	step(desktop, "Insert+Tab", "Icon View list focused")
+	assert desktop.spokenSince(mark) == ["Icon View list focused"]
+	step(desktop, "alt+Up", "Downloads", "Empty 1 of 2")
+	assertQuitCleanly(desktop, nvda)
+
+
 def test_cajaSelectsTheFolderLeftAfterASlowAnswerOrAQuickMove(desktop: DesktopSession, tmp_path: Path):
 	"""Going up a folder, Caja selects the folder left in its view, whose focus stays on the view, and
 	that folder is still spoken: after Caja answered a call late, as any program does now and then; and

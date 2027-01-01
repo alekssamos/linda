@@ -19,7 +19,7 @@ Give the contributor a reviewable diff and an accurate record of the checks you 
    * Follow Linda's Python style: tabs for indentation, `ruff format` and `ruff check` clean (verified by Meson's `lint` suite, line length 110 per `pyproject.toml`).
 
 3. **Verify changes with tests.**
-   * Add regression tests under `tests/linux/` (or Rust unit tests in `engine/crates/vbufengine/`) whenever possible.
+   * Add regression tests under `tests/linux/` or alongside the C++ component in `engine/` whenever possible.
 
 4. **Commit and push incrementally in small, atomic commits.**
    * Do not batch multiple unrelated fixes or features into one large commit.
@@ -33,12 +33,15 @@ Give the contributor a reviewable diff and an accurate record of the checks you 
 * `source/NVDAObjects/AtSpi/`: AT-SPI NVDAObject layer (`__init__.py`, `textInfo.py`, `compoundText.py`, `terminal.py`, `deletion.py`).
 * `source/NVDAObjects/Wine/`: Wine/Proton NVDAObject layer.
 * `source/virtualBuffers/atspi.py`: Browse mode `AtSpiBuffer` and `AtSpiBufferTextInfo`.
-* `engine/crates/vbufengine/`: Rust AT-SPI virtual buffer renderer and watcher (`libbre_vbuf.so` — `engine.rs`, `walk.rs`, `render.rs`, `lib.rs`).
+* `engine/vbufengine/`: C++ AT-SPI virtual buffer renderer and watcher (`libbre_vbuf.so`).
+* `engine/mirror/` and `engine/bench/`: AT-SPI D-Bus client, tree maintenance and benchmark.
+* `engine/keyd/`: kernel keyboard helper, protocol and mocked input tests.
+* `engine/pwsink/`: PipeWire sink (`libpwsink.so`) and test monitor (`pwmon`).
 * `engine/vbuf/`: C++ VBuf storage library (`vbufLinux.cpp`, `vbufBase/`, `common/`).
 * `wine/`: Cross-compiled Wine PE bridge and NVDA Controller Client binaries.
-* `linux/`: `linda-keyd` kernel key-capture helper daemon and packaging specs.
+* `linux/`: `linda-keyd` service files, desktop integration and packaging specs.
 * `tests/linux/`: Sandboxed desktop, browser (Firefox/Chromium), terminal, Wine, and Wayland rig tests, plus fixtures in `tests/linux/fixtures/`.
-* `tools/`: Build and packaging helpers (`build-artifacts`, `cargo-libraries`, `install-tree`).
+* `tools/`: Build and packaging helpers (`build-artifacts`, `install-tree`).
 
 ## Build and Test Commands
 
@@ -54,7 +57,7 @@ nix develop . -c bash -c 'meson setup build -Dcldr_data="$LINDA_NVDA_CLDR_DIR" \
   -Dlouis_tables="$LINDA_LOUIS_TABLES_DIR" -Despeak_library="$LINDA_ESPEAK_LIB" \
   -Despeak_data="$LINDA_ESPEAK_DATA_DIR" -Dicu_lib_dir="$LINDA_ICU_LIB_DIR" \
   -Dmathcat_library="$LINDA_MATHCAT_LIB" -Dmathcat_data="$LINDA_MATHCAT_DIR" \
-  -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" -Dcargo_vendor_dir="$LINDA_CARGO_VENDOR_DIR"'
+  -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" -Drig_tests=enabled'
 nix develop . -c meson compile -C build
 ```
 
@@ -64,13 +67,13 @@ nix develop . -c meson compile -C build
 nix develop . -c meson test -C build --suite lint
 ```
 
-### Rust `vbufengine` Build and Tests
+### Native engine tests
 
-`meson compile -C build` builds the engine into `build/`, and `meson devenv` loads it from there.
-`.cargo/config.toml` sets `runner = "./run-in-rig"`, so run `cargo test` from inside `engine/`.
+Meson builds the C++20 components. Tests requiring a private bus run through the rig when
+configured with `-Drig_tests=enabled`. Only use a VM to test kernel input capture.
 
 ```bash
-(cd engine && nix develop .. -c cargo test --offline -p linda-vbufengine)
+LINDA_RIG_WM=marco nix develop . -c meson test -C build --suite engine --print-errorlogs
 ```
 
 ### Linux Rig Tests (X11 and Wayland)
@@ -81,7 +84,7 @@ nix develop . -c meson test -C build --suite lint
   LINDA_RIG_WM=marco nix develop . -c bash -c 'meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_atspiObjects.py'
   ```
 
-* After changing the Rust engine, PipeWire sink or C++ VBuf library, run
+* After changing native code, run
   `nix develop . -c meson compile -C build` first. `meson devenv` then loads the libraries from `build/`.
 * For Wayland tests, select a compositor such as sway.
 
@@ -97,7 +100,7 @@ nix develop . -c meson test -C build --suite lint
     -Despeak_library="$LINDA_ESPEAK_LIB" -Despeak_data="$LINDA_ESPEAK_DATA_DIR" \
     -Dmathcat_library="$LINDA_MATHCAT_LIB" -Dmathcat_data="$LINDA_MATHCAT_DIR" \
     -Dicu_lib_dir="$LINDA_ICU_LIB_DIR" -Dopenevv_driver="$LINDA_OPENEVV_DRIVER_DIR" \
-    -Dcargo_vendor_dir="$LINDA_CARGO_VENDOR_DIR"'
+    -Drig_tests=enabled'
   nix develop .#python314 -c meson compile -C build-py314
   LINDA_RIG_WM=marco nix develop .#python314 -c bash -c 'meson devenv -C build-py314 --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_boot.py'
   ```

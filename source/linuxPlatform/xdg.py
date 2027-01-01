@@ -70,7 +70,7 @@ def _isUsableDir(path: str) -> bool:
 		os.makedirs(path, exist_ok=True)
 	except OSError:
 		return False
-	return os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+	return os.access(path, os.W_OK | os.X_OK)
 
 
 def cacheDirFor(configDir: str) -> str:

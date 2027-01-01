@@ -20,7 +20,7 @@ Without the service, Linda can read the screen on Wayland but can't receive your
 
 ### Who can use it
 
-The service accepts one client at a time. By default, logind and polkit allow a program belonging to the active local user to request the keyboard. **Other programs running as that user can also request access.** The helper refuses clients in Flatpak and Snap sandboxes. If Linda says another program holds the keyboard and you didn't start another screen reader, investigate before typing anything private.
+The service accepts one client at a time. By default, logind and polkit allow a program belonging to the active local user to request the keyboard. Where the service provides pointer support, the same permission lets the client request pointer movement, clicks and button locks. **Other programs running as that user can also request this access.** The helper refuses clients in Flatpak and Snap sandboxes. If Linda says another program holds the keyboard and you didn't start another screen reader, investigate before typing anything private.
 
 You can [restrict access to a group](#restrict-access-to-a-group). This limits which users are eligible. It still allows programs belonging to those users.
 
@@ -71,6 +71,8 @@ If Linda started before the service, it should say “Linda has the keyboard” 
 
 ### Update or remove the service
 
+**Update the helper and its service unit together.** The new helper can use an older unit for keyboard access alone. An older helper can fail to start if the new unit passes it the pointer device. To downgrade, restore the matching unit before starting the older helper.
+
 Your distribution's updater won't track packages downloaded from the release page. When you update Linda, repeat the download and installation steps for your distribution. On Arch, restart the service with `sudo systemctl restart linda-keyd`. On NixOS, update Linda and the service together in the system configuration.
 
 Before removing the helper, make sure you can still use your desktop. On Wayland, Linda loses keyboard commands when the service stops. Use the removal command for your package.
@@ -81,15 +83,16 @@ Before removing the helper, make sure you can still use your desktop. On Wayland
 
 ## Build the service from source
 
-Use this route if there is no package for your system. You need Git, Meson 1.4 or newer, Ninja, pkg-config, a C++20 compiler, Rust 1.89 or newer with Cargo, libclang and PipeWire development files. Look for `libclang-dev` on Debian or Ubuntu, `clang-devel` on Fedora, or `clang` on Arch. If your Rust compiler is too old, [rustup](https://rustup.rs) can install one for your user.
+Use this route if there is no package for your system. You need Git, Meson 1.4 or newer, Ninja, Python 3, pkg-config, a C++20 compiler, Linux input headers and the development files for D-Bus and libevdev. Look for `libdbus-1-dev` and `libevdev-dev` on Debian or Ubuntu, `dbus-devel` and `libevdev-devel` on Fedora, or `dbus` and `libevdev` on Arch.
 
-From a new checkout, configure the native libraries and keyboard helper with its system service files. Use `/usr` so polkit can find the action. The first compilation fetches Rust crates. Compile as yourself, then install the built files as root.
+Build just the keyboard helper with its system service files. Use `/usr` so polkit can find the action. Compile and test as yourself, then install the built files as root.
 
 ```sh
 git clone https://github.com/getlinda/linda
 cd linda
-meson setup build-keyd --prefix=/usr -Dprogram=false -Dkeyd_service=true
+meson setup build-keyd --prefix=/usr -Dprogram=false -Dkeyd_only=true -Dkeyd_service=true
 meson compile -C build-keyd
+meson test -C build-keyd --suite engine
 sudo meson install -C build-keyd --no-rebuild
 ```
 
@@ -116,7 +119,7 @@ sudo systemctl enable --now linda-keyd
 systemctl is-active linda-keyd
 ```
 
-For later updates, run `git pull --ff-only` in the checkout, repeat the compile and install commands and run `sudo systemctl restart linda-keyd`.
+For later updates, run `git pull --ff-only` in the checkout and repeat the compile and test commands. Make sure another screen reader is available before stopping the old helper with `sudo systemctl stop linda-keyd`. Repeat the install command to replace both the binary and the service unit. Run `sudo systemctl daemon-reload`, then `sudo systemctl start linda-keyd` and [check the service](#check-the-service).
 
 ## Restrict access to a group
 
@@ -144,7 +147,9 @@ The following results come mainly from NixOS virtual machines. A user also repor
 ### Across desktops
 
 * The tests covered starting Linda, using Insert and Caps Lock as modifiers, typing echo and Polish AltGr characters. They also checked that the keyboard was released when Linda froze, that restarting the service restored access and that the emergency chord worked. In the freeze tests, typing reached applications again after about three seconds.
-* Mouse commands, mouse tracking, Screen Curtain and Visual Highlight are unavailable on Wayland. **Your screen remains visible even if you previously enabled Screen Curtain.**
+* Mouse tracking, the mouse wheel commands, moving between the mouse and the navigator object, Screen Curtain and Visual Highlight are unavailable on Wayland. **Your screen remains visible even if you previously enabled Screen Curtain.**
+* You can click or lock the left and right buttons at the current pointer position when `linda-keyd` grants pointer support. A separate virtual pointer handles these requests. A keyboard-only client keeps its usual keyboard device. The service needs systemd 253 or newer to supply the second device descriptor with `OpenFile=`. With an older service or without that descriptor, Linda announces “Not available in this Wayland session” and keyboard handling continues.
+* Linda announces a click when the helper confirms that it sent both the press and release. A refused move cancels queued clicks. Changing sessions releases held buttons. Linda cannot track the physical pointer or detect a left-handed mouse configuration on Wayland.
 * The service leaves devices that combine a keyboard and a pointing device alone. Linda reports this and their keys go directly to applications.
 * If Orca is running too, you may hear speech twice and lose access to Orca's Insert commands.
 * We have limited information about COSMIC, Hyprland, niri, river, labwc and Steam's gamescope session. On an unrecognised desktop Linda uses the system keyboard layout, which may differ from the one configured in the desktop.

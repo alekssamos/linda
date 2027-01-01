@@ -2,9 +2,7 @@
 change to a page comes as an update that leaves the buffer as a fresh render would, frames from
 other sites render in place, and a WebKitGTK document renders over the bus.
 
-LINDA_VBUF_LIB=ROOT/engine/target/vbuf/libnvdaVbuf.so \
-LINDA_VBUF_ENGINE=ROOT/engine/target/release/libbre_vbuf.so \
-LINDA_RIG_WM=marco nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_vbufEngine.py
+LINDA_RIG_WM=marco meson devenv -C build --workdir "$PWD" tests/linux/rig python3 -m pytest -q tests/linux/test_vbufEngine.py
 """
 
 import array
@@ -23,7 +21,7 @@ import pytest
 import webSession
 from desktopSession import DesktopSession
 
-ENGINE_CRATE = harness.ROOT / "engine" / "crates" / "vbufengine"
+ENGINE_DIR = harness.ROOT / "engine" / "vbufengine"
 DOC_HANDLE = 1
 #: Seconds from a change on the page to the batch that carries it.
 CHANGE_BOUND = 0.3
@@ -488,13 +486,13 @@ def test_framesFromOtherSitesAreRenderedInPlaceAndFollowed(
 
 
 def test_tablesAreGeneratedFromNVDARoles(tmp_path: Path):
-	generated = tmp_path / "tables.rs"
+	generated = tmp_path / "tables.hpp"
 	subprocess.run(
-		[sys.executable, str(ENGINE_CRATE / "genTables.py"), str(harness.ROOT), str(generated)],
+		[sys.executable, str(ENGINE_DIR / "genTables.py"), str(harness.ROOT), str(generated)],
 		check=True,
 		capture_output=True,
 	)
-	assert generated.read_text() == (ENGINE_CRATE / "src" / "tables.rs").read_text()
+	assert generated.read_text() == (ENGINE_DIR / "tables.hpp").read_text()
 
 
 def _webkitDocument(title: str):

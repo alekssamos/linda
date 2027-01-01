@@ -3,6 +3,7 @@
 import fcntl
 import os
 import signal
+import stat
 import sys
 from pathlib import Path
 from time import monotonic
@@ -26,7 +27,7 @@ def runtimeDirectory() -> Path:
 		raise OSError("the greeter has no absolute XDG_RUNTIME_DIR")
 	path = Path(value)
 	info = path.stat()
-	if not path.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+	if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
 		raise OSError("the greeter has no private runtime directory")
 	return path
 

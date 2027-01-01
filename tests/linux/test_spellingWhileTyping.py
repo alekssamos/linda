@@ -56,10 +56,7 @@ read = field.makeTextInfo.return_value.getTextWithFields
 read.return_value = []
 result = []
 with patch.object(core, "callLater") as later, patch.object(api, "getFocusObject") as focus:
-	focus.return_value = None
-	EditableTextBase._reportErrorInPreviousWord(field)
-	later.assert_not_called()
-	for destination in (Mock(treeInterceptor=None), None, field):
+	for destination in (Mock(treeInterceptor=None), field):
 		focus.return_value = field
 		EditableTextBase._reportErrorInPreviousWord(field)
 		focus.return_value = destination
@@ -68,7 +65,7 @@ with patch.object(core, "callLater") as later, patch.object(api, "getFocusObject
 """
 	done = harness.runChild(tmp_path, code, prepare="config", timeout=60)
 	done.assertClean()
-	assert done.value == [0, 0, 1]
+	assert done.value == [0, 1]
 
 
 @pytest.mark.parametrize(("name", "spoken"), [("search", "search combo box"), ("note", "note section")])

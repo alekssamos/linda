@@ -609,6 +609,20 @@ class TestChromium(_InEitherBrowser, _ChromiumComposer):
 	def session(self, chromium: Session) -> Session:
 		return chromium
 
+	def test_longEditorRespondsWhileMovingAndEditing(self, session: Session):
+		"""Focusing a long editor and moving one line used to block speech for several seconds each."""
+		openPage(session, LONG_COMMENT_PAGE, "main landmark heading level 1 A long comment")
+		toTop(session)
+		step(session, "Tab", "Focus mode", timeout=2)
+		step(session, "ctrl+End", f"Line {LONG_LINES}", timeout=1.5)
+		step(session, "Up", f"Line {LONG_LINES - 1}", timeout=1.5)
+		step(session, "shift+Home", f"Line {LONG_LINES - 1} selected", timeout=1.5)
+		session.desktop.typeText("replaced")
+		step(session, "Insert+Up", "replaced", timeout=1.5)
+		step(session, "Down", f"Line {LONG_LINES}", timeout=1.5)
+		step(session, "Up", "replaced", timeout=1.5)
+		step(session, "Escape", "Browse mode", timeout=1.5)
+
 	def test_nothingHiddenWasSpoken(self, session: Session):
 		nothingHiddenWasSpoken(session)
 

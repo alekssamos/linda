@@ -1,5 +1,8 @@
-# This file is covered by the GNU General Public License.
-# See the file COPYING for more details.
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2008-2026 NV Access Limited, Joseph Lee, Babbage B.V., Julien Cochuyt, Leonard de Ruijter,
+# Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
 
 """Discover translation tables in Linda's configured Liblouis data directory."""
 
@@ -76,14 +79,14 @@ def _read(path: Path) -> Table | None:
 
 
 def discover(directory: str) -> Iterator[Table]:
-	if not directory or not os.path.isdir(directory):
+	if not directory:
 		return
 	try:
 		paths = sorted(Path(directory).iterdir())
 	except OSError:
 		return
 	for path in paths:
-		if path.suffix not in (".ctb", ".utb", ".tbl") or not path.is_file():
+		if path.suffix not in (".ctb", ".utb", ".tbl"):
 			continue
 		try:
 			table = _read(path)

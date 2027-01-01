@@ -373,6 +373,16 @@ def doSecondaryClick(releaseDelay: float | None = None):
 	_doClick(buttonFlags.secondaryDown, buttonFlags.secondaryUp, releaseDelay)
 
 
+def executeButtonCommand(message: str, flags: int, release: int = 0) -> None:
+	"""Announce a click or lock. On Wayland wait for the helper's reply before announcing success."""
+	if _linuxPointer.handleWaylandButton(message, flags | release):
+		return
+	ui.message(message)
+	executeMouseEvent(flags, 0, 0)
+	if release:
+		executeMouseEvent(release, 0, 0)
+
+
 def isLeftMouseButtonLocked():
 	"""Tests if the left mouse button is locked"""
 	return winUser.getKeyState(winUser.VK_LBUTTON) & 1 << 15
@@ -381,15 +391,13 @@ def isLeftMouseButtonLocked():
 def lockLeftMouseButton():
 	"""Locks the left mouse button"""
 	# Translators: This is presented when the left mouse button is locked down (used for drag and drop).
-	ui.message(_("Left mouse button lock"))
-	executeMouseEvent(winUser.MOUSEEVENTF_LEFTDOWN, 0, 0)
+	executeButtonCommand(_("Left mouse button lock"), winUser.MOUSEEVENTF_LEFTDOWN)
 
 
 def unlockLeftMouseButton():
 	"""Unlocks the left mouse button"""
 	# Translators: This is presented when the left mouse button lock is released (used for drag and drop).
-	ui.message(_("Left mouse button unlock"))
-	executeMouseEvent(winUser.MOUSEEVENTF_LEFTUP, 0, 0)
+	executeButtonCommand(_("Left mouse button unlock"), winUser.MOUSEEVENTF_LEFTUP)
 
 
 def isRightMouseButtonLocked():
@@ -400,15 +408,13 @@ def isRightMouseButtonLocked():
 def lockRightMouseButton():
 	"""Locks the right mouse button"""
 	# Translators: This is presented when the right mouse button is locked down (used for drag and drop).
-	ui.message(_("Right mouse button locked"))
-	executeMouseEvent(winUser.MOUSEEVENTF_RIGHTDOWN, 0, 0)
+	executeButtonCommand(_("Right mouse button locked"), winUser.MOUSEEVENTF_RIGHTDOWN)
 
 
 def unlockRightMouseButton():
 	"""Unlocks the right mouse button"""
 	# Translators: This is presented when the right mouse button lock is released (used for drag and drop).
-	ui.message(_("Right mouse button unlocked"))
-	executeMouseEvent(winUser.MOUSEEVENTF_RIGHTUP, 0, 0)
+	executeButtonCommand(_("Right mouse button unlocked"), winUser.MOUSEEVENTF_RIGHTUP)
 
 
 def scrollMouseWheel(scrollSteps: int, isVertical: bool = True) -> None:

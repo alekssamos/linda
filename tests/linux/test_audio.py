@@ -64,7 +64,8 @@ def runAudio(tmpPath: Path, code: str, *, captureDir: Path | None = None, extra:
 		+ "result = {'value': result, 'isolation': isolation}\n"
 	)
 	env = {
-		"LINDA_AUDIO_SINK": None,
+		# Override the build's PipeWire default so only null or capture can be selected.
+		"LINDA_AUDIO_SINK": "",
 		"LINDA_AUDIO_CAPTURE_DIR": str(captureDir) if captureDir else "",
 	}
 	done = harness.runChild(tmpPath, "result = None\n" + body, env=env)
@@ -1719,7 +1720,8 @@ def test_theEnvironmentChoosesTheSink(tmp_path: Path):
 		result = {{"chosen": chosen, "startup": startup}}
 		""",
 		prepare="bootstrap",
-		env={"LINDA_AUDIO_SINK": None, "LINDA_AUDIO_CAPTURE_DIR": None},
+		# Exercise an unconfigured checkout. The next test supplies an installed default.
+		env={"LINDA_BUILD_CONFIG_DIR": None, "LINDA_AUDIO_SINK": None, "LINDA_AUDIO_CAPTURE_DIR": None},
 	)
 	done.assertClean()
 	null = ["NullSink", "null", None]

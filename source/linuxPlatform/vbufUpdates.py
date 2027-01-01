@@ -2,8 +2,8 @@
 
 The engine watches every document it rendered and hands out a batch whenever one changes
 (linuxPlatform.vbufEngine.next). One thread waits for those batches and queues each on NVDA's event
-queue, where the main thread applies it to its buffer's storage, through the buffer's applyUpdate or
-linuxPlatform.vbufLib.update, and then calls the buffer's onEngineEvents, which so reads the storage
+queue, where the main thread applies it to its buffer's storage, through the buffer's applyUpdate,
+and then calls the buffer's onEngineEvents, which so reads the storage
 as already changed. Nothing waits on the browser there: the batch is already rendered. The rest of a
 large page replaces the whole document, which costs as much as building it, so this thread builds it
 first and the main thread only swaps it in, leaving the old fields to this thread to free. On
@@ -60,17 +60,11 @@ _stop = threading.Event()
 _atexitRegistered = False
 
 
-def _engineNext():
-	"""The engine's next, or None for an engine that cannot watch documents."""
-	nextBatch = getattr(vbufEngine, "next", None)
-	return nextBatch if callable(nextBatch) else None
-
-
 def register(buffer: "AtSpiBuffer") -> None:
 	"""Apply the engine's updates for buffer's document to its storage from now on.
 
-	The buffer needs busName, docPath and VBufHandle, and is told of each batch through
-	onEngineEvents(events, info) on the main thread, after the batch is in its storage.
+	On the main thread, each batch goes into the buffer's storage through its applyUpdate, and its
+	onEngineEvents is then told of it.
 	"""
 	key = (buffer.busName, buffer.docPath)
 	now = time.monotonic()
@@ -113,9 +107,6 @@ def unregister(buffer: "AtSpiBuffer") -> None:
 
 def _start() -> None:
 	global _thread, _stop, _atexitRegistered
-	nextBatch = _engineNext()
-	if nextBatch is None:
-		return
 	with _lock:
 		if _thread is not None and _thread.is_alive():
 			return
@@ -124,7 +115,7 @@ def _start() -> None:
 		_thread = threading.Thread(
 			name=f"{__name__}.updates",
 			target=_run,
-			args=(nextBatch, stop),
+			args=(stop,),
 			daemon=True,
 		)
 		_thread.start()
@@ -148,12 +139,10 @@ def terminate(timeout: float | None = None) -> None:
 		_held.clear()
 		pendingBatches.extend(_ready)
 		_ready.clear()
-	shutdown = getattr(vbufEngine, "shutdown", None)
-	if callable(shutdown):
-		try:
-			shutdown()
-		except Exception:
-			log.exception("The engine did not shut down")
+	try:
+		vbufEngine.shutdown()
+	except Exception:
+		log.exception("The engine did not shut down")
 	if thread is not None and thread is not threading.current_thread():
 		thread.join(timeout=joinTimeout)
 		if thread.is_alive():
@@ -171,7 +160,7 @@ def _release(stream, *, onMainThread: bool = False) -> None:
 	"""Free stream and the storage built from it, which holds the old fields once update took the
 	new. On the main thread that storage is left to the update thread, as freeing a whole document
 	takes as long as building one."""
-	replacement = getattr(stream, "replacement", None)
+	replacement = stream.replacement
 	stream.replacement = None
 	try:
 		stream.free()
@@ -198,19 +187,19 @@ def _freeSpent() -> None:
 			log.exception("Could not free spent virtual buffer storage")
 
 
-def _drainReady(stop: threading.Event | None) -> bool:
+def _drainReady(stop: threading.Event) -> bool:
 	"""Apply all held batches promoted to _ready by register(), in FIFO order.
 	Returns False if stop was set while draining."""
 	while True:
 		with _lock:
-			if stop is not None and stop.is_set():
+			if stop.is_set():
 				return False
 			if not _ready:
 				return True
 			ready = _ready[:]
 			_ready.clear()
 		for index, pending in enumerate(ready):
-			if stop is not None and stop.is_set():
+			if stop.is_set():
 				for leftover in ready[index:]:
 					if leftover.stream is not None:
 						try:
@@ -224,13 +213,13 @@ def _drainReady(stop: threading.Event | None) -> bool:
 				log.exception("An update from the engine could not be applied")
 
 
-def _run(nextBatch, stop: threading.Event) -> None:
+def _run(stop: threading.Event) -> None:
 	while not stop.is_set():
 		_freeSpent()
 		if not _drainReady(stop):
 			return
 		try:
-			batch = nextBatch(WAIT_MS)
+			batch = vbufEngine.next(WAIT_MS)
 		except Exception:
 			log.exception("The engine's updates stopped")
 			return
@@ -347,9 +336,6 @@ def _apply(batch, *, hold: bool = True, stop: threading.Event | None = None) -> 
 
 def _requestResync(busName: str, docPath: str) -> None:
 	"""Ask the engine for a full replacement stream when an incremental update batch did not apply."""
-	resync = getattr(vbufEngine, "resync", None)
-	if not callable(resync):
-		return
 	key = (busName, docPath)
 	now = time.monotonic()
 	with _lock:
@@ -360,7 +346,7 @@ def _requestResync(busName: str, docPath: str) -> None:
 			return
 		_lastResync[key] = now
 	try:
-		resync(busName, docPath)
+		vbufEngine.resync(busName, docPath)
 	except Exception:
 		log.exception("Could not request virtual buffer resync")
 
@@ -374,22 +360,14 @@ def _applyToBuffer(buffer: "AtSpiBuffer", batch) -> None:
 			registered = _buffers.get((batch.busName, batch.docPath)) is buffer
 		if not registered:
 			return
-		if batch.stream is not None and buffer.VBufHandle:
-			applyUpdate = getattr(buffer, "applyUpdate", None)
-			if applyUpdate is not None:
-				applied = applyUpdate(batch.stream)
-			else:
-				applied = vbufLib.update(buffer.VBufHandle, batch.stream)
-			if not applied:
-				log.debugWarning(
-					f"Update for {batch.busName} {batch.docPath} not wholly applied: "
-					f"{vbufEngine.infoForLog(batch.info)}",
-				)
-				if "resync" not in batch.events:
-					_requestResync(batch.busName, batch.docPath)
+		if batch.stream is not None and buffer.VBufHandle and not buffer.applyUpdate(batch.stream):
+			log.debugWarning(
+				f"Update for {batch.busName} {batch.docPath} not wholly applied: "
+				f"{vbufEngine.infoForLog(batch.info)}",
+			)
+			if "resync" not in batch.events:
+				_requestResync(batch.busName, batch.docPath)
 	finally:
 		if batch.stream is not None:
 			_release(batch.stream, onMainThread=True)
-	onEngineEvents = getattr(buffer, "onEngineEvents", None)
-	if onEngineEvents is not None:
-		onEngineEvents(batch.events, batch.info)
+	buffer.onEngineEvents(batch.events, batch.info)

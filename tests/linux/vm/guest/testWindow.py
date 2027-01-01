@@ -1,6 +1,6 @@
 """A GTK 3 window for Linda to read in the guest, which records every key that reaches it.
 
-	testWindow.py OUT [TITLE [grab]]
+	testWindow.py OUT [TITLE [grab|pointer]]
 
 The window has a menu bar (File with Open and Quit, Help with About) and a text field named Name,
 which has the focus once the window is shown. Every key event GDK hands the program, for any of its
@@ -9,6 +9,7 @@ uses, with "t" when GDK handed it over, "serverTime" the X server's time of the 
 "menu" for a menu's, and "keyval", GDK's name for the key. Records of kind "menu" say a menu was
 shown or hidden, and a first record of kind "ready" says the window is shown and its field focused.
 
+With pointer, use the whole screen and report pointer button transitions and normalized coordinates.
 With grab, the window then takes the keyboard for itself, as a password prompt or a screen locker
 does, and a record of kind "grab" says with what status; every key then comes to it, whichever
 window has the focus, until it ends.
@@ -35,7 +36,8 @@ def keyName(code: int) -> str:
 
 
 class Recorder:
-	def __init__(self, path: str) -> None:
+	def __init__(self, path: str, pointer: bool = False) -> None:
+		self.pointer = pointer
 		self._file = open(path, "a", buffering=1)  # noqa: SIM115
 
 	def __call__(self, kind: str, **fields: object) -> None:
@@ -62,6 +64,15 @@ class Recorder:
 				key=keyName(code),
 				keyval=Gdk.keyval_name(event.keyval),
 				value=1 if event.type == Gdk.EventType.KEY_PRESS else 0,
+			)
+		elif self.pointer and event.type in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+			_, x, y = event.get_coords()
+			self(
+				"button",
+				button=event.get_button()[1],
+				down=event.type == Gdk.EventType.BUTTON_PRESS,
+				x=x / event.window.get_width(),
+				y=y / event.window.get_height(),
 			)
 		Gtk.main_do_event(event)
 
@@ -113,13 +124,16 @@ def build(record: Recorder, title: str, grab: bool = False) -> Gtk.Window:
 		return False
 
 	handler = window.connect("focus-in-event", onFocusIn)
+	if record.pointer:
+		window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+		window.fullscreen()
 	window.show_all()
 	window.present()
 	return window
 
 
 def main() -> None:
-	record = Recorder(sys.argv[1])
+	record = Recorder(sys.argv[1], sys.argv[3:4] == ["pointer"])
 	Gdk.Event.handler_set(record.onEvent, None)
 	build(record, sys.argv[2] if len(sys.argv) > 2 else "Ground window", sys.argv[3:4] == ["grab"])
 	Gtk.main()

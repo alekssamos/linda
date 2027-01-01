@@ -88,14 +88,20 @@ def _openPage(
 		yield Session(desktop, nvda, browser, ownWindowManager)
 
 
-def stepSaying(session: Session, chord: str, fragment: str, timeout: float = STEP_BOUND) -> int:
-	"""Press chord and wait for something said that holds fragment; return the mark taken before the
-	key. For keys whose speech starts with where the caret came from: "out of table"."""
+def stepSaying(
+	session: Session,
+	chord: str,
+	fragment: str | tuple[str, ...],
+	timeout: float = STEP_BOUND,
+) -> int:
+	"""Press the chord and wait for one of the expected fragments in a spoken phrase. Return the mark
+	taken before the key. A phrase may begin with where the caret came from, such as "out of table"."""
 	desktop = session.desktop
 	mark = desktop.mark()
 	desktop.press(chord)
 	deadline = time.monotonic() + timeout
-	while not any(fragment in text for text in desktop.spokenSince(mark)):
+	fragments = (fragment,) if isinstance(fragment, str) else fragment
+	while not any(part in text for text in desktop.spokenSince(mark) for part in fragments):
 		assert time.monotonic() < deadline, (
 			f"NVDA did not say {fragment!r} within {timeout} s; it spoke {desktop.spokenSince(mark)}"
 		)
@@ -495,5 +501,6 @@ class TestSemantics:
 		step(semantics, "alt+y", "Filter by: edit Alt plus Y blank")
 		desktop.typeText("two")
 		time.sleep(SETTLE)
-		stepSaying(semantics, "Shift+Tab", "Page two 1 of 1 level 1")
-		stepSaying(semantics, "Return", "Page two link")
+		stepSaying(semantics, "Shift+Tab", "Page two; same page 1 of 1 level 1")
+		# Firefox may mark the link visited before announcing the activation.
+		stepSaying(semantics, "Return", ("Page two same page link", "Page two visited same page link"))

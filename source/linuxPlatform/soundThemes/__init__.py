@@ -15,7 +15,6 @@ audio tests) never pull in GTK. The settings UI lives in ``linuxPlatform.soundTh
 
 from __future__ import annotations
 
-import builtins
 import contextlib
 import json
 import os
@@ -43,11 +42,6 @@ OVERRIDE_FILE_PREFIX = "file:"
 USER_THEMES_SUBDIR = "soundThemes"
 
 
-def _tr(text: str) -> str:
-	translate = getattr(builtins, "_", None)
-	return translate(text) if callable(translate) else text
-
-
 @dataclass(frozen=True)
 class SoundEvent:
 	"""One built-in wave sound event that a theme or per-sound setting can customize."""
@@ -67,97 +61,97 @@ SOUND_EVENTS: tuple[SoundEvent, ...] = (
 		"start",
 		"start.wav",
 		# Translators: Name of the startup sound in Sound Themes settings.
-		lambda: _tr("Startup"),
+		lambda: _("Startup"),
 	),
 	SoundEvent(
 		"exit",
 		"exit.wav",
 		# Translators: Name of the exit sound in Sound Themes settings.
-		lambda: _tr("Exit"),
+		lambda: _("Exit"),
 	),
 	SoundEvent(
 		"error",
 		"error.wav",
 		# Translators: Name of the error sound in Sound Themes settings.
-		lambda: _tr("Error"),
+		lambda: _("Error"),
 	),
 	SoundEvent(
 		"browseMode",
 		"browseMode.wav",
 		# Translators: Name of the browse mode sound in Sound Themes settings.
-		lambda: _tr("Browse mode"),
+		lambda: _("Browse mode"),
 	),
 	SoundEvent(
 		"focusMode",
 		"focusMode.wav",
 		# Translators: Name of the focus mode sound in Sound Themes settings.
-		lambda: _tr("Focus mode"),
+		lambda: _("Focus mode"),
 	),
 	SoundEvent(
 		"textError",
 		"textError.wav",
 		# Translators: Name of the spelling and grammar error sound in Sound Themes settings.
-		lambda: _tr("Spelling and grammar error"),
+		lambda: _("Spelling and grammar error"),
 	),
 	SoundEvent(
 		"suggestionsOpened",
 		"suggestionsOpened.wav",
 		# Translators: Name of the auto-suggestions opened sound in Sound Themes settings.
-		lambda: _tr("Auto-suggestions opened"),
+		lambda: _("Auto-suggestions opened"),
 	),
 	SoundEvent(
 		"suggestionsClosed",
 		"suggestionsClosed.wav",
 		# Translators: Name of the auto-suggestions closed sound in Sound Themes settings.
-		lambda: _tr("Auto-suggestions closed"),
+		lambda: _("Auto-suggestions closed"),
 	),
 	SoundEvent(
 		"screenCurtainOn",
 		"screenCurtainOn.wav",
 		# Translators: Name of the Screen Curtain enabled sound in Sound Themes settings.
-		lambda: _tr("Screen Curtain on"),
+		lambda: _("Screen Curtain on"),
 	),
 	SoundEvent(
 		"screenCurtainOff",
 		"screenCurtainOff.wav",
 		# Translators: Name of the Screen Curtain disabled sound in Sound Themes settings.
-		lambda: _tr("Screen Curtain off"),
+		lambda: _("Screen Curtain off"),
 	),
 	SoundEvent(
 		"connected",
 		"connected.wav",
 		# Translators: Name of the Remote Access connected sound in Sound Themes settings.
-		lambda: _tr("Remote Access connected"),
+		lambda: _("Remote Access connected"),
 	),
 	SoundEvent(
 		"disconnected",
 		"disconnected.wav",
 		# Translators: Name of the Remote Access disconnected sound in Sound Themes settings.
-		lambda: _tr("Remote Access disconnected"),
+		lambda: _("Remote Access disconnected"),
 	),
 	SoundEvent(
 		"controlling",
 		"controlling.wav",
 		# Translators: Name of the Remote Access controlling sound in Sound Themes settings.
-		lambda: _tr("Remote Access controlling"),
+		lambda: _("Remote Access controlling"),
 	),
 	SoundEvent(
 		"controlled",
 		"controlled.wav",
 		# Translators: Name of the Remote Access controlled sound in Sound Themes settings.
-		lambda: _tr("Remote Access controlled"),
+		lambda: _("Remote Access controlled"),
 	),
 	SoundEvent(
 		"clipboardPush",
 		"clipboardPush.wav",
 		# Translators: Name of the Remote Access clipboard sent sound in Sound Themes settings.
-		lambda: _tr("Remote Access clipboard sent"),
+		lambda: _("Remote Access clipboard sent"),
 	),
 	SoundEvent(
 		"clipboardReceive",
 		"clipboardReceive.wav",
 		# Translators: Name of the Remote Access clipboard received sound in Sound Themes settings.
-		lambda: _tr("Remote Access clipboard received"),
+		lambda: _("Remote Access clipboard received"),
 	),
 )
 
@@ -209,22 +203,24 @@ def _loadUserTheme(themeId: str, directory: str) -> SoundTheme:
 	name = themeId
 	fallback: str | None = LEGACY_THEME
 	manifestPath = os.path.join(directory, "theme.json")
-	if os.path.isfile(manifestPath):
-		try:
-			with open(manifestPath, encoding="utf-8") as f:
-				data = json.load(f)
-			if isinstance(data, dict):
-				manifestName = data.get("name")
-				if isinstance(manifestName, str) and manifestName.strip():
-					name = manifestName.strip()
-				if "fallback" in data:
-					manifestFallback = data["fallback"]
-					if manifestFallback is None or isinstance(manifestFallback, str):
-						fallback = manifestFallback
-		except Exception:  # noqa: BLE001
-			from logHandler import log
+	try:
+		with open(manifestPath, encoding="utf-8") as f:
+			data = json.load(f)
+		if isinstance(data, dict):
+			manifestName = data.get("name")
+			if isinstance(manifestName, str) and manifestName.strip():
+				name = manifestName.strip()
+			if "fallback" in data:
+				manifestFallback = data["fallback"]
+				if manifestFallback is None or isinstance(manifestFallback, str):
+					fallback = manifestFallback
+	except FileNotFoundError:
+		# A theme needs no manifest.
+		pass
+	except Exception:  # noqa: BLE001
+		from logHandler import log
 
-			log.debugWarning(f"Could not read sound theme manifest {manifestPath!r}", exc_info=True)
+		log.debugWarning(f"Could not read sound theme manifest {manifestPath!r}", exc_info=True)
 	return SoundTheme(id=themeId, name=name, directory=directory, fallback=fallback, builtIn=False)
 
 
@@ -234,7 +230,7 @@ def availableThemes() -> list[SoundTheme]:
 		SoundTheme(
 			id=DEFAULT_THEME,
 			# Translators: Display name of the default Onj sound theme.
-			name=_tr("Onj"),
+			name=_("Onj"),
 			directory=os.path.join(builtInThemesDir(), DEFAULT_THEME),
 			fallback=LEGACY_THEME,
 			builtIn=True,
@@ -242,23 +238,22 @@ def availableThemes() -> list[SoundTheme]:
 		SoundTheme(
 			id=LEGACY_THEME,
 			# Translators: Display name of the legacy (classic) sound theme.
-			name=_tr("Legacy"),
+			name=_("Legacy"),
 			directory=appWavesDir(),
 			fallback=None,
 			builtIn=True,
 		),
 	]
 	builtInIds = {theme.id for theme in themes}
-	userDir = userThemesDir()
-	if os.path.isdir(userDir):
-		try:
-			entries = sorted(os.scandir(userDir), key=lambda e: e.name.casefold())
-		except OSError:
-			entries = []
-		for entry in entries:
-			if entry.name.startswith(".") or entry.name in builtInIds or not entry.is_dir():
-				continue
-			themes.append(_loadUserTheme(entry.name, entry.path))
+	try:
+		entries = sorted(os.scandir(userThemesDir()), key=lambda e: e.name.casefold())
+	except OSError:
+		# Most users have added no theme.
+		return themes
+	for entry in entries:
+		if entry.name.startswith(".") or entry.name in builtInIds or not entry.is_dir():
+			continue
+		themes.append(_loadUserTheme(entry.name, entry.path))
 	return themes
 
 
@@ -267,8 +262,6 @@ def findWaveInDirectory(directory: str, fileName: str) -> str | None:
 	exact = os.path.join(directory, fileName)
 	if os.path.isfile(exact):
 		return exact
-	if not os.path.isdir(directory):
-		return None
 	target = fileName.casefold()
 	try:
 		for entry in os.scandir(directory):
@@ -284,10 +277,9 @@ def activeThemeId() -> str:
 	with contextlib.suppress(ImportError, KeyError, AttributeError, TypeError):
 		import config
 
-		if config.conf is not None:
-			theme = config.conf["soundThemes"]["theme"]
-			if isinstance(theme, str) and theme:
-				return theme
+		theme = config.conf["soundThemes"]["theme"]
+		if isinstance(theme, str) and theme:
+			return theme
 	return DEFAULT_THEME
 
 
@@ -296,12 +288,9 @@ def soundOverride(soundId: str) -> str:
 	with contextlib.suppress(ImportError, KeyError, AttributeError, TypeError):
 		import config
 
-		if config.conf is not None:
-			sounds = config.conf["soundThemes"]["sounds"]
-			if soundId in sounds:
-				value = sounds[soundId]
-				if isinstance(value, str) and value:
-					return value
+		value = config.conf["soundThemes"]["sounds"][soundId]
+		if isinstance(value, str) and value:
+			return value
 	return OVERRIDE_THEME
 
 

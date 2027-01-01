@@ -515,7 +515,7 @@ class KeyboardInputGesture(inputCore.InputGesture):
 	def _get_character(self) -> str | None:
 		"""Get the character this key combination would produce."""
 		# The key source worked out what the key typed as it arrived, in the state it arrived in.
-		event = getattr(self, "_linuxKeyEvent", None)
+		event = self._linuxKeyEvent
 		return event.text if event is not None and event.typing else None
 
 	def _get_inputHelpCharacter(self) -> str | None:
@@ -623,7 +623,7 @@ class KeyboardInputGesture(inputCore.InputGesture):
 		super().executeScript(script)
 
 	def send(self):
-		event = getattr(self, "_linuxKeyEvent", None)
+		event = self._linuxKeyEvent
 		if event is not None and event.reachedApplication:
 			# The application received the key when NVDA did; sending it would give it twice.
 			return

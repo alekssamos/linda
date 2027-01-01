@@ -12,7 +12,6 @@ This module intentionally avoids importing wx so it can run in non-GUI callers a
 
 from __future__ import annotations
 
-import builtins
 import contextlib
 from typing import Any
 
@@ -103,27 +102,12 @@ DEFAULT_SIZE_UNIT = "alternative"
 DEFAULT_TEMP_UNIT = "celsius"
 
 
-def tr(text: str) -> str:
-	"""Translate ``text`` through NVDA's gettext builtin when installed."""
-	translate = getattr(builtins, "_", None)
-	return translate(text) if callable(translate) else text
-
-
-def ntr(singular: str, plural: str, count: int) -> str:
-	"""Plural-aware translation through NVDA's ngettext builtin when installed."""
-	translate = getattr(builtins, "ngettext", None)
-	if callable(translate):
-		return translate(singular, plural, count)
-	return singular if count == 1 else plural
-
-
 def getConfigValue(key: str, default: Any) -> Any:
 	"""Read a value from ``config.conf['resourceMonitor']`` if configuration is initialized."""
 	with contextlib.suppress(ImportError, KeyError, AttributeError, TypeError):
 		import config
 
-		if config.conf is not None:
-			return config.conf["resourceMonitor"][key]
+		return config.conf["resourceMonitor"][key]
 	return default
 
 
@@ -168,9 +152,9 @@ def formatTemperature(celsius: float, unit: str | None = None) -> str:
 	if unit == "fahrenheit":
 		value = celsius * 9.0 / 5.0 + 32.0
 		# Translators: Fahrenheit temperature unit appended to a temperature reading.
-		return tr("{value} degrees Fahrenheit").format(value=trimZero(round(value, 1)))
+		return _("{value} degrees Fahrenheit").format(value=trimZero(round(value, 1)))
 	# Translators: Celsius temperature unit appended to a temperature reading.
-	return tr("{value} degrees Celsius").format(value=trimZero(round(celsius, 1)))
+	return _("{value} degrees Celsius").format(value=trimZero(round(celsius, 1)))
 
 
 def formatUptime(totalSeconds: float) -> str:
@@ -182,14 +166,14 @@ def formatUptime(totalSeconds: float) -> str:
 	parts: list[str] = []
 	if days:
 		# Translators: System uptime in days.
-		parts.append(ntr("{days:d} day", "{days:d} days", days).format(days=days))
+		parts.append(ngettext("{days:d} day", "{days:d} days", days).format(days=days))
 	if hours:
 		# Translators: System uptime in hours.
-		parts.append(ntr("{hours:d} hour", "{hours:d} hours", hours).format(hours=hours))
+		parts.append(ngettext("{hours:d} hour", "{hours:d} hours", hours).format(hours=hours))
 	if minutes:
 		# Translators: System uptime in minutes.
-		parts.append(ntr("{minutes:d} minute", "{minutes:d} minutes", minutes).format(minutes=minutes))
+		parts.append(ngettext("{minutes:d} minute", "{minutes:d} minutes", minutes).format(minutes=minutes))
 	if seconds or not parts:
 		# Translators: System uptime in seconds.
-		parts.append(ntr("{seconds:d} second", "{seconds:d} seconds", seconds).format(seconds=seconds))
+		parts.append(ngettext("{seconds:d} second", "{seconds:d} seconds", seconds).format(seconds=seconds))
 	return ", ".join(parts)
