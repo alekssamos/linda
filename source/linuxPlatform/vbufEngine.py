@@ -66,12 +66,10 @@ def _load() -> ctypes.CDLL:
 			lib.bre_vbuf_next.argtypes = (ctypes.c_uint32, *out)
 			lib.bre_vbuf_unwatch.restype = None
 			lib.bre_vbuf_unwatch.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-			if hasattr(lib, "bre_vbuf_reconcile"):
-				lib.bre_vbuf_reconcile.restype = None
-				lib.bre_vbuf_reconcile.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-			if hasattr(lib, "bre_vbuf_resync"):
-				lib.bre_vbuf_resync.restype = None
-				lib.bre_vbuf_resync.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+			lib.bre_vbuf_reconcile.restype = None
+			lib.bre_vbuf_reconcile.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+			lib.bre_vbuf_resync.restype = None
+			lib.bre_vbuf_resync.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
 			lib.bre_vbuf_shutdown.restype = None
 			lib.bre_vbuf_shutdown.argtypes = ()
 			lib.bre_vbuf_free_stream.restype = None
@@ -84,6 +82,10 @@ def _load() -> ctypes.CDLL:
 			lib.bre_vbuf_named_path.argtypes = (ctypes.c_int32,)
 			_lib = lib
 	return _lib
+
+
+class DocumentGone(RuntimeError):
+	"""The document closed, or stopped being watched, before it was rendered."""
 
 
 class Stream:
@@ -154,6 +156,7 @@ def render(
 	:param progressive: For a large document, return the top first, with info["complete"] False; the
 		rest comes from next as a batch on the whole document with the event "complete".
 	:param reuse: Let updates keep children that did not change as R operations.
+	:raise DocumentGone: The document closed before it was rendered.
 	:raise RuntimeError: The engine could not render the document.
 	"""
 	lib = _load()
@@ -172,7 +175,10 @@ def render(
 	)
 	details = _takeInfo(info)
 	if not ok or not pointer.value:
-		raise RuntimeError(f"the engine could not render {busName} {docPath}: {details.get('error')}")
+		error = details.get("error")
+		# The engine stops watching a document that closes while it is being rendered.
+		failure = DocumentGone if error in ("gone", "unwatched") else RuntimeError
+		raise failure(f"the engine could not render {busName} {docPath}: {error}")
 	return Rendered(Stream(pointer.value, length.value), details)
 
 
@@ -259,18 +265,14 @@ def reconcile(busName: str, docPath: str) -> None:
 	"""Schedule a fast structural reconciliation check on a watched Chromium/Electron document."""
 	if _lib is None:
 		return
-	fn = getattr(_lib, "bre_vbuf_reconcile", None)
-	if fn is not None:
-		fn(busName.encode(), docPath.encode())
+	_lib.bre_vbuf_reconcile(busName.encode(), docPath.encode())
 
 
 def resync(busName: str, docPath: str) -> None:
 	"""Request a full re-walk replacement for a watched document after an unapplied update batch."""
 	if _lib is None:
 		return
-	fn = getattr(_lib, "bre_vbuf_resync", None)
-	if fn is not None:
-		fn(busName.encode(), docPath.encode())
+	_lib.bre_vbuf_resync(busName.encode(), docPath.encode())
 
 
 def shutdown() -> None:

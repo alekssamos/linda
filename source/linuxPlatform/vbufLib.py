@@ -137,7 +137,7 @@ def update(handle: int, stream: "Stream") -> bool:
 	:return: Whether everything was applied. A malformed batch changes nothing; a batch that names a
 		field the buffer no longer has applies the rest.
 	"""
-	replacement = getattr(stream, "replacement", None)
+	replacement = stream.replacement
 	if replacement is not None and lib().VBufLinux_adopt(handle, *replacement):
 		return True
 	return bool(lib().VBufLinux_update(handle, stream.pointer, stream.length))
@@ -199,7 +199,7 @@ def place(handle: int, where: tuple[int, int, int]) -> int | None:
 
 def VBuf_destroyBuffer(handleRef) -> None:
 	"""Upstream passes byref() of the buffer handle, and expects it cleared."""
-	handle = handleRef._obj if hasattr(handleRef, "_obj") else handleRef.contents
+	handle = handleRef._obj
 	if handle.value:
 		lib().VBufLinux_destroy(handle.value)
 	handle.value = None

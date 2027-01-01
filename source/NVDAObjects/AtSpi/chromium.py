@@ -776,8 +776,8 @@ def _editorHolding(obj) -> ChromiumRichTextEditor | None:
 	focus = api.getFocusObject()
 	if not isinstance(focus, ChromiumRichTextEditor) or obj is focus:
 		return None
-	node = getattr(obj, "node", None)
-	if not isinstance(node, Node) or node.busName != focus.node.busName:
+	node = obj.node
+	if node.busName != focus.node.busName:
 		return None
 	try:
 		for _ in range(INSIDE_DEPTH):

@@ -463,7 +463,8 @@ class _Player:
 				# has the id and has filed its callback under it.
 				feedId = self._nextFeedId
 				self._nextFeedId += 1
-				_storeFeedId(idOut, feedId)
+				# nvwave passes byref(c_uint()).
+				idOut._obj.value = feedId
 				self._feedEnds.append((feedId, self._sentFrames))
 
 	def stop(self) -> None:
@@ -591,12 +592,6 @@ class _Player:
 					stream.close()
 		finally:
 			self._lock.release()
-
-
-def _storeFeedId(idOut: Any, feedId: int) -> None:
-	# nvwave passes byref(c_uint()); a pointer() would do as well.
-	target = idOut._obj if hasattr(idOut, "_obj") else idOut.contents
-	target.value = feedId
 
 
 # No lock guards this: wasPlay_destroy runs from WavePlayer.__del__, so from wherever the collector

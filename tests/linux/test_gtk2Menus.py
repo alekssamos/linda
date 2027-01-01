@@ -41,6 +41,9 @@ GAIL = """
 
 
 	class Client:
+		def processID(self, n):
+			return 0
+
 		def parent(self, n):
 			return parents[n.key]
 

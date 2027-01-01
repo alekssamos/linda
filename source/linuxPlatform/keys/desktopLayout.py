@@ -31,7 +31,7 @@ from .keydClient import LOCK_NUM
 
 #: Modules tried before the desktop's own feed, first first: the compositor's own keymap, sway's IPC
 #: and gamescope's Xwayland.
-OPTIONAL_MODULES = ("waylandKeymap", "swayLayout", "gamescopeLayout")
+OPTIONAL_MODULES = ("waylandKeymap", "swayLayout", "niriLayout", "gamescopeLayout")
 #: Seconds start waits for the desktop's first answer before it gives the environment's.
 START_TIMEOUT = 3.0
 #: Seconds stop waits for the feed's thread to end.

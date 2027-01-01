@@ -146,6 +146,7 @@ class MainFrame(wx.Frame):
 		super().__init__(None, wx.ID_ANY, buildVersion.name, size=(1, 1), style=style)
 		self.Bind(wx.EVT_CLOSE, self.onExitCommand)
 		self.sysTrayIcon = SysTrayIcon(self)
+		self._showGuiPending = False
 		#: The focus before the last popup or C{None} if unknown.
 		#: This is only valid before L{prePopup} is called,
 		#: so it should be used as early as possible in any popup that needs it.
@@ -184,8 +185,18 @@ class MainFrame(wx.Frame):
 		wineArbitrator.onOwnGuiPopupClosed()
 
 	def showGui(self):
+		# A held shortcut can repeat while the window waits for the keyboard.
+		if self._showGuiPending or _isNvdaMenuOpen:
+			return
+		self._showGuiPending = True
+
+		def openMenu():
+			self._showGuiPending = False
+			if not _isNvdaMenuOpen:
+				self.sysTrayIcon.onActivate(None)
+
 		# The menu takes the keyboard wherever it pops up.
-		ownGui.whenNvdaKeysReleased(lambda: self.sysTrayIcon.onActivate(None))
+		ownGui.whenNvdaKeysReleased(openMenu)
 
 	def onRevertToSavedConfigurationCommand(self, evt):
 		queueHandler.queueFunction(queueHandler.eventQueue, core.resetConfiguration)
@@ -738,6 +749,9 @@ def initialize():
 	wx.GetApp().SetTopWindow(mainFrame)
 	ownGui.initialize(wx.GetApp())
 	speakService.start()
+	from linuxPlatform import plasmaNotifications
+
+	plasmaNotifications.start()
 
 	# Set up GUI persistence
 	persistenceManager = wx.lib.agw.persist.PersistenceManager.Get()
@@ -748,6 +762,9 @@ def initialize():
 
 def terminate():
 	global mainFrame
+	from linuxPlatform import plasmaNotifications
+
+	plasmaNotifications.stop()
 	speakService.stop()
 	wx.lib.agw.persist.PersistenceManager.Free()
 	mainFrame = None

@@ -79,14 +79,14 @@ def _read(path: Path) -> Table | None:
 
 
 def discover(directory: str) -> Iterator[Table]:
-	if not directory or not os.path.isdir(directory):
+	if not directory:
 		return
 	try:
 		paths = sorted(Path(directory).iterdir())
 	except OSError:
 		return
 	for path in paths:
-		if path.suffix not in (".ctb", ".utb", ".tbl") or not path.is_file():
+		if path.suffix not in (".ctb", ".utb", ".tbl"):
 			continue
 		try:
 			table = _read(path)

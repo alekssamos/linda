@@ -5219,6 +5219,50 @@ class GlobalCommands(ScriptableObject):
 		api.copyToClip(lastSpeechText, notify=True)
 
 	@script(
+		description=_("Opens the desktop notification history."),
+		category=_("Notification History"),
+		gesture="kb:NVDA+control+shift+n",
+		speakOnDemand=True,
+	)
+	def script_notificationHistory(self, gesture: "inputCore.InputGesture") -> None:
+		from gui import notificationHistory
+
+		wx.CallAfter(notificationHistory.show)
+
+	@script(
+		description=_("Reports the previous desktop notification."),
+		category=_("Notification History"),
+		gesture="kb:NVDA+alt+leftArrow",
+		speakOnDemand=True,
+	)
+	def script_previousNotification(self, gesture: "inputCore.InputGesture") -> None:
+		import notificationHistory
+
+		notificationHistory.presentPrevious()
+
+	@script(
+		description=_("Reports the next desktop notification."),
+		category=_("Notification History"),
+		gesture="kb:NVDA+alt+rightArrow",
+		speakOnDemand=True,
+	)
+	def script_nextNotification(self, gesture: "inputCore.InputGesture") -> None:
+		import notificationHistory
+
+		notificationHistory.presentNext()
+
+	@script(
+		description=_("Reports the latest desktop notification."),
+		category=_("Notification History"),
+		gesture="kb:NVDA+alt+upArrow",
+		speakOnDemand=True,
+	)
+	def script_latestNotification(self, gesture: "inputCore.InputGesture") -> None:
+		import notificationHistory
+
+		notificationHistory.presentLatest()
+
+	@script(
 		description=_(
 			# Translators: Input help mode message for entering the Resource Monitor command layer.
 			"Enter the Resource Monitor command layer.",

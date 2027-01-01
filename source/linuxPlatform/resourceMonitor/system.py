@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from linuxPlatform.displayServer import sessionLabel
 
-from .formatting import formatPercent, formatSize, formatTemperature, formatUptime, tr
+from .formatting import formatPercent, formatSize, formatTemperature, formatUptime
 
 #: Virtual, pseudo, and container-plumbing filesystem types excluded from storage reports.
 PSEUDO_FSTYPES: frozenset[str] = frozenset(
@@ -348,8 +348,6 @@ def _readHwmonTemp(hwmonDir: str, preferredLabels: tuple[str, ...]) -> float | N
 
 
 def _readHwmonCpuTemp(hwmonRoot: str) -> float | None:
-	if not os.path.isdir(hwmonRoot):
-		return None
 	try:
 		hwmonDirs = sorted(os.listdir(hwmonRoot))
 	except OSError:
@@ -369,8 +367,6 @@ def _readHwmonCpuTemp(hwmonRoot: str) -> float | None:
 
 
 def _readThermalZoneCpuTemp(thermalRoot: str) -> float | None:
-	if not os.path.isdir(thermalRoot):
-		return None
 	try:
 		zones = sorted(os.listdir(thermalRoot))
 	except OSError:
@@ -413,23 +409,23 @@ def formatCpuReport(
 	avgText = formatPercent(sample.averagePercent)
 	if len(sample.perCorePercents) <= 1:
 		# Translators: Average CPU load on a single-core system.
-		headerParts = [tr("{avgLoad} CPU load").format(avgLoad=avgText)]
+		headerParts = [_("{avgLoad} CPU load").format(avgLoad=avgText)]
 	else:
 		# Translators: Average CPU load on a multi-core system.
-		headerParts = [tr("{avgLoad} average CPU load").format(avgLoad=avgText)]
+		headerParts = [_("{avgLoad} average CPU load").format(avgLoad=avgText)]
 	if temperatureCelsius is not None:
 		headerParts.append(formatTemperature(temperatureCelsius, tempUnit))
 	if loadAvg is not None:
 		# Translators: Linux 1-, 5-, and 15-minute load averages.
 		headerParts.append(
-			tr("load average {m1}, {m5}, {m15}").format(m1=loadAvg[0], m5=loadAvg[1], m15=loadAvg[2])
+			_("load average {m1}, {m5}, {m15}").format(m1=loadAvg[0], m5=loadAvg[1], m15=loadAvg[2])
 		)
 	header = ", ".join(headerParts) + "."
 	if len(sample.perCorePercents) <= 1:
 		return header
 	coreParts = [
 		# Translators: Load of an individual logical CPU core (example: Core 1: 50%).
-		tr("Core {coreNumber}: {corePercent}").format(
+		_("Core {coreNumber}: {corePercent}").format(
 			coreNumber=index,
 			corePercent=formatPercent(percent),
 		)
@@ -483,21 +479,21 @@ def readMemoryInfo(path: str = "/proc/meminfo") -> MemoryInfo:
 def formatMemoryReport(info: MemoryInfo, sizeStyle: str | None = None) -> str:
 	"""Format Linux physical RAM and swap usage."""
 	# Translators: Physical RAM usage (example: RAM: 6.40 GB of 16.00 GB used (40%).).
-	ramPart = tr("RAM: {used} of {total} used ({percent}).").format(
+	ramPart = _("RAM: {used} of {total} used ({percent}).").format(
 		used=formatSize(info.ramUsed, sizeStyle),
 		total=formatSize(info.ramTotal, sizeStyle),
 		percent=formatPercent(info.ramPercent),
 	)
 	if info.swapTotal > 0:
 		# Translators: Linux swap usage (example: Swap: 128.00 MB of 4.00 GB used (3.1%).).
-		swapPart = tr("Swap: {used} of {total} used ({percent}).").format(
+		swapPart = _("Swap: {used} of {total} used ({percent}).").format(
 			used=formatSize(info.swapUsed, sizeStyle),
 			total=formatSize(info.swapTotal, sizeStyle),
 			percent=formatPercent(info.swapPercent),
 		)
 	else:
 		# Translators: Reported when Linux has no swap space configured.
-		swapPart = tr("Swap: not configured.")
+		swapPart = _("Swap: not configured.")
 	return f"{ramPart} {swapPart}"
 
 
@@ -511,13 +507,13 @@ def formatSummaryReport(
 	cpuText = formatPercent(cpu.averagePercent)
 	if loadAvg is not None:
 		# Translators: Overall summary of resource usage on Linux.
-		return tr("{ramPercent} RAM used, CPU at {cpuPercent}, load average {load1}.").format(
+		return _("{ramPercent} RAM used, CPU at {cpuPercent}, load average {load1}.").format(
 			ramPercent=ramText,
 			cpuPercent=cpuText,
 			load1=loadAvg[0],
 		)
 	# Translators: Overall summary of resource usage when load average is unavailable.
-	return tr("{ramPercent} RAM used, CPU at {cpuPercent}.").format(
+	return _("{ramPercent} RAM used, CPU at {cpuPercent}.").format(
 		ramPercent=ramText,
 		cpuPercent=cpuText,
 	)
@@ -556,8 +552,7 @@ def parseMountInfo(path: str = "/proc/self/mountinfo") -> list[MountEntry]:
 def _baseBlockDeviceName(source: str) -> str | None:
 	if not source.startswith("/dev/"):
 		return None
-	resolved = os.path.realpath(source) if os.path.exists(source) else source
-	name = os.path.basename(resolved)
+	name = os.path.basename(os.path.realpath(source))
 	if not name:
 		return None
 	match = _NVME_OR_MMC_PART.match(name)
@@ -619,7 +614,7 @@ def _selectMounts(entries: Sequence[MountEntry]) -> list[MountEntry]:
 		if entry.mountPoint == "/" and not entry.source.startswith("/dev/"):
 			key = f"root:{entry.mountPoint}"
 		elif entry.source.startswith("/dev/"):
-			key = os.path.realpath(entry.source) if os.path.exists(entry.source) else entry.source
+			key = os.path.realpath(entry.source)
 		else:
 			key = f"{entry.fstype}:{entry.source}"
 		existing = localBySource.get(key)
@@ -733,21 +728,21 @@ def formatStorageReport(filesystems: Sequence[FilesystemUsage], sizeStyle: str |
 	"""Format Linux mounted filesystem usage for speech and clipboard."""
 	if not filesystems:
 		# Translators: Reported when no mounted storage filesystems could be inspected.
-		return tr("No storage information available.")
+		return _("No storage information available.")
 	parts: list[str] = []
 	for fs in filesystems:
 		if fs.kind == "network":
 			# Translators: Label describing a network filesystem type (example: nfs, network).
-			descriptor = tr("{fstype}, network").format(fstype=fs.fstype)
+			descriptor = _("{fstype}, network").format(fstype=fs.fstype)
 		elif fs.kind == "removable":
 			# Translators: Label describing a removable filesystem type (example: vfat, removable).
-			descriptor = tr("{fstype}, removable").format(fstype=fs.fstype)
+			descriptor = _("{fstype}, removable").format(fstype=fs.fstype)
 		else:
 			descriptor = fs.fstype
 		if not fs.available or fs.usedBytes is None or fs.totalBytes is None or fs.percent is None:
 			# Translators: Reported when a mounted network filesystem is currently unreachable.
 			parts.append(
-				tr("{mountPoint} ({descriptor}): not available.").format(
+				_("{mountPoint} ({descriptor}): not available.").format(
 					mountPoint=fs.mountPoint,
 					descriptor=descriptor,
 				)
@@ -756,7 +751,7 @@ def formatStorageReport(filesystems: Sequence[FilesystemUsage], sizeStyle: str |
 		# Translators: Shows mounted filesystem path, type, used and total space
 		# (example: / (ext4): 40.00 GB of 100.00 GB used (42.1%).).
 		parts.append(
-			tr("{mountPoint} ({descriptor}): {used} of {total} used ({percent}).").format(
+			_("{mountPoint} ({descriptor}): {used} of {total} used ({percent}).").format(
 				mountPoint=fs.mountPoint,
 				descriptor=descriptor,
 				used=formatSize(fs.usedBytes, sizeStyle),
@@ -770,8 +765,6 @@ def formatStorageReport(filesystems: Sequence[FilesystemUsage], sizeStyle: str |
 def readOsRelease(paths: Sequence[str] = ("/etc/os-release", "/usr/lib/os-release")) -> dict[str, str]:
 	"""Parse freedesktop ``os-release`` key-value pairs."""
 	for path in paths:
-		if not os.path.isfile(path):
-			continue
 		try:
 			with open(path, encoding="utf-8", errors="replace") as f:
 				lines = f.readlines()
@@ -805,7 +798,7 @@ def _formatDesktopSession(env: Mapping[str, str]) -> str | None:
 	displayServer = sessionLabel(env)
 	if desktop and displayServer:
 		# Translators: Linux desktop environment and display server (example: GNOME on Wayland).
-		return tr("{desktop} on {displayServer}").format(desktop=desktop, displayServer=displayServer)
+		return _("{desktop} on {displayServer}").format(desktop=desktop, displayServer=displayServer)
 	return desktop or displayServer or None
 
 
@@ -826,7 +819,7 @@ def getOsInfo(
 	if session:
 		# Translators: Linux OS info including distro, architecture, kernel, and desktop session
 		# (example: Ubuntu 24.04.2 LTS (x86_64), kernel 6.8.0-49-generic, GNOME on Wayland.).
-		return tr("{distro} ({arch}), kernel {kernel}, {session}.").format(
+		return _("{distro} ({arch}), kernel {kernel}, {session}.").format(
 			distro=distro,
 			arch=sysUname.machine,
 			kernel=sysUname.release,
@@ -834,7 +827,7 @@ def getOsInfo(
 		)
 	# Translators: Linux OS info without a graphical desktop session
 	# (example: Arch Linux (x86_64), kernel 6.12.9-arch1-1.).
-	return tr("{distro} ({arch}), kernel {kernel}.").format(
+	return _("{distro} ({arch}), kernel {kernel}.").format(
 		distro=distro,
 		arch=sysUname.machine,
 		kernel=sysUname.release,

@@ -42,6 +42,7 @@ portedAppModules: frozenset[str] = frozenset(
 		"mate_screensaver_dialog",
 		"wnck_applet",
 		"soffice",
+		"poedit",
 		"pidgin",
 		"konversation",
 		"telegram",
@@ -304,10 +305,7 @@ def _wineProcessInfo(processID: int | None):
 	mod = sys.modules.get("linuxPlatform.wine.manager")
 	if mod is None:
 		return None
-	info = mod.getWineProcessInfo(processID)
-	if info is not None and not getattr(info, "alive", True):
-		return None
-	return info
+	return mod.getWineProcessInfo(processID)
 
 
 def _isWineProcessAlive(processID: int | None) -> bool:

@@ -98,6 +98,7 @@ class LineSource:
 
 class TextObject:
 	isProtected = False
+	toolkit = "gtk"
 """
 
 #: For each line, the word AtspiTextInfo gives each offset and where moving by word from its start stops.

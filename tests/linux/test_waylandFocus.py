@@ -937,6 +937,9 @@ FRAME_AND_FIELD = """
 
 
 	class Client:
+		def processID(self, node):
+			return 0
+
 		def parent(self, node):
 			return parents[node.key]
 
@@ -1068,12 +1071,11 @@ def test_focusTriedBeforeItsWindowsActivation(tmp_path: Path, session: str) -> N
 	assert done.value == expected[session], done.value
 
 
-#: A notification of GNOME Shell's showing, as package SH saw one come from notify-send: its showing event
-#: first, then those of some twenty panels and labels in it and around it, in one batch.
+#: The shell shows a notification, followed by its panels and labels in the same event batch.
 SHELL_NOTIFICATION = (
 	SHELL_COMMON
 	+ """
-	shell = app(":1.10", "gnome-shell")
+	shell = app(":1.10", SHELL_NAME)
 	stage = node(":1.10", "/stage", shell, "active")
 	notification = node(":1.10", "/notification", stage)
 	roles = {notification.key: "notification"}
@@ -1096,7 +1098,7 @@ SHELL_NOTIFICATION = (
 			return roles[n.key]
 
 		def toolkit(self, n):
-			return "GAIL"
+			return TOOLKIT_NAME
 
 		def isHung(self, busName):
 			return False
@@ -1114,15 +1116,22 @@ SHELL_NOTIFICATION = (
 
 
 @pytest.mark.parametrize("session", ["x11", "wayland"])
-def test_shellNotificationIsAlerted(tmp_path: Path, session: str) -> None:
-	"""In a Wayland session a notification GNOME Shell shows is alerted, though more than
-	handler.MAX_EVENTS_PER_APPLICATION of the shell's events come after it; in an X session it is left
-	out with the rest past the limit, as on main. The GNOME guest case wlGnomeShell is where it is heard."""
-	code = SHELL_NOTIFICATION.replace("WAYLAND", str(session == "wayland"))
+@pytest.mark.parametrize(
+	("application", "toolkit"),
+	[("gnome-shell", "GAIL"), ("plasmashell", "Qt"), ("other-app", "Qt")],
+)
+def test_shellNotificationIsAlerted(tmp_path: Path, session: str, application: str, toolkit: str) -> None:
+	"""On Wayland, a shell notification survives the per-application limit even when its children
+	appear after it. Other applications and X11 keep the usual limit."""
+	code = (
+		SHELL_NOTIFICATION.replace("WAYLAND", str(session == "wayland"))
+		.replace("SHELL_NAME", repr(application))
+		.replace("TOOLKIT_NAME", repr(toolkit))
+	)
 	done = harness.runChild(tmp_path, code, prepare="config", timeout=120)
 	done.assertClean()
-	expected = {"x11": [], "wayland": [["alert", "/notification"]]}
-	assert done.value == expected[session], done.value
+	expected = [["alert", "/notification"]] if session == "wayland" and application != "other-app" else []
+	assert done.value == expected, done.value
 
 
 WAYLAND_POPUP_BUBBLE = (

@@ -147,12 +147,13 @@ The following results come mainly from NixOS virtual machines. A user also repor
 ### Across desktops
 
 * The tests covered starting Linda, using Insert and Caps Lock as modifiers, typing echo and Polish AltGr characters. They also checked that the keyboard was released when Linda froze, that restarting the service restored access and that the emergency chord worked. In the freeze tests, typing reached applications again after about three seconds.
+* When you switch the keyboard layout, Linda says its name. It says nothing on GNOME and Plasma, which show the layout themselves.
 * Mouse tracking, the mouse wheel commands, moving between the mouse and the navigator object, Screen Curtain and Visual Highlight are unavailable on Wayland. **Your screen remains visible even if you previously enabled Screen Curtain.**
 * You can click or lock the left and right buttons at the current pointer position when `linda-keyd` grants pointer support. A separate virtual pointer handles these requests. A keyboard-only client keeps its usual keyboard device. The service needs systemd 253 or newer to supply the second device descriptor with `OpenFile=`. With an older service or without that descriptor, Linda announces “Not available in this Wayland session” and keyboard handling continues.
 * Linda announces a click when the helper confirms that it sent both the press and release. A refused move cancels queued clicks. Changing sessions releases held buttons. Linda cannot track the physical pointer or detect a left-handed mouse configuration on Wayland.
 * The service leaves devices that combine a keyboard and a pointing device alone. Linda reports this and their keys go directly to applications.
 * If Orca is running too, you may hear speech twice and lose access to Orca's Insert commands.
-* We have limited information about COSMIC, Hyprland, niri, river, labwc and Steam's gamescope session. On an unrecognised desktop Linda uses the system keyboard layout, which may differ from the one configured in the desktop.
+* We have limited information about COSMIC, Hyprland, river, labwc and Steam's gamescope session. On an unrecognised desktop Linda uses the system keyboard layout, which may differ from the one configured in the desktop.
 
 ### GNOME
 
@@ -177,6 +178,13 @@ sway 1.12 testing included layout switching, Linda's dialogs and the clipboard.
 * After returning from a text console, the first key can go towards restoring focus. Keys typed during the first second can be lost.
 * Keyboard lock lights can go out when the service takes over. Linda may misreport Num Lock, and pressing Caps Lock can turn Num Lock off.
 * Linda doesn't see options such as `xkb_options` set in sway's configuration. Lockers including swaylock are untested.
+
+### niri
+
+Linda follows the keyboard layout niri says is in use, however you switch it. This was tested with niri 26.04 on Arch Linux.
+
+* niri doesn't let a new window take the keyboard from a full screen window. Linda asks niri for it for its own dialogs and menu. Other programs' windows, password prompts among them, can still open without it. Press Alt+Tab to reach them.
+* niri doesn't start a program that shows administrator password prompts. Start one from its configuration, such as MATE's or KDE's polkit agent.
 
 ## Test your session
 

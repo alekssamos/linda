@@ -53,6 +53,8 @@ EXECUTABLE_NAMES_TO_APP_MODS: dict[str, str] = {
 	"ssms": "devenv",
 	# LibreOffice on Linux runs as soffice.bin rather than soffice.exe
 	"soffice.bin": "soffice",
+	# Poedit on Debian and Ubuntu runs as poeditor.
+	"poeditor": "poedit",
 	# Various versions of Teamtalk.
 	"teamtalk3": "teamtalk4classic",
 	# App module for Windows 10/11 Modern Keyboard aka new touch keyboard panel

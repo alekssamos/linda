@@ -580,6 +580,69 @@ def test_aLayoutChangeReachesTheRouteAndTheKernelSource(tmp_path: Path):
 	assert value["broken"] == value["us"]
 
 
+LAYOUT_SWITCH_CHILD = r"""
+import languageHandler
+from linuxPlatform import displayServer
+from linuxPlatform.keys import desktopLayout, waylandEnvironment, waylandRoute
+
+
+class Feed:
+	def start(self, onChange):
+		self.onChange = onChange
+		return snapshot(0)
+
+	def stop(self):
+		pass
+
+
+def snapshot(group, layouts="us,ru"):
+	return desktopLayout.LayoutSnapshot(("evdev", "pc105", layouts, "", ""), group=group)
+
+
+def switched(*snapshots):
+	del said[:]
+	for one in snapshots:
+		feed.onChange(one)
+	time.sleep(0.3)
+	return list(said)
+
+
+feed = Feed()
+environment = waylandEnvironment.WaylandEnvironment(None, layoutFeed=feed)
+source = waylandRoute.WaylandRoute("auto", path, said.append, environment=environment)
+source.start(deliver)
+wait(lambda: source.isKernel, 10, "the route did not take the helper's keys")
+time.sleep(0.3)
+displayServer.compositor = lambda: "niri"
+languageHandler.getLanguage = lambda: "en_US"
+result = {
+	"niri": switched(snapshot(1), snapshot(0)),
+	"same": switched(snapshot(0)._replace(repeat=(True, 0.5, 0.05))),
+	# The settings changed, or the compositor's keymap came late: nothing was switched.
+	"configured": switched(snapshot(1, "de,pl")),
+}
+switched(snapshot(0))
+languageHandler.getLanguage = lambda: "ru"
+result["inRussian"] = switched(snapshot(1))
+for name in ("gnome", "kde"):
+	displayServer.compositor = lambda name=name: name
+	result[name] = switched(snapshot(0), snapshot(1))
+source.stop()
+"""
+
+
+def test_theLayoutSwitchedToIsSaidWhereTheDesktopShowsNothing(tmp_path: Path):
+	value = runRouteChild(tmp_path, LAYOUT_SWITCH_CHILD, standIn={}, env={"LANG": "C.UTF-8"})
+	assert value == {
+		"niri": ["Russian", "English (US)"],
+		"same": [],
+		"configured": [],
+		"inRussian": ["Русская"],
+		"gnome": [],
+		"kde": [],
+	}
+
+
 KEEPER_CHILD = r"""
 from gi.repository import GLib
 from linuxPlatform.keys import waylandEnvironment

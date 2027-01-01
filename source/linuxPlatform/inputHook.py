@@ -16,9 +16,13 @@ import string
 import threading
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from linuxPlatform import NoLinuxImplementation, keys
-from linuxPlatform.keys import CaptureMode, GestureKey, KeyEvent, KeySource, keyMap
+from linuxPlatform.keys import CaptureMode, GestureKey, KeyEvent, keyMap
+
+if TYPE_CHECKING:
+	from linuxPlatform.keys.route import RoutedKeySource
 
 _refCount = 0
 
@@ -51,7 +55,7 @@ WATCH_INTERVAL = 0.05
 #: and NVDA both, as every other key does.
 BROWSE_KEYS_VARIABLE = "LINDA_BROWSE_KEYS"
 
-_source: KeySource | None = None
+_source: "RoutedKeySource | None" = None
 #: Whether NVDA has said it cannot send keys to the programs, which it says once.
 _saidCannotSend = False
 _delivering = threading.local()
@@ -181,21 +185,20 @@ def _announce(message: str) -> None:
 
 def canTakeKeyboardBack() -> bool:
 	"""Whether the current key source can take the keyboard back."""
-	return getattr(_source, "takeBack", None) is not None
+	return _source is not None
 
 
 def takeKeyboardBack() -> None:
 	"""Take keys from the kernel again after the emergency chord let them go, saying how it went."""
-	takeBack = getattr(_source, "takeBack", None)
-	if takeBack is None:
+	if _source is None:
 		# Translators: Said on Linux when the user asks NVDA to take the keyboard back, and NVDA reads no
 		# keys at all, as when there is no X display.
 		_announce(_("NVDA reads no keyboard here"))
 		return
-	takeBack()
+	_source.takeBack()
 
 
-def _watch(source: KeySource) -> None:
+def _watch(source: "RoutedKeySource") -> None:
 	"""Keep the keys the source takes in step with the configuration, which the settings dialog, the
 	welcome dialog and profile switches all change, hold the keyboard while input help is on, so
 	that the keys it describes do nothing, and capture a document's keys while the focus is in one.
@@ -226,8 +229,7 @@ def _watch(source: KeySource) -> None:
 				source.setConsumed(wanted, numpadReview=True)
 				nvdaKeys = wanted
 			if (wantedRoute := config.conf["keyboard"]["keyRoute"]) != route:
-				if (setRoute := getattr(source, "setRoute", None)) is not None:
-					setRoute(wantedRoute)
+				source.setRoute(wantedRoute)
 				route = wantedRoute
 			from . import controllerInterrupt
 
@@ -250,12 +252,11 @@ def _watch(source: KeySource) -> None:
 			keptKeys = (
 				_keptByFocus(focus) if (_captureBound and not watchdog.isAttemptingRecovery) else frozenset()
 			)
-			setBound = getattr(source, "setBoundKeys", None)
 			wantedBound = (_bound[1] if _captureBound else frozenset()) | keptKeys | layerKeys
-			if wantedBound != bound and setBound is not None:
+			if wantedBound != bound:
 				# Kept apart from a document's keys, whose grabs stay with its window while the focus is
 				# away: these follow the focus to every window.
-				setBound(wantedBound)
+				source.setBoundKeys(wantedBound)
 				bound = wantedBound
 			capture = "off" if watchdog.isAttemptingRecovery else captureModeFor(focus)
 			# A list's item binds nothing beyond the keys that type characters: only a document has
@@ -263,16 +264,11 @@ def _watch(source: KeySource) -> None:
 			if capture in ("browse", "focus"):
 				try:
 					interceptor = focus.treeInterceptor
-					extra = _bound[1] if setBound is not None else (_bound[1] | layerKeys)
-					signature = (
-						_gestureSignature(interceptor),
-						_bound[0],
-						() if setBound is not None else _layerBound[0],
-					)
+					signature = (_gestureSignature(interceptor), _bound[0])
 					if gestures is None or gestures[0] != signature:
 						own = _gesturesFor(interceptor)
 						# Global plugins answer before the document does, in either of its modes.
-						gestures = (signature, own[0] | extra, own[1] | extra)
+						gestures = (signature, own[0] | _bound[1], own[1] | _bound[1])
 						source.setCaptureGestures(gestures[1], gestures[2])
 				# This thread must go on whatever a focus going away or an add-on's gesture map raises: it
 				# lets the keyboard go during recovery. The keys captured anyway are browse mode's own.
@@ -281,8 +277,7 @@ def _watch(source: KeySource) -> None:
 			# Asked again while capturing, as the source lets its grabs go when the focus leaves the window
 			# they are on, and takes them again only once asked.
 			if capture != captured or capture != "off":
-				if setExternal := getattr(source, "setExternalForeground", None):
-					setExternal(_externalForegroundProcess(focus) if capture != "off" else None)
+				source.setExternalForeground(_externalForegroundProcess(focus) if capture != "off" else None)
 				source.setCapture(capture, _processOf(focus) if capture != "off" else None)
 				captured = capture
 		# Nothing else holds the keyboard for input help or lets it go during recovery: a look that
@@ -301,8 +296,8 @@ def _watch(source: KeySource) -> None:
 		_holding = False
 	if captured != "off":
 		source.setCapture("off")
-	if bound and (setBound := getattr(source, "setBoundKeys", None)):
-		setBound(frozenset())
+	if bound:
+		source.setBoundKeys(frozenset())
 
 
 def captureModeFor(focus) -> CaptureMode:
@@ -314,7 +309,7 @@ def captureModeFor(focus) -> CaptureMode:
 	so asking for it calls nothing in the application, and whether the focus is such an item is a fact
 	of its class.
 	"""
-	if os.environ.get(BROWSE_KEYS_VARIABLE, "") == "off" or focus is None:
+	if os.environ.get(BROWSE_KEYS_VARIABLE, "") == "off":
 		return "off"
 	import browseMode
 
@@ -372,14 +367,18 @@ def hasKeySource() -> bool:
 
 def pointerSource():
 	"""The Wayland route's current kernel source, if it has a separate pointer."""
-	getSource = getattr(_source, "pointerSource", None)
-	return getSource() if getSource is not None else None
+	return _source.pointerSource() if _source is not None else None
 
 
 def holdsKeyboard() -> bool:
 	"""Whether NVDA holds the keyboard now, for input help or for another computer: the window that had
 	the keyboard says it is inactive until NVDA lets go."""
 	return _holding
+
+
+def holdsNvdaChord() -> bool:
+	"""Whether the input source still has an X grab kept for an NVDA chord."""
+	return getattr(_source, "holdsNvdaChord", False)
 
 
 def _onBrowseModeStateChange() -> None:
@@ -393,17 +392,11 @@ def notifyCaptureChanged() -> None:
 
 def _externalForegroundProcess(focus) -> int | None:
 	"""Return the host process ID if focus is an active Wine foreground window (no AT-SPI window events)."""
-	try:
-		from NVDAObjects.Wine import WineObject
-	except Exception:  # noqa: BLE001
-		return None
-	if not isinstance(focus, WineObject):
-		return None
-	try:
-		from linuxPlatform.wine import arbitrator
-	except Exception:  # noqa: BLE001
-		return None
-	if not arbitrator.isWineForeground():
+	from NVDAObjects.Wine import WineObject
+
+	from linuxPlatform.wine import arbitrator
+
+	if not isinstance(focus, WineObject) or not arbitrator.isWineForeground():
 		return None
 	return _processOf(focus)
 
@@ -613,8 +606,7 @@ def _isCoreStuck() -> bool:
 		return True
 	if not watchdog.isRunning or watchdog.isCoreAsleep():
 		return False
-	lastAlive = getattr(watchdog, "_lastAlive", None)
-	return lastAlive is not None and time.perf_counter() - lastAlive > watchdog.MIN_CORE_ALIVE_TIMEOUT
+	return time.perf_counter() - watchdog._lastAlive > watchdog.MIN_CORE_ALIVE_TIMEOUT
 
 
 def _onKey(event: KeyEvent) -> bool:
@@ -712,7 +704,7 @@ def lastKeyDown() -> KeyEvent | None:
 def keybdEvent(vk: int, scan: int, flags: int, extraInfo: int) -> None:
 	"""Send a key as winUser.keybd_event does."""
 	if vk == VK_NONE:
-		if _source is not None and getattr(_source, "canSend", True):
+		if _source is not None and _source.canSend:
 			_source.inject(_VK_NONE_DUMMY, 0, False, bool(flags & KEYEVENTF_KEYUP))
 		return
 	if _source is None:
@@ -728,7 +720,7 @@ def _canSend() -> bool:
 	Only a source that may have nothing to send keys through, as in a Wayland session, says.
 	"""
 	global _saidCannotSend
-	if getattr(_source, "canSend", True):
+	if _source.canSend:
 		return True
 	if not _saidCannotSend:
 		_saidCannotSend = True
@@ -747,7 +739,7 @@ def typeKey(vk: int, extended: bool, isUp: bool, scan: int | None = None) -> Non
 	if vk is None:
 		return
 	if vk == VK_NONE:
-		if _source is not None and getattr(_source, "canSend", True):
+		if _source is not None and _source.canSend:
 			_source.inject(_VK_NONE_DUMMY, 0, False, isUp)
 		return
 	if vk == VK_LCONTROL and scan == keys.ALTGR_CONTROL_SCAN:
@@ -807,8 +799,8 @@ def _insertViaAtSpi(text: str) -> bool:
 	node = getattr(focus, "node", None)
 	if node is None:
 		return False
-	interfaces = getattr(focus, "atspiInterfaces", None)
-	if interfaces is None or "EditableText" not in interfaces:
+	interfaces = focus.atspiInterfaces
+	if "EditableText" not in interfaces:
 		return False
 	from linuxPlatform.atspi.client import NodeGone
 	from linuxPlatform.atspi.handler import client
@@ -850,7 +842,7 @@ def sendChars(chars: str) -> bool:
 	from linuxPlatform.atspi import typedChars
 
 	typedChars.noteSyntheticSend()
-	if _source is None or not getattr(_source, "canSend", True):
+	if _source is None or not _source.canSend:
 		if _insertViaAtSpi(normalized):
 			return True
 		if _source is not None:

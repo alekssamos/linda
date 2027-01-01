@@ -13,7 +13,7 @@ import config
 import wx
 from gui import guiHelper
 
-from .formatting import DEFAULT_SIZE_UNIT, DEFAULT_TEMP_UNIT, tr
+from .formatting import DEFAULT_SIZE_UNIT, DEFAULT_TEMP_UNIT
 
 _TEMP_UNIT_VALUES: tuple[str, ...] = ("celsius", "fahrenheit")
 _WIFI_NOTIFICATION_VALUES: tuple[str, ...] = ("off", "message", "sound", "both")
@@ -28,12 +28,12 @@ class ResourceMonitorControls:
 		conf = config.conf["resourceMonitor"]
 
 		# Translators: Label for the Resource Monitor layer locking mode combo box.
-		layerModeLabel = tr("Lock Resource Monitor &layer when the layer command is pressed:")
+		layerModeLabel = _("Lock Resource Monitor &layer when the layer command is pressed:")
 		layerModeChoices = [
 			# Translators: Pressing the layer command once locks the Resource Monitor command layer.
-			tr("once"),
+			_("once"),
 			# Translators: Pressing once reports one resource and exits; pressing repeatedly locks the layer.
-			tr("repeatedly"),
+			_("repeatedly"),
 		]
 		self.layerModeChoice: wx.Choice = sHelper.addLabeledControl(
 			layerModeLabel,
@@ -43,12 +43,12 @@ class ResourceMonitorControls:
 		self.layerModeChoice.SetSelection(0 if conf["lockLayerOnFirstPress"] else 1)
 
 		# Translators: Label for the temperature unit combo box in Resource Monitor settings.
-		tempUnitLabel = tr("&Temperature unit:")
+		tempUnitLabel = _("&Temperature unit:")
 		tempUnitChoices = [
 			# Translators: Celsius temperature unit option.
-			tr("Celsius"),
+			_("Celsius"),
 			# Translators: Fahrenheit temperature unit option.
-			tr("Fahrenheit"),
+			_("Fahrenheit"),
 		]
 		self.tempUnitChoice: wx.Choice = sHelper.addLabeledControl(
 			tempUnitLabel,
@@ -58,16 +58,16 @@ class ResourceMonitorControls:
 		self.tempUnitChoice.SetSelection(self._indexOf(_TEMP_UNIT_VALUES, conf["temperatureUnit"], 0))
 
 		# Translators: Label for the Wi-Fi connect/disconnect notification combo box.
-		wifiNotifLabel = tr("&Wi-Fi connect/disconnect status notification:")
+		wifiNotifLabel = _("&Wi-Fi connect/disconnect status notification:")
 		wifiNotifChoices = [
 			# Translators: Disable Wi-Fi connect/disconnect notifications.
-			tr("Off"),
+			_("Off"),
 			# Translators: Speak a message on Wi-Fi connect/disconnect.
-			tr("Message"),
+			_("Message"),
 			# Translators: Play a sound on Wi-Fi connect/disconnect.
-			tr("Sound"),
+			_("Sound"),
 			# Translators: Speak a message and play a sound on Wi-Fi connect/disconnect.
-			tr("Message and sound"),
+			_("Message and sound"),
 		]
 		self.wifiNotifChoice: wx.Choice = sHelper.addLabeledControl(
 			wifiNotifLabel,
@@ -79,18 +79,18 @@ class ResourceMonitorControls:
 		)
 
 		# Translators: Label for the memory and storage size notation combo box.
-		sizeUnitLabel = tr("Memory and storage size &notation:")
+		sizeUnitLabel = _("Memory and storage size &notation:")
 		sizeUnitChoices = [
 			# Translators: Traditional binary size notation (example: 1K, 1M, 1G).
-			tr("Traditional (K, M, G)"),
+			_("Traditional (K, M, G)"),
 			# Translators: Alternative binary size notation (example: 1 KB, 1 MB, 1 GB).
-			tr("Alternative (KB, MB, GB)"),
+			_("Alternative (KB, MB, GB)"),
 			# Translators: Verbose binary size notation (example: 1 kilobyte, 1 megabyte).
-			tr("Verbose (kilobytes, megabytes)"),
+			_("Verbose (kilobytes, megabytes)"),
 			# Translators: IEC binary size notation (example: 1 KiB, 1 MiB, 1 GiB).
-			tr("IEC (KiB, MiB, GiB)"),
+			_("IEC (KiB, MiB, GiB)"),
 			# Translators: SI decimal size notation where 1 kB = 1000 bytes (example: 1 kB, 1 MB, 1 GB).
-			tr("SI decimal (kB, MB, GB)"),
+			_("SI decimal (kB, MB, GB)"),
 		]
 		self.sizeUnitChoice: wx.Choice = sHelper.addLabeledControl(
 			sizeUnitLabel,

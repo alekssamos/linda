@@ -369,12 +369,15 @@ def saysGroup(feed: LayoutFeed) -> bool:
 	gives localed's names with sway's own group where the registry knows no layout sway lists, and
 	GNOME's gives localed's until its input sources are filled in. Any other is a feed of names alone,
 	whose group the keys passed on lock."""
+	from .niriLayout import NiriLayoutFeed
 	from .swayLayout import SwayLayoutFeed
 
 	if isinstance(feed, desktopLayout._WithFallback):
 		# Which feed it holds is settled once it has started: another module's, or the desktop's own.
 		feed = feed._feed
-	return isinstance(feed, (desktopLayout.GnomeLayoutFeed, desktopLayout.PlasmaLayoutFeed, SwayLayoutFeed))
+	return isinstance(
+		feed, (desktopLayout.GnomeLayoutFeed, desktopLayout.PlasmaLayoutFeed, SwayLayoutFeed, NiriLayoutFeed)
+	)
 
 
 def readKeymap(fd: int, size: int) -> bytes | None:

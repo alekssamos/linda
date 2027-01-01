@@ -228,6 +228,8 @@ focus = types.SimpleNamespace(
 	atspiInterfaces=frozenset({"Accessible", "Text", "EditableText"}),
 	isProtected=False,
 	atspiRole="entry",
+	atspiStates=frozenset({"editable", "focused"}),
+	toolkit="gtk",
 	role=None,
 )
 oldFocus = globalVars.focusObject

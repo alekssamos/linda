@@ -28,7 +28,7 @@ from linuxPlatform.atspi.client import NodeGone, call
 from logHandler import log
 from textInfos import offsets
 
-from NVDAObjects import NVDAObjectTextInfo
+from NVDAObjects import NVDAObject, NVDAObjectTextInfo
 
 from .textInfo import AtspiTextInfo
 
@@ -190,7 +190,7 @@ class AtspiCompoundTextInfo(CompoundTextInfo):
 					tempTi,
 					position,
 				)
-		elif hasattr(position, "node"):
+		elif isinstance(position, NVDAObject):
 			try:
 				self._start, self._startObj = self._findContentDescendant(position, textInfos.POSITION_FIRST)
 				self._end, self._endObj = self._findContentDescendant(position, textInfos.POSITION_LAST)

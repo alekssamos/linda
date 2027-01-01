@@ -25,6 +25,7 @@ import os
 import re
 import select
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -61,7 +62,7 @@ FORMER_APP_NAME = "basedreader"
 
 def _checkPrivateDirectory(path: str) -> None:
 	info = os.lstat(path)
-	if info.st_uid != os.getuid() or info.st_mode & 0o077 or not os.path.isdir(path):
+	if info.st_uid != os.getuid() or info.st_mode & 0o077 or not stat.S_ISDIR(info.st_mode):
 		raise PermissionError(f"{path} is not a private directory of this user")
 
 

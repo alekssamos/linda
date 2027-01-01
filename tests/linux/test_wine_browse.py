@@ -1388,6 +1388,7 @@ def test_vbuf_update_frees_replacement_and_rejects_stale_generation(
 	from linuxPlatform.wine import manager as wineManager
 	from linuxPlatform.wine import vbuf as wineVbuf
 	from NVDAObjects.Wine import WineObject
+	from speech import sayAll
 
 	monkeypatch.setattr(
 		braille,
@@ -1397,6 +1398,7 @@ def test_vbuf_update_frees_replacement_and_rejects_stale_generation(
 			handleCaretMove=lambda *_a, **_kw: None,
 		),
 	)
+	monkeypatch.setattr(sayAll, "SayAllHandler", SimpleNamespace(_getActiveSayAll=lambda: None))
 	monkeypatch.setattr(wx, "CallLater", lambda *_a, **_kw: SimpleNamespace(Stop=lambda: None))
 	queued: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
 	monkeypatch.setattr(

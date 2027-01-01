@@ -14,7 +14,7 @@ from collections.abc import Callable
 from logHandler import log
 from xkbcommon import xkb
 
-from . import atspiCapture, desktopLayout, keyMap
+from . import atspiCapture, desktopLayout, keyMap, waylandKeymap
 
 #: Seconds between looks at whether the capture feed still has its connection to the accessibility
 #: bus, the first time it is found without; doubled at each failed start up to KEEP_MOST.
@@ -34,6 +34,8 @@ class LayoutQueries:
 		self._lock = threading.Lock()
 		self._translator: keyMap.Translator | None = None
 		self._names: tuple[str, ...] | None = None
+		#: The description of the layout in use, as "English (US)"; None where its symbols give none.
+		self.description: str | None = None
 
 	def use(self, layout: desktopLayout.LayoutSnapshot) -> None:
 		"""Answer in layout from now on, compiled on the caller's thread.
@@ -55,6 +57,7 @@ class LayoutQueries:
 			)
 		state = keymap.state_new()
 		state.update_mask(0, 0, 0, 0, 0, layout.group)
+		self.description = waylandKeymap.layoutName(keymap, layout.group)
 		with self._lock:
 			self._translator = keyMap.Translator(keymap, state)
 			self._names = names
@@ -113,8 +116,10 @@ class WaylandEnvironment:
 		self.onPassedLock: Callable[[int, float], None] = _nothing
 		self.onLocks: Callable[[int, float], None] = _nothing
 		self.onVirtual: Callable[[int], None] = _nothing
-		self.onDevice: Callable[..., None] = _nothing
+		self.onDevice: Callable[[int, int], None] = _nothing
 		self.onNotice: Callable[[str], None] = _nothing
+		#: Given the description of the layout switched to, on the layout's thread.
+		self.onSwitched: Callable[[str], None] = _nothing
 		self._stopping = threading.Event()
 		self._keeper: threading.Thread | None = None
 
@@ -186,8 +191,15 @@ class WaylandEnvironment:
 			wait = KEEP_INTERVAL if self.feed.canLook else min(wait * 2, KEEP_MOST)
 
 	def _onLayout(self, snapshot: desktopLayout.LayoutSnapshot) -> None:
+		before = self.layout
 		try:
 			self._useLayout(snapshot)
+			# Other names are a change of the desktop's settings, or the layout only now read in full.
+			switched = (
+				before is not None and before.names == snapshot.names and before.group != snapshot.group
+			)
+			if switched and self.queries.description:
+				self.onSwitched(self.queries.description)
 		except Exception:
 			log.exception("Keyboard layout: using a change failed")
 
@@ -257,14 +269,8 @@ class WaylandEnvironment:
 	def noteFocusMayMove(self, now: float) -> None:
 		self.feed.noteFocusMayMove(now)
 
-	def noteDevice(self, status: int) -> None:
-		self.onDevice(status)
-
-	def noteDeviceDetail(self, status: int, detail: int) -> None:
-		try:
-			self.onDevice(status, detail)
-		except TypeError:
-			self.onDevice(status)
+	def noteDevice(self, status: int, detail: int) -> None:
+		self.onDevice(status, detail)
 
 	def notePassed(self, keycode: int, isUp: bool) -> None:
 		self._feedPassed(keycode, isUp)

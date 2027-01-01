@@ -26,7 +26,7 @@ from logHandler import log
 from linuxPlatform.keys import keydClient
 
 if TYPE_CHECKING:
-	from linuxPlatform.keys import KeySource
+	from linuxPlatform.keys.route import RoutedKeySource
 
 #: Map configuration option names to protocol constants.
 MODES: dict[str, int] = {
@@ -392,7 +392,7 @@ def _cancelSpeechOnMainThread() -> None:
 	import speech
 
 	focus = api.getFocusObject()
-	if focus is not None and getattr(focus, "sleepMode", False) is getattr(focus, "SLEEP_FULL", object()):
+	if focus.sleepMode == focus.SLEEP_FULL:
 		return
 	speech.cancelSpeech()
 
@@ -422,12 +422,11 @@ def _configuredSettings() -> tuple[int, int]:
 	return MODES.get(modeName, keydClient.CONTROLLER_OFF), max(5, min(90, deadZone))
 
 
-def syncConfiguration(source: KeySource | None) -> None:
+def syncConfiguration(source: RoutedKeySource) -> None:
 	"""Sync controller speech-interruption settings to ``linda-keyd`` and the fallback watcher."""
 	global _lastSynced, _failedSync, _retrySyncAt
 	mode, deadZone = _configuredSettings()
-	sourceWatching = bool(source is not None and getattr(source, "isWatchingControllers", False))
-	state = (mode, deadZone, sourceWatching)
+	state = (mode, deadZone, source.isWatchingControllers)
 	with _syncLock:
 		if state == _lastSynced:
 			return
@@ -438,7 +437,7 @@ def syncConfiguration(source: KeySource | None) -> None:
 		# for the fallback watcher, are tried again rather than taken for applied.
 		_lastSynced = None
 		try:
-			_applySettings(source, mode, deadZone, sourceWatching)
+			_applySettings(source, *state)
 		except (OSError, RuntimeError):
 			if state != _failedSync:
 				log.warning("Cannot apply the game controller settings; trying again", exc_info=True)
@@ -449,10 +448,9 @@ def syncConfiguration(source: KeySource | None) -> None:
 		_failedSync = None
 
 
-def _applySettings(source: KeySource | None, mode: int, deadZone: int, sourceWatching: bool) -> None:
+def _applySettings(source: RoutedKeySource, mode: int, deadZone: int, sourceWatching: bool) -> None:
 	global _fallback
-	if source is not None and (setCtrl := getattr(source, "setControllerInterrupt", None)) is not None:
-		setCtrl(mode, deadZone)
+	source.setControllerInterrupt(mode, deadZone)
 	wantFallback = mode != keydClient.CONTROLLER_OFF and not sourceWatching
 	if wantFallback:
 		if _fallback is None:

@@ -108,6 +108,6 @@ def relabelMenuItem() -> None:
 	"""Give the Tools menu's item the window's name after the store was turned on or off."""
 	import gui
 
-	item = getattr(getattr(gui.mainFrame, "sysTrayIcon", None), "menu_tools_addonStore", None)
+	item = getattr(gui.mainFrame.sysTrayIcon, "menu_tools_addonStore", None)
 	if item is not None:
 		item.SetItemLabel(menuLabel())

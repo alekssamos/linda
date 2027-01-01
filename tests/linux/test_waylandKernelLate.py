@@ -155,7 +155,10 @@ class Environment:
 	def noteFocusMayMove(self, now):
 		self._note("focusMayMove")
 
-	def noteDevice(self, status):
+	def settled(self, now):
+		return True
+
+	def noteDevice(self, status, detail):
 		self._note("device", status)
 
 	def notePassed(self, keycode, isUp):
@@ -506,17 +509,14 @@ def test_underSwayTheProgramIsGivenAltWithTheKey(tmp_path: Path, probe, grants: 
 LOOK_CHILD = r"""
 named = x11.CaptureState(0, None, False, MODE, None, None, DOCUMENT_PROCESS)
 document = x11.CaptureState(1, DOCUMENT_PROCESS, True, "browse", None, None, DOCUMENT_PROCESS)
-if SETTLED == "absent":
-	environment = Environment(state=named, after=document, lookAfter=0.05)
-else:
-	environment = SettlingEnvironment(SETTLED, state=named, after=document, lookAfter=0.05)
+environment = SettlingEnvironment(SETTLED, state=named, after=document, lookAfter=0.05)
 source = startSource(environment, mode=MODE)
 step("down", "x")
 step("up", "x", 0.4)
 result = {
 	"opened": opened,
 	"looks": len(environment.looks),
-	"asked": getattr(environment, "asked", None),
+	"asked": environment.asked,
 	"waits": len(keyboard.waits),
 	"emitted": emitted(),
 	"x": [[e["up"], e["captured"]] for e in delivered if e["vk"] == VK_X],
@@ -531,7 +531,6 @@ source.stop()
 		(False, "browse", True),
 		(False, "off", False),
 		(True, "browse", False),
-		("absent", "browse", False),
 		("raises", "browse", False),
 	],
 )
@@ -540,8 +539,8 @@ def test_aLetterLooksWhileNVDAHasNamedADocumentAndTheFocusIsUnsettled(
 ):
 	"""With no window known for a document's keys, NVDA naming one in browse mode while a chord that may
 	move the focus is unsettled makes a letter wait for the environment's look, which here finds the
-	document's window focused, and NVDA keeps the letter. NVDA in no document, a settled focus, an
-	environment that cannot say, and one that raises asking, pass it at once, as before."""
+	document's window focused, and NVDA keeps the letter. NVDA in no document, a settled focus, and an
+	environment that raises asking, pass it at once, as before."""
 	done = runLateChild(
 		tmp_path, f"SETTLED, MODE = {settled!r}, {mode!r}\n" + LOOK_CHILD, grants=FEATURE_WAIT
 	)

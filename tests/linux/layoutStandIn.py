@@ -78,10 +78,11 @@ def standIn(*arguments: str) -> Iterator[None]:
 
 
 def noSystemBus() -> dict[str, str | None]:
-	"""An environment without the XKB_DEFAULT variables and sway's socket."""
+	"""An environment without the XKB_DEFAULT variables and sway's and niri's sockets."""
 	return {
 		"XKB_DEFAULT_LAYOUT": None,
 		"XKB_DEFAULT_VARIANT": None,
 		"XKB_DEFAULT_OPTIONS": None,
 		"SWAYSOCK": None,
+		"NIRI_SOCKET": None,
 	}

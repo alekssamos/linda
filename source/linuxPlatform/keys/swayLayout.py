@@ -196,10 +196,11 @@ def _readRegistry(rules: str) -> dict[str, tuple[str, str]]:
 	for directory in _includePaths():
 		for fileName in (f"{rules}.xml", f"{rules}.extras.xml"):
 			path = os.path.join(directory, "rules", fileName)
-			if not os.path.isfile(path):
-				continue
 			try:
 				root = ElementTree.parse(path).getroot()
+			except FileNotFoundError:
+				# Few include paths hold every file, so a missing one is not worth logging.
+				continue
 			except (OSError, ElementTree.ParseError):
 				log.debug(f"Keyboard layout: the registry {os.path.basename(path)} could not be read")
 				continue

@@ -1015,6 +1015,14 @@ def _awaitActivation(window) -> None:
 
 	handler = window.connect("notify::is-active", noteActive)
 	noteActive()
+	if not activated[0]:
+		from . import niri
+
+		niri.giveKeyboardTo(
+			window.get_title() or "",
+			lambda: activated[0] or _awaitingActivation.get(address) != mapped,
+			_ACTIVATION_WAIT / 1000,
+		)
 
 	def check() -> bool:
 		# A window destroyed within the second has already lost its handlers, and GLib warns of the disconnect.
@@ -1127,20 +1135,22 @@ def _compareDisplayWithSession() -> None:
 
 
 def whenNvdaKeysReleased(callback: Callable[[], None], attemptsLeft: int = _RELEASE_ATTEMPTS) -> None:
-	"""Call callback once no NVDA modifier key is held, or once waiting has taken too long.
+	"""Call callback once an NVDA chord has let go of the keyboard.
 
-	While an NVDA key is held, X keeps the keyboard grabbed for NVDA's key capture, and a menu, which
-	needs a grab of its own, fails to open: NVDA+n would open nothing for a person who is still
-	holding Insert as the command runs.
+	A menu needs its own grab. X can hold the keyboard for NVDA's key capture until the last key
+	of the chord is released, even when the NVDA modifier went up first. Only waiting on the
+	modifier's logical state has a time limit.
 	"""
 	import keyboardHandler
+
+	from linuxPlatform import inputHook
 
 	held = any(
 		keyboardHandler.isNVDAModifierKey(vkCode, extended)
 		for vkCode, extended in list(keyboardHandler.currentModifiers)
 	)
-	if held and attemptsLeft > 1:
-		wx.CallLater(_RELEASE_INTERVAL, whenNvdaKeysReleased, callback, attemptsLeft - 1)
+	if inputHook.holdsNvdaChord() or (held and attemptsLeft > 1):
+		wx.CallLater(_RELEASE_INTERVAL, whenNvdaKeysReleased, callback, max(0, attemptsLeft - 1))
 		return
 	callback()
 

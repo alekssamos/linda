@@ -104,6 +104,9 @@ def _childParagraphText(root: Node, limit: int = _SHAPE_CHILD_LIMIT) -> str | No
 class LibreOfficeText(NVDAObject):
 	"""Editable text in LibreOffice with formatting shortcut announcements (issue #148)."""
 
+	#: The format, role and heading level at the caret when it last moved, or None before it has.
+	_lastCaretFormat: tuple[textInfos.FormatField, Role, int | None] | None = None
+
 	def _snapshotCaretFormat(
 		self,
 		formatConfig: dict[str, object] | None = None,
@@ -126,13 +129,12 @@ class LibreOfficeText(NVDAObject):
 							field = textInfos.FormatField(item.field)
 						break
 				else:
-					if hasattr(info, "_getFormatFieldAndOffsets"):
-						f, _ = info._getFormatFieldAndOffsets(
-							info._startOffset,
-							cfg,
-							calculateOffsets=False,
-						)
-						field = textInfos.FormatField(f)
+					f, _ = info._getFormatFieldAndOffsets(
+						info._startOffset,
+						cfg,
+						calculateOffsets=False,
+					)
+					field = textInfos.FormatField(f)
 			except (RuntimeError, NotImplementedError, LookupError):
 				pass
 		role = self.role
@@ -207,7 +209,7 @@ class LibreOfficeText(NVDAObject):
 		"""Pass a formatting shortcut to LibreOffice and announce the resulting change."""
 		fmtConfig = _formattingConfig()
 		before = self._snapshotCaretFormat(fmtConfig)
-		lastKnown = getattr(self, "_lastCaretFormat", None)
+		lastKnown = self._lastCaretFormat
 		gesture.send()
 		deadline = time.monotonic() + _FORMAT_POLL_TIMEOUT
 		self.invalidateCache()

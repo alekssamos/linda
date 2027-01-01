@@ -37,6 +37,9 @@ class EndOfWordMovement(WordMovement):
 	caret is already "t".
 	"""
 
+	#: Where a caret script last left the caret, until the text changes or a character is typed.
+	_lastWordMovementCaret: textInfos.TextInfo | None = None
+
 	def event_gainFocus(self) -> None:
 		self._lastWordMovementCaret = None
 		super().event_gainFocus()
@@ -73,7 +76,7 @@ class EndOfWordMovement(WordMovement):
 		# compare against the last caret position seen by a caret script when _hasCaretMoved sees no move.
 		previous = before
 		alreadyMoved = False
-		lastCaret = getattr(self, "_lastWordMovementCaret", None)
+		lastCaret = self._lastWordMovementCaret
 		if info is not None and lastCaret is not None:
 			try:
 				current = info.bookmark

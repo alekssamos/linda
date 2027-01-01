@@ -34,7 +34,7 @@ class WineObjectTextInfo(NVDAObjectTextInfo):
 	"""Default TextInfo for WineObjects without text pattern/offset support."""
 
 	def activate(self) -> None:
-		if getattr(self.obj, "actionCount", 0) > 0:
+		if self.obj.actionCount > 0:
 			raise NotImplementedError
 		super().activate()
 
@@ -82,9 +82,8 @@ class WineObject(NVDAObject):
 		super().findOverlayClasses(clsList)
 
 	def _applySnapshot(self, snap: dict[str, Any]) -> None:
-		if isinstance(snap, dict):
-			self._snapshot = dict(snap)
-			self.invalidateCache()
+		self._snapshot = dict(snap)
+		self.invalidateCache()
 
 	def _ensureSnapshot(self) -> dict[str, Any]:
 		if not self._snapshot:
@@ -317,9 +316,8 @@ class WineObject(NVDAObject):
 		manager.setFocus(self.sessionId, self.objectId)
 
 	def scrollIntoView(self) -> None:
-		snap = self._snapshot if isinstance(getattr(self, "_snapshot", None), dict) else {}
-		dh = snap.get("vbufDocHandle")
-		nid = snap.get("vbufId")
+		dh = self._snapshot.get("vbufDocHandle")
+		nid = self._snapshot.get("vbufId")
 		if (not isinstance(dh, int) or not isinstance(nid, int)) and self.objectId.startswith("vb:"):
 			parts = self.objectId.split(":")
 			if len(parts) == 3:
@@ -339,13 +337,13 @@ class WineObject(NVDAObject):
 	def _hasWineBufferAncestor(self) -> bool:
 		from linuxPlatform.wine.vbuf import WineBuffer
 
-		cur = getattr(self, "parent", None)
+		cur = self.parent
 		for _ in range(4):
 			if cur is None:
 				break
-			if isinstance(getattr(cur, "treeInterceptor", None), WineBuffer):
+			if isinstance(cur.treeInterceptor, WineBuffer):
 				return True
-			cur = getattr(cur, "parent", None)
+			cur = cur.parent
 		return False
 
 	def _get_treeInterceptorClass(self):
@@ -455,7 +453,7 @@ class WineObject(NVDAObject):
 		if controlTypes.State.INVISIBLE in self.states:
 			return False
 		name = self.name
-		hasName = bool(isinstance(name, str) and name and not name.isspace())
+		hasName = bool(name and not name.isspace())
 		return hasName or bool(self.windowStyle & self._WS_SYSMENU)
 
 	def _get_presentationType(self):
@@ -531,8 +529,6 @@ class WineObject(NVDAObject):
 		root = fg if isinstance(fg, WineObject) else self
 		visited: set[tuple[int, str]] = set()
 		for _ in range(64):
-			if root is None:
-				break
 			key = (root.sessionId, root.objectId)
 			if key in visited:
 				return None

@@ -474,6 +474,51 @@ def test_addOnsInstalledBeforePlatformsStayAndNewOnesWait(launches, tmp_path: Pa
 	assert state["pendingInstallsSet"] == []
 
 
+@pytest.mark.parametrize("pendingFirst", [True, False])
+def test_updateReplacesTheInstalledAddOnInOneStart(tmp_path: Path, pendingFirst: bool):
+	configDir = tmp_path / "xdgConfig" / "linda"
+	addons = configDir / "addons"
+	makeAddOn(addons / "probe", "probe", platforms="linux", summary="Old")
+	makeAddOn(addons / "probe.pendingInstall", "probe", platforms="linux", summary="Updated")
+	stateFile = configDir / "addonsState.json"
+	stateFile.write_text(
+		json.dumps({"pendingRemovesSet": ["probe"], "pendingInstallsSet": ["probe"]}),
+		encoding="utf-8",
+	)
+
+	done = runStarted(
+		tmp_path,
+		f"""
+		import os
+		from unittest.mock import patch
+
+		import addonHandler
+		import languageHandler
+		from addonStore import dataManager
+
+		languageHandler.setLanguage("en")
+		dataManager.initialize()
+		listdir = os.listdir
+
+		def ordered(path="."):
+			names = listdir(path)
+			if path == WritePaths.addonsDir:
+				return sorted(names, reverse={pendingFirst!r})
+			return names
+
+		with patch("os.listdir", ordered):
+			addonHandler.initialize()
+		result = [a.manifest["summary"] for a in addonHandler.getRunningAddons()]
+		""",
+	)
+	done.assertClean()
+	assert done.value == ["Updated"]
+	assert list(addons.iterdir()) == [addons / "probe"]
+	state = json.loads(stateFile.read_text(encoding="utf-8")) if stateFile.exists() else {}
+	assert not state.get("pendingRemovesSet")
+	assert not state.get("pendingInstallsSet")
+
+
 def test_platformsAreReadFromTheManifestAndDecideCompatibility(tmp_path: Path):
 	addons = tmp_path / "addons"
 	for name, platforms in (
