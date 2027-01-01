@@ -22,11 +22,13 @@ import eventHandler
 import textInfos
 from controlTypes import Role, State
 from editableText import EditableText
+from linuxPlatform import inputHook
 from linuxPlatform.atspi import client as atspiClient
 from linuxPlatform.atspi import handler, typedChars
 from linuxPlatform.atspi.client import Node, NodeGone
 from linuxPlatform.atspi.roles import ROLES, mapStates
 from locationHelper import RectLTWH
+from scriptHandler import isScriptWaiting
 
 from NVDAObjects import NVDAObject
 from NVDAObjects.AtSpi.chromium import ChromiumObject, ChromiumRichTextEditor, WebLandmark
@@ -428,6 +430,7 @@ class AtSpi(NVDAObject):
 				and {"Text", "EditableText"} <= ifaces
 			):
 				clsList.append(QtReadOnlyText)
+			clsList.append(CharacterMovement)
 			clsList.append(DeletionEcho)
 			clsList.append(EditableTextWithAutoSelectDetection)
 		elif role == Role.TERMINAL and "Text" in ifaces:
@@ -1637,6 +1640,107 @@ class WebKitEditor(AtSpi):
 	# Delete leaves the caret where it is, so that nothing tells of it: the script reads what it brings to
 	# the caret, as NVDA's does on Windows.
 	_deleteScriptHelper = EditableText._deleteScriptHelper
+
+
+class CharacterMovement:
+	"""Read where the caret lands when an application acts on an arrow later than NVDA waits for it.
+
+	NVDA waits for the caret to move, then reads the character there. When it has not moved by then, or the
+	next arrow is already waiting, that read is of the old position. So for a short while after such an
+	arrow, a caret notification that finds the caret anywhere but at the last character read has the
+	character there read. With several arrows on their way it does not matter which of them a notification
+	is for: what is read last is where the caret ends up."""
+
+	#: Seconds after the last arrow in which a late landing is still read.
+	_LATE_CARET_SECONDS = 0.5
+	#: While landings are awaited: the last arrow's gesture, and whether anything was read for it.
+	_lateGesture = None
+	_lateRead = False
+	_lateUntil = 0.0
+	#: The bookmark of the last character read, or of the caret before the first arrow.
+	_lateBookmark = None
+
+	def _caretMovementScriptHelper(self, gesture, unit) -> None:
+		event = getattr(gesture, "_linuxKeyEvent", None)
+		previous = getattr(self, "_lastSelectionPos", None)
+		if (
+			unit != textInfos.UNIT_CHARACTER
+			or event is None
+			or not isinstance(previous, AtspiTextInfo)
+			or not previous.isCollapsed
+		):
+			self._lateGesture = None
+			super()._caretMovementScriptHelper(gesture, unit)
+			return
+		awaiting = self._lateGesture is not None and time.monotonic() < self._lateUntil
+		if not awaiting:
+			# For a passed arrow the first live query may already see the destination.
+			# For a captured one the caret is still at the starting position.
+			if not event.reachedApplication:
+				try:
+					previous = self.makeTextInfo(textInfos.POSITION_CARET)
+				except (RuntimeError, NotImplementedError, LookupError):
+					gesture.send()
+					return
+			self._lateBookmark = previous.bookmark
+		self._lateGesture = None
+		gesture.send()
+		moved, info = self._hasCaretMoved(self._lateBookmark)
+		if moved and info is None:
+			# The focus is moving elsewhere.
+			self._caretScriptPostMovedHelper(unit, gesture, info)
+			return
+		# A caret notification for an earlier arrow counts as a move, also to where the caret already was.
+		moved = moved and info.bookmark != self._lateBookmark
+		if moved and not awaiting:
+			self._caretScriptPostMovedHelper(unit, gesture, info)
+			return
+		self._lateGesture = gesture
+		self._lateRead = False
+		self._lateUntil = time.monotonic() + self._LATE_CARET_SECONDS
+		if moved:
+			self._readCharacter(info)
+		# At a boundary there is no notification to wait for.
+		core.callLater(75, self._readLateCharacter, gesture)
+
+	def event_caret(self) -> None:
+		super().event_caret()
+		if self._lateGesture is not None:
+			self._readLateCharacter(self._lateGesture, notified=True)
+
+	def event_loseFocus(self) -> None:
+		self._lateGesture = None
+		super().event_loseFocus()
+
+	def _readCharacter(self, info) -> None:
+		if isScriptWaiting():
+			# Not read now: the next arrow's script reads it, or what comes after it.
+			return
+		self._lateRead = True
+		self._lateBookmark = info.bookmark
+		self._caretScriptPostMovedHelper(textInfos.UNIT_CHARACTER, self._lateGesture, info)
+
+	def _readLateCharacter(self, gesture, *, notified: bool = False) -> None:
+		if gesture is not self._lateGesture or isScriptWaiting():
+			return
+		if (
+			time.monotonic() >= self._lateUntil
+			or self is not api.getFocusObject()
+			or eventHandler.isPendingEvents("gainFocus")
+			or inputHook.lastKeyDown() is not gesture._linuxKeyEvent
+		):
+			self._lateGesture = None
+			return
+		try:
+			info = self.makeTextInfo(textInfos.POSITION_CARET)
+		except (RuntimeError, NotImplementedError, LookupError):
+			return
+		if info.bookmark == self._lateBookmark:
+			if notified or self._lateRead:
+				return
+			if self.shouldFireCaretMovementFailedEvents:
+				eventHandler.executeEvent("caretMovementFailed", self, gesture=gesture)
+		self._readCharacter(info)
 
 
 class MonacoEditor(AtSpi):
