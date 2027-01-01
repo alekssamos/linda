@@ -1655,7 +1655,7 @@ class X11KeySource:
 
 	def _handle(self, event) -> None:
 		if self._xkbEvent is not None and event.type == self._xkbEvent:
-			if getattr(event, "detail", None) == XKB_CONTROLS_NOTIFY:
+			if event.detail == XKB_CONTROLS_NOTIFY:
 				self._copyControls()
 			return
 		evtype = getattr(event, "evtype", None)

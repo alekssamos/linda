@@ -288,40 +288,27 @@ def getCachedSnapshot(sessionId: int, objectId: str) -> dict[str, Any] | None:
 
 
 def registerLiveObject(obj: Any) -> None:
-	sessionId = getattr(obj, "sessionId", None)
-	objectId = getattr(obj, "objectId", None)
-	if isinstance(sessionId, int) and isinstance(objectId, str) and objectId:
-		key = (sessionId, objectId)
-		with _lock:
-			if _liveObjects.get(key) is None:
-				_liveObjects[key] = obj
+	with _lock:
+		_liveObjects.setdefault((obj.sessionId, obj.objectId), obj)
 
 
 def _findLiveObject(sessionId: int, objectId: str) -> Any | None:
-	try:
-		import api
-		import eventHandler
+	import api
+	import eventHandler
 
-		candidates = [
-			eventHandler.lastQueuedFocusObject,
-			api.getFocusObject(),
-			api.getForegroundObject(),
-			*api.getFocusAncestors(),
-		]
-		for cand in candidates:
-			if (
-				cand is not None
-				and getattr(cand, "sessionId", None) == sessionId
-				and getattr(cand, "objectId", None) == objectId
-			):
-				return cand
-	except Exception:  # noqa: BLE001, S110
-		pass
+	for candidate in (
+		eventHandler.lastQueuedFocusObject,
+		api.getFocusObject(),
+		api.getForegroundObject(),
+		*api.getFocusAncestors(),
+	):
+		if (
+			getattr(candidate, "sessionId", None) == sessionId
+			and getattr(candidate, "objectId", None) == objectId
+		):
+			return candidate
 	with _lock:
-		obj = _liveObjects.get((sessionId, objectId))
-		if obj is not None:
-			return obj
-	return None
+		return _liveObjects.get((sessionId, objectId))
 
 
 def _makeWineObject(sessionId: int, objectId: str, snap: dict[str, Any] | None = None) -> Any | None:
@@ -795,13 +782,12 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 			return
 		if arbitrator.recentlyClosedOwnGui():
 			focus = api.getFocusObject()
-			ti = getattr(focus, "treeInterceptor", None)
 			if (
 				isinstance(focus, WineObject)
 				and focus.sessionId == session.sessionId
 				and focus.objectId == snap["id"]
-				and ti is not None
-				and not getattr(ti, "passThrough", True)
+				and focus.treeInterceptor is not None
+				and not focus.treeInterceptor.passThrough
 			):
 				return
 

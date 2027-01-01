@@ -137,12 +137,9 @@ def decodeStreamPayload(payload: dict[str, Any]) -> WineStream:
 		srv = wineServer.getServer()
 		if srv is not None and not (srv.hasShmFile(linuxPath) or srv.hasShmFile(realPath)):
 			raise ValueError(f"SHM path not registered with active WineBridgeServer: {linuxPath!r}")
-		flags = os.O_RDONLY | os.O_CLOEXEC
-		if hasattr(os, "O_NOFOLLOW"):
-			flags |= os.O_NOFOLLOW
 		fd = -1
 		try:
-			fd = os.open(realPath, flags)
+			fd = os.open(realPath, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
 			st = os.fstat(fd)
 			if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
 				raise ValueError(f"SHM path is not a user-owned regular file: {linuxPath!r}")
@@ -189,13 +186,12 @@ def handleVbufUpdate(sessionId: int, params: dict[str, Any]) -> None:
 		return
 	with _lock:
 		buf = _buffersByKey.get((sessionId, docHandle))
-	if buf is None or buf._terminated or getattr(buf, "_unloaded", False) or buf._bridgeDestroyed:
+	if buf is None or buf._terminated or buf._unloaded or buf._bridgeDestroyed:
 		return
 	rawGen = params.get("generation")
 	if isinstance(rawGen, int) and not isinstance(rawGen, bool):
-		with buf._getHandleLock():
-			lastGen = getattr(buf, "_lastGeneration", 0)
-			if rawGen <= 0 or rawGen <= lastGen:
+		with buf._handleLock:
+			if rawGen <= 0 or rawGen <= buf._lastGeneration:
 				return
 			buf._lastGeneration = rawGen
 			stream.generation = rawGen
@@ -206,7 +202,7 @@ def handleVbufUpdate(sessionId: int, params: dict[str, Any]) -> None:
 
 def _applyUpdateOnMain(buf: WineBuffer, stream: WineStream) -> None:
 	try:
-		if buf._terminated or getattr(buf, "_unloaded", False) or buf._bridgeDestroyed or not buf.VBufHandle:
+		if buf._terminated or buf._unloaded or buf._bridgeDestroyed or not buf.VBufHandle:
 			return
 		buf.applyUpdate(stream)
 	finally:
@@ -324,11 +320,6 @@ class WineBufferTextInfo(VirtualBufferTextInfo):
 		if isCurrent != IsCurrent.NO:
 			attrs["current"] = isCurrent
 
-		if "table-rowcount" in attrs:
-			attrs["table-rowcount"] = str(attrs["table-rowcount"])
-		if "table-columncount" in attrs:
-			attrs["table-columncount"] = str(attrs["table-columncount"])
-
 		attrs["role"] = role
 		attrs["states"] = states
 		return super()._normalizeControlField(attrs)
@@ -360,22 +351,13 @@ class WineBuffer(VirtualBuffer):
 		self._appliedGeneration = 0
 		self._handleLock = threading.RLock()
 		self._objCache: dict[tuple[int, int], Any] = {}
-		snap = getattr(rootNVDAObject, "_snapshot", None)
-		if isinstance(snap, dict):
-			snap["vbufDocHandle"] = self._docHandle
-			snap["vbufId"] = 1
+		rootNVDAObject._snapshot["vbufDocHandle"] = self._docHandle
+		rootNVDAObject._snapshot["vbufId"] = 1
 		super().__init__(rootNVDAObject, backendName="wine")
 		_registerBuffer(self._sessionId, self._docHandle, self)
 
-	def _getHandleLock(self):
-		lock = getattr(self, "_handleLock", None)
-		if lock is None:
-			lock = threading.RLock()
-			self._handleLock = lock
-		return lock
-
 	def _get_isAlive(self) -> bool:
-		if self._terminated or getattr(self, "_unloaded", False) or self._bridgeDestroyed:
+		if self._terminated or self._unloaded or self._bridgeDestroyed:
 			return False
 		if wineManager.isSessionClosed(self._sessionId):
 			return False
@@ -383,8 +365,7 @@ class WineBuffer(VirtualBuffer):
 
 	def _get_isRootDoc(self) -> bool:
 		if self.rootNVDAObject.role == Role.DOCUMENT:
-			parent = getattr(self.rootNVDAObject, "parent", None)
-			return not isinstance(getattr(parent, "treeInterceptor", None), WineBuffer)
+			return not isinstance(self.rootNVDAObject.parent.treeInterceptor, WineBuffer)
 		return False
 
 	def __contains__(self, obj: Any) -> bool:
@@ -396,18 +377,17 @@ class WineBuffer(VirtualBuffer):
 			return True
 		if obj.role in self.APPLICATION_ROLES:
 			return False
-		snap = getattr(obj, "_snapshot", None)
-		if isinstance(snap, dict) and snap.get("vbufDocHandle") == self._docHandle:
+		curSnap = obj._snapshot
+		if curSnap.get("vbufDocHandle") == self._docHandle:
 			return True
 		inDoc = False
 		if self._hwnd and obj.windowHandle == self._hwnd:
 			inDoc = obj.role != Role.DOCUMENT
 		else:
 			# Walk cached parent chain (zero IPC) to see if obj sits inside rootNVDAObject.
-			curSnap = snap if isinstance(snap, dict) else None
 			seen: set[str] = set()
 			for _ in range(12):
-				if not isinstance(curSnap, dict):
+				if curSnap is None:
 					break
 				pid = curSnap.get("parentId")
 				if not isinstance(pid, str) or not pid or pid in seen:
@@ -419,7 +399,7 @@ class WineBuffer(VirtualBuffer):
 					inDoc = True
 					break
 				curSnap = wineManager.getCachedSnapshot(self._sessionId, pid)
-				if isinstance(curSnap, dict) and (
+				if curSnap is not None and (
 					curSnap.get("vbufDocHandle") == self._docHandle
 					or (self._hwnd and curSnap.get("hwnd") == self._hwnd)
 				):
@@ -434,7 +414,7 @@ class WineBuffer(VirtualBuffer):
 		self.loadBuffer()
 
 	def loadBuffer(self) -> None:
-		with self._getHandleLock():
+		with self._handleLock:
 			if self._terminated or self._bridgeDestroyed:
 				return
 			if self._unloaded:
@@ -450,17 +430,16 @@ class WineBuffer(VirtualBuffer):
 		self._docHandle = identifiers.allocate()
 		self._lastGeneration = 0
 		self._appliedGeneration = 0
-		snap = getattr(self.rootNVDAObject, "_snapshot", None)
-		if isinstance(snap, dict):
-			snap["vbufDocHandle"] = self._docHandle
-			snap["vbufId"] = 1
+		snap = self.rootNVDAObject._snapshot
+		snap["vbufDocHandle"] = self._docHandle
+		snap["vbufId"] = 1
 		_registerBuffer(self._sessionId, self._docHandle, self)
 
 	def _loadBuffer(self) -> None:
 		handle = 0
 		try:
-			with self._getHandleLock():
-				if self._terminated or getattr(self, "_unloaded", False) or self._bridgeDestroyed:
+			with self._handleLock:
+				if self._terminated or self._unloaded or self._bridgeDestroyed:
 					queueHandler.queueFunction(queueHandler.eventQueue, self._loadBufferDone, success=False)
 					return
 			res = wineManager.callSessionVBuf(
@@ -507,8 +486,8 @@ class WineBuffer(VirtualBuffer):
 			if not handle:
 				raise RuntimeError("VBufLinux_create returned NULL")
 			vbufLib.build(handle, stream)
-			with self._getHandleLock():
-				if self._terminated or getattr(self, "_unloaded", False) or self._bridgeDestroyed:
+			with self._handleLock:
+				if self._terminated or self._unloaded or self._bridgeDestroyed:
 					vbufLib.destroy(handle)
 					handle = 0
 					queueHandler.queueFunction(queueHandler.eventQueue, self._loadBufferDone, success=False)
@@ -527,21 +506,16 @@ class WineBuffer(VirtualBuffer):
 		queueHandler.queueFunction(queueHandler.eventQueue, self._loadBufferDone, success=True)
 
 	def _loadBufferDone(self, success: bool = True) -> None:
-		with self._getHandleLock():
-			if (
-				self._terminated
-				or getattr(self, "_unloaded", False)
-				or self._bridgeDestroyed
-				or not self.VBufHandle
-			):
+		with self._handleLock:
+			if self._terminated or self._unloaded or self._bridgeDestroyed or not self.VBufHandle:
 				success = False
 		super()._loadBufferDone(success=success)
 		if success and self.VBufHandle:
 			self._adoptFocus()
 
 	def unloadBuffer(self) -> None:
-		with self._getHandleLock():
-			alreadyUnloaded = getattr(self, "_unloaded", False)
+		with self._handleLock:
+			alreadyUnloaded = self._unloaded
 			self._unloaded = True
 			handle = self.VBufHandle
 			self.VBufHandle = None
@@ -557,28 +531,22 @@ class WineBuffer(VirtualBuffer):
 			vbufLib.destroy(handle.value)
 
 	def terminate(self) -> None:
-		with self._getHandleLock():
+		with self._handleLock:
 			self._terminated = True
 		self.unloadBuffer()
 		super().terminate()
 
 	def applyUpdate(self, stream: WineStream) -> bool:
 		try:
-			with self._getHandleLock():
-				if (
-					self._terminated
-					or getattr(self, "_unloaded", False)
-					or self._bridgeDestroyed
-					or not self.VBufHandle
-				):
+			with self._handleLock:
+				if self._terminated or self._unloaded or self._bridgeDestroyed or not self.VBufHandle:
 					return False
-				gen = getattr(stream, "generation", None)
-				if isinstance(gen, int) and not isinstance(gen, bool):
-					if gen <= 0 or gen <= getattr(self, "_appliedGeneration", 0):
+				gen = stream.generation
+				if gen is not None:
+					if gen <= self._appliedGeneration:
 						return False
 					self._appliedGeneration = gen
-					if gen > getattr(self, "_lastGeneration", 0):
-						self._lastGeneration = gen
+					self._lastGeneration = max(self._lastGeneration, gen)
 				if stream.replacement is None:
 					stream.replacement = vbufLib.buildReplacement(stream)
 				handle = self.VBufHandle.value
@@ -612,16 +580,14 @@ class WineBuffer(VirtualBuffer):
 	def _sayAllReader(self) -> textInfos.offsets.OffsetsTextInfo | None:
 		from speech import sayAll
 
-		handler = sayAll.SayAllHandler
-		active = handler._getActiveSayAll() if handler is not None else None
-		reader = getattr(active, "reader", None)
+		reader = getattr(sayAll.SayAllHandler._getActiveSayAll(), "reader", None)
 		if isinstance(reader, textInfos.offsets.OffsetsTextInfo) and reader.obj is self:
 			return reader
 		return None
 
 	def _adoptFocus(self) -> None:
 		focus = api.getFocusObject()
-		if focus is None or focus.treeInterceptor is not None or focus not in self:
+		if focus.treeInterceptor is not None or focus not in self:
 			return
 		focus.treeInterceptor = self
 		try:
@@ -633,29 +599,27 @@ class WineBuffer(VirtualBuffer):
 			browseMode.reportPassThrough(self)
 
 	def getIdentifierFromNVDAObject(self, obj: Any) -> tuple[int, int]:
-		if obj == self.rootNVDAObject or getattr(obj, "objectId", None) == self.rootNVDAObject.objectId:
+		if obj == self.rootNVDAObject or obj.objectId == self.rootNVDAObject.objectId:
 			return self._docHandle, 1
-		snap = getattr(obj, "_snapshot", None)
-		if isinstance(snap, dict):
-			dh = snap.get("vbufDocHandle")
-			nid = snap.get("vbufId")
-			if isinstance(dh, int) and dh == self._docHandle and isinstance(nid, int) and nid > 0:
-				return dh, nid
+		snap = obj._snapshot
+		dh = snap.get("vbufDocHandle")
+		nid = snap.get("vbufId")
+		if isinstance(dh, int) and dh == self._docHandle and isinstance(nid, int) and nid > 0:
+			return dh, nid
 		res = wineManager.callSessionVBuf(
 			self._sessionId,
 			"vbuf.getNodeId",
 			{
 				"docHandle": self._docHandle,
-				"hwnd": int(getattr(obj, "windowHandle", 0) or self._hwnd),
-				"objectId": getattr(obj, "objectId", ""),
+				"hwnd": obj.windowHandle or self._hwnd,
+				"objectId": obj.objectId,
 			},
 			timeout=3.0,
 		)
 		if isinstance(res, dict) and res.get("ok") and int(res.get("nodeId") or 0) > 0:
 			nid = int(res["nodeId"])
-			if isinstance(snap, dict):
-				snap["vbufDocHandle"] = self._docHandle
-				snap["vbufId"] = nid
+			snap["vbufDocHandle"] = self._docHandle
+			snap["vbufId"] = nid
 			return self._docHandle, nid
 		return self._docHandle, 0
 
@@ -726,15 +690,14 @@ class WineBuffer(VirtualBuffer):
 	def event_treeInterceptor_loseFocus(self) -> None:
 		focus = api.getFocusObject()
 		self._exitedToApplication = bool(
-			focus is not None
-			and getattr(focus, "sessionId", None) == self._sessionId
+			getattr(focus, "sessionId", None) == self._sessionId
 			and self._hwnd
-			and getattr(focus, "windowHandle", 0) == self._hwnd
+			and focus.windowHandle == self._hwnd
 			and self._isNVDAObjectInApplication(focus)
 		)
 
 	def event_treeInterceptor_gainFocus(self) -> None:
-		exitedApp = getattr(self, "_exitedToApplication", False)
+		exitedApp = self._exitedToApplication
 		self._exitedToApplication = False
 		self._enteringFromOutside = True
 		super().event_treeInterceptor_gainFocus()

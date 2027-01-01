@@ -28,5 +28,5 @@ class AppModule(appModuleHandler.AppModule):
 		rawRole = getattr(obj, "atspiRole", None)
 		if rawRole == "unknown":
 			clsList.insert(0, WorkspaceSwitcher)
-		elif rawRole == "panel" and not getattr(obj, "atspiName", ""):
+		elif rawRole == "panel" and not obj.atspiName:
 			clsList.insert(0, WindowList)

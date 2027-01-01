@@ -97,7 +97,7 @@ class StringSynthSetting(SynthSetting):
 			# Voice parameters may change when the voice changes, so update the config.
 			self.synth.saveSettings()
 		else:
-			prevVoice = getattr(self.synth, "voice", None) if self.synth.isSupported("voice") else None
+			prevVoice = self.synth.voice if self.synth.isSupported("voice") else None
 			super()._set_value(id)
 			if self.synth.isSupported("voice") and self.synth.voice != prevVoice:
 				self.synth.saveSettings()

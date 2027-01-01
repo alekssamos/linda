@@ -437,7 +437,7 @@ handler.liveRegions.handle = lambda event: False
 handler._processFocus = lambda event, mayRetry=True: (processedFocus.append(event[1].path), True)[1]
 handler._nvdaEvents = lambda event: []
 handler._isWithheldWhileLocked = lambda node: False
-handler._isMenuItemSelection = lambda event: False
+handler._isPresentationSelection = lambda event: False
 handler._pumpShown = lambda: None
 handler._retries.clear()
 handler._rescans.clear()
@@ -653,7 +653,13 @@ fakeReplacement = object()
 vbufLib.buildReplacement = lambda stream: built.append(stream) or fakeReplacement
 queueHandler.queueFunction = lambda q, fn, *args: queued.append((fn.__name__, args))
 
-buf = types.SimpleNamespace(busName=":1.90", docPath="/doc/spa", VBufHandle=1, applyUpdate=lambda stream: False)
+buf = types.SimpleNamespace(
+	busName=":1.90",
+	docPath="/doc/spa",
+	VBufHandle=1,
+	applyUpdate=lambda stream: False,
+	onEngineEvents=lambda events, info: None,
+)
 vbufUpdates._requestResync = lambda *args: None
 vbufUpdates._release = lambda *args, **kwargs: None
 stream = types.SimpleNamespace(replacement=None)

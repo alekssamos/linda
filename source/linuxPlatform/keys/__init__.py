@@ -16,7 +16,10 @@ not use it.
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+	from .route import RoutedKeySource
 
 #: Set to "off" in the environment, no key source is started.
 SWITCH_VARIABLE = "LINDA_KEYS"
@@ -98,9 +101,12 @@ class KeySource(Protocol):
 		"""Capture these too, beyond the keys each mode always captures: the gestures the gesture maps
 		bind in each mode.
 
-		The keys bound in every program, as a global plugin binds F12, go to the X display's sources
-		through setBoundKeys, which only they have: those are captured in every window, a document's or
-		not, apart from a document's keys, whose grabs stay with its window while the focus is away."""
+		The keys bound in every program, as a global plugin binds F12, come through setBoundKeys: those
+		are captured in every window, a document's or not, apart from a document's keys, whose grabs stay
+		with its window while the focus is away."""
+
+	def setBoundKeys(self, keys: frozenset[GestureKey]) -> None:
+		"""Capture these in every program, a document or not."""
 
 	def setConsumed(self, nvdaModifierKeys: int, numpadReview: bool) -> None:
 		"""Take these keys from the applications.
@@ -161,7 +167,9 @@ def helperVirtualKeyboard() -> str:
 	return VIRTUAL_KEYBOARD
 
 
-def createSource(route: str = "auto", notify: Callable[[str], None] | None = None) -> KeySource | None:
+def createSource(
+	route: str = "auto", notify: Callable[[str], None] | None = None
+) -> "RoutedKeySource | None":
 	"""The key source for this session, or None when there is none to watch.
 
 	:param route: Where keys come from, as route.ROUTES names it. In a Wayland session they come from

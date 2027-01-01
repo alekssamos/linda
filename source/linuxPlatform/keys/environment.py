@@ -83,8 +83,12 @@ class KernelEnvironment(Protocol):
 	def noteFocusMayMove(self, now: float) -> None:
 		"""A chord that commonly moves the focus to another window was passed on at now."""
 
-	def noteDevice(self, status: int) -> None:
-		"""The helper said a keyboard is in this state, one of keydClient's DEVICE_ values."""
+	def settled(self, now: float) -> bool:
+		"""Whether no chord that may move the focus waits for its window event, as of now."""
+
+	def noteDevice(self, status: int, detail: int) -> None:
+		"""The helper said a keyboard is in this state, one of keydClient's DEVICE_ values, and why, as
+		keydClient.Device has it."""
 
 	def notePassed(self, keycode: int, isUp: bool) -> None:
 		"""A key passed on to the desktop, as an X key code, or its release; kept in memory only."""

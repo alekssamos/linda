@@ -23,7 +23,7 @@ import inputCore
 import textUtils
 from speech.extensions import pre_speech, speechCanceled
 
-from .textSource import toolkitOf, unitFor
+from .textSource import unitFor
 
 #: Seconds after a key goes down within which an insert counts as what it typed.
 TYPING_WINDOW = 0.5
@@ -124,8 +124,6 @@ def _isTerminalFocus() -> bool:
 	from NVDAObjects.behaviors import Terminal
 
 	focus = api.getFocusObject()
-	if focus is None:
-		return False
 	if isinstance(focus, Terminal):
 		return True
 	return focus.__dict__.get("role") == _terminalRole()
@@ -160,7 +158,7 @@ def _scheduleFallback(key) -> None:
 	import core
 
 	focus = api.getFocusObject()
-	if focus is None or getattr(focus, "role", None) == _terminalRole():
+	if focus.role == _terminalRole():
 		return
 	node = getattr(focus, "node", None)
 	if node is not None and node.key in _textChangeNodes:
@@ -185,12 +183,12 @@ def _shouldFallbackEcho(focus) -> bool:
 	from controlTypes import State
 	from speech import speech as speechModule
 
-	if focus is None or getattr(focus, "role", None) == _terminalRole():
+	if focus.role == _terminalRole():
 		return False
 	if (
-		getattr(focus, "isProtected", False)
+		focus.isProtected
 		or api.isTypingProtected()
-		or State.PROTECTED in getattr(focus, "states", ())
+		or State.PROTECTED in focus.states
 		or getattr(focus, "atspiRole", None) == "password text"
 	):
 		return False
@@ -226,7 +224,7 @@ def _fallbackEcho(key) -> None:
 
 	focus = api.getFocusObject()
 	queued = eventHandler.lastQueuedFocusObject
-	if focus is None or (queued is not None and queued is not focus):
+	if queued is not None and queued is not focus:
 		return
 	if not _shouldFallbackEcho(focus):
 		return
@@ -328,8 +326,7 @@ def _terminalRole():
 def _lastKeyDown():
 	from linuxPlatform import inputHook
 
-	lastKeyDown = getattr(inputHook, "lastKeyDown", None)
-	return lastKeyDown() if lastKeyDown is not None else None
+	return inputHook.lastKeyDown()
 
 
 def nonTypingKeySince(since: float) -> bool:
@@ -459,9 +456,9 @@ def _typedInTerminal(removed: str | None, inserted: str, key) -> str | None:
 def _keepsText(obj) -> bool:
 	"""Whether obj's text is kept: a Qt multi-line field reports spaces for the text a deletion removed,
 	where a line edit and every other toolkit report the text itself."""
-	if unitFor(getattr(obj, "toolkit", None)) != "utf16":
+	if unitFor(obj.toolkit) != "utf16":
 		return False
-	return "multi-line" in getattr(obj, "atspiStates", ()) and not obj.isProtected
+	return "multi-line" in obj.atspiStates and not obj.isProtected
 
 
 def keepText(obj) -> None:
@@ -510,10 +507,7 @@ def _isInsideFocus(node, focus) -> bool:
 	"""Whether node is inside focus, an editable object, within INSIDE_FOCUS_DEPTH parents."""
 	from controlTypes import Role
 
-	if "editable" not in getattr(focus, "atspiStates", ()) and getattr(focus, "role", None) not in (
-		Role.EDITABLETEXT,
-		Role.PASSWORDEDIT,
-	):
+	if "editable" not in focus.atspiStates and focus.role not in (Role.EDITABLETEXT, Role.PASSWORDEDIT):
 		return False
 	from .client import NodeGone
 	from .handler import client
@@ -572,9 +566,9 @@ def handleTextChange(
 	# The focus as queued, which a focus event earlier in the same pump has already changed.
 	focus = eventHandler.lastQueuedFocusObject
 	node = getattr(focus, "node", None)
-	objNode = getattr(obj, "node", None)
-	if node is None or objNode is None:
+	if node is None:
 		return
+	objNode = obj.node
 	from linuxPlatform import session
 
 	if session.isRestrictedGreeter():
@@ -628,7 +622,7 @@ def handleTextChange(
 		if inside and not claimEcho(key.time):
 			return
 		if key.vkCode == VK_BACK and (
-			length <= 1 or getattr(focus, "role", None) == _terminalRole() or (text and isOneCharacter(text))
+			length <= 1 or focus.role == _terminalRole() or (text and isOneCharacter(text))
 		):
 			# Keep the rest of the word for a correction. A terminal may redraw a whole line for it.
 			eventHandler.queueEvent("typedCharacter", focus, ch="\b")
@@ -651,8 +645,8 @@ def handleTextChange(
 		text == ""
 		and length > 0
 		and not focus.isProtected
-		and getattr(focus, "atspiRole", None) != "password text"
-		and getattr(focus, "role", None) != _terminalRole()
+		and focus.atspiRole != "password text"
+		and focus.role != _terminalRole()
 	):
 		text = _readInsertedText(objNode, offset, length)
 	if _layoutCheck is not None and not inside:
@@ -664,7 +658,7 @@ def handleTextChange(
 	typingNow = isRecent and key is not None and key.typing and key.text >= " "
 	if time.monotonic() < _syntheticUntil and not typingNow:
 		return
-	terminal = getattr(focus, "role", None) == _terminalRole()
+	terminal = focus.role == _terminalRole()
 	if text is None or focus.isProtected:
 		typedBy = None
 	elif terminal:
@@ -688,12 +682,11 @@ def handleTextChange(
 		# hung: no character is known, and a star would say a password field it is not.
 		return
 	if focus.isProtected:
-		toolkit = getattr(focus, "toolkit", None) or toolkitOf(node)
 		# An emoji is two UTF-16 units.
-		if length > (2 if unitFor(toolkit) == "utf16" else 1):
+		if length > (2 if unitFor(focus.toolkit) == "utf16" else 1):
 			return
 		character = PROTECTED_CHARACTER
-	elif getattr(focus, "role", None) == _terminalRole():
+	elif terminal:
 		character = _typedInTerminal(removed, text, key)
 		if character is None or not isOneCharacter(character) or not claimEcho(key.time):
 			return
@@ -797,10 +790,7 @@ class LayoutCheck:
 				self._pending.clear()
 				self._composing = False
 			return
-		if (
-			"editable" not in getattr(focus, "atspiStates", ())
-			or getattr(focus, "role", None) == _terminalRole()
-		):
+		if "editable" not in focus.atspiStates or focus.role == _terminalRole():
 			return
 		comparable = text is not None and not focus.isProtected and isOneCharacter(text)
 		with self._lock:
@@ -881,7 +871,8 @@ def _layoutUsesInputMethod() -> bool:
 	source that follows none."""
 	from linuxPlatform import inputHook
 
-	return bool(getattr(getattr(inputHook._source, "layout", None), "inputMethod", False))
+	layout = inputHook._source.layout if inputHook._source is not None else None
+	return layout is not None and layout.inputMethod
 
 
 def _startLayoutCheck() -> LayoutCheck | None:

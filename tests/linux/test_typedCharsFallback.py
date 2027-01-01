@@ -278,6 +278,7 @@ entry = types.SimpleNamespace(
 	atspiStates=frozenset({"editable", "focused"}),
 	states={controlTypes.State.EDITABLE},
 	isProtected=False,
+	toolkit="gtk",
 	node=entryNode,
 )
 eventHandler.lastQueuedFocusObject = entry
@@ -299,6 +300,7 @@ silent = types.SimpleNamespace(
 	atspiStates=frozenset({"editable", "focused"}),
 	states={controlTypes.State.EDITABLE},
 	isProtected=False,
+	toolkit="gtk",
 	node=silentNode,
 )
 eventHandler.lastQueuedFocusObject = silent

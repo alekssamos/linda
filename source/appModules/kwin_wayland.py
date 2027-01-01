@@ -15,7 +15,7 @@ def isUnnamedTopLevel(obj: NVDAObject) -> bool:
 	return (
 		obj.role in (controlTypes.Role.FRAME, controlTypes.Role.WINDOW)
 		and not obj.name
-		and getattr(obj, "atspiParentRole", None) == "application"
+		and obj.atspiParentRole == "application"
 	)
 
 

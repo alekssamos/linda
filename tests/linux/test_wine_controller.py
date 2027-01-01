@@ -688,12 +688,15 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 		"queued": [],
 		"mode": "immediate",
 		"speechCanceled": Action(),
+		"preSpeechCanceled": Action(),
 		"synthDoneSpeaking": synthDone,
 		"synthIndexReached": synthIdx,
 		"synthChanged": synthChanged,
 		"synth": types.SimpleNamespace(supportedNotifications=frozenset({synthIdx, synthDone})),
 		"speakError": None,
 		"inputCoreManager": types.SimpleNamespace(isInputHelpActive=False),
+		# The callbacks of the speech that has not finished, which SpeechManager keeps by index.
+		"indexesToCallbacks": {},
 	}
 
 	def queueFunction(q: Any, fn: Any, *args: Any, _immediate: bool = False, **kwargs: Any) -> None:
@@ -720,6 +723,7 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 		supportsIdx = state["synthIndexReached"] in notifs
 		supportsDone = state["synthDoneSpeaking"] in notifs
 		cbs = [item for item in speechSequence if isinstance(item, CallbackCommand)] if supportsIdx else []
+		state["indexesToCallbacks"].update(enumerate(cbs))
 		if state["mode"] == "manual":
 			state["isSpeaking"] = True
 			return
@@ -733,6 +737,7 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 				cmd.run()
 			if supportsDone:
 				state["synthDoneSpeaking"].notify()
+		state["indexesToCallbacks"].clear()
 
 	def getSpeakSsmlSpeech(
 		ssml: str, markCallback: Any = None, _prefixSpeechCommand: Any = None
@@ -754,13 +759,10 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 	monkeypatch.setitem(
 		sys.modules,
-		"baseObject",
-		types.SimpleNamespace(ScriptableObject=types.SimpleNamespace(SLEEP_FULL="full")),
-	)
-	monkeypatch.setitem(
-		sys.modules,
 		"api",
-		types.SimpleNamespace(getFocusObject=lambda: types.SimpleNamespace(sleepMode=state["sleepMode"])),
+		types.SimpleNamespace(
+			getFocusObject=lambda: types.SimpleNamespace(sleepMode=state["sleepMode"], SLEEP_FULL="full")
+		),
 	)
 	monkeypatch.setitem(
 		sys.modules,
@@ -789,6 +791,13 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 	)
 	monkeypatch.setitem(
 		sys.modules,
+		"speech.extensions",
+		types.SimpleNamespace(
+			speechCanceled=state["speechCanceled"], pre_speechCanceled=state["preSpeechCanceled"]
+		),
+	)
+	monkeypatch.setitem(
+		sys.modules,
 		"speech.speech",
 		types.SimpleNamespace(_getSpeakSsmlSpeech=getSpeakSsmlSpeech),
 	)
@@ -799,7 +808,7 @@ def _installUnitStubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 		cancelSpeech=cancelSpeech,
 		speak=speak,
 		isSpeaking=lambda: state["isSpeaking"],
-		speechCanceled=state["speechCanceled"],
+		_manager=types.SimpleNamespace(_indexesToCallbacks=state["indexesToCallbacks"]),
 	)
 	monkeypatch.setitem(sys.modules, "speech", speechMod)
 	monkeypatch.setitem(
@@ -1513,7 +1522,9 @@ def test_controllerUnitSpriNowInterruptingNormalPreservesTrailingMarks(
 		pendingCbs: list[list[Any]] = []
 
 		def preemptSpeak(speechSequence: list[Any], symbolLevel: Any = None, priority: Any = None) -> None:
-			pendingCbs.append([item for item in speechSequence if hasattr(item, "run")])
+			callbacks = [item for item in speechSequence if hasattr(item, "run")]
+			stubs["indexesToCallbacks"].update(enumerate(callbacks))
+			pendingCbs.append(callbacks)
 
 		monkeypatch.setattr(sys.modules["speech"], "speak", preemptSpeak)
 

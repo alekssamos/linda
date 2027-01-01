@@ -122,17 +122,11 @@ def findCaseInsensitivePath(base: Path, *parts: str) -> Path:
 		if target.exists():
 			cur = target
 			continue
-		matched: Path | None = None
-		if cur.is_dir():
-			low = part.lower()
-			try:
-				for entry in cur.iterdir():
-					if entry.name.lower() == low:
-						matched = entry
-						break
-			except OSError:
-				matched = None
-		cur = matched if matched is not None else target
+		low = part.lower()
+		try:
+			cur = next((entry for entry in cur.iterdir() if entry.name.lower() == low), target)
+		except OSError:
+			cur = target
 	return cur
 
 
@@ -183,21 +177,20 @@ def _findProtonRunner(prefix: Path) -> WineRunner | None:
 				toolRoots.append(Path(os.path.expanduser(entry)))
 
 	configInfo = prefix.parent / "config_info"
-	if configInfo.is_file():
-		try:
-			for line in configInfo.read_text(encoding="utf-8", errors="replace").splitlines():
-				line = line.strip()
-				if not line or not line.startswith("/"):
-					continue
-				p = Path(line)
-				if p.is_dir():
-					# Proton config_info often points to .../files/share/fonts or .../files/
-					for cand in (p, p.parent, p.parent.parent):
-						if (cand / "bin" / "wine").is_file():
-							toolRoots.append(cand.parent if cand.name in ("files", "dist") else cand)
-							break
-		except OSError:
-			pass
+	try:
+		for line in configInfo.read_text(encoding="utf-8", errors="replace").splitlines():
+			line = line.strip()
+			if not line or not line.startswith("/"):
+				continue
+			p = Path(line)
+			if p.is_dir():
+				# Proton config_info often points to .../files/share/fonts or .../files/
+				for cand in (p, p.parent, p.parent.parent):
+					if (cand / "bin" / "wine").is_file():
+						toolRoots.append(cand.parent if cand.name in ("files", "dist") else cand)
+						break
+	except OSError:
+		pass
 
 	for root in toolRoots:
 		for sub in ("files", "dist", "."):
@@ -327,11 +320,8 @@ def _prefixHasLiveWineserver(prefix: Path) -> bool:
 			tmpRoots.append(p)
 	flockReq = struct.pack("hhlli", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
 	for root in tmpRoots:
-		lockPath = root / f".wine-{uid}" / serverDirName / "lock"
-		if not lockPath.is_file():
-			continue
 		try:
-			with open(lockPath, "rb") as f:
+			with open(root / f".wine-{uid}" / serverDirName / "lock", "rb") as f:
 				res = fcntl.fcntl(f.fileno(), fcntl.F_GETLK, flockReq)
 			lType = struct.unpack("h", res[:2])[0]
 			if lType != fcntl.F_UNLCK:
@@ -502,14 +492,10 @@ def _peMachineArch(path: Path) -> Literal["win64", "win32"] | None:
 def _system32PeArch(prefix: Path) -> Literal["win64", "win32"] | None:
 	"""Infer prefix architecture from ``system32/ntdll.dll`` or ``system32/kernel32.dll``."""
 	sys32 = findCaseInsensitivePath(prefix, "drive_c", "windows", "system32")
-	if not sys32.is_dir():
-		return None
 	for dllName in ("ntdll.dll", "kernel32.dll"):
-		dllPath = findCaseInsensitivePath(sys32, dllName)
-		if dllPath.is_file():
-			arch = _peMachineArch(dllPath)
-			if arch is not None:
-				return arch
+		arch = _peMachineArch(findCaseInsensitivePath(sys32, dllName))
+		if arch is not None:
+			return arch
 	return None
 
 
@@ -520,35 +506,25 @@ def detectPrefixArch(
 	runnerBin: str | Path | None = None,
 ) -> Literal["win64", "win32"]:
 	"""Detect whether *prefix* is a 64-bit/WoW64 prefix or pure 32-bit prefix."""
-	systemReg = prefix / "system.reg"
-	if systemReg.is_file():
-		try:
-			with open(systemReg, encoding="utf-8", errors="replace") as f:
-				for _ in range(25):
-					line = f.readline()
-					if not line:
-						break
-					stripped = line.strip().lower()
-					if stripped == "#arch=win32":
-						return "win32"
-					if stripped == "#arch=win64":
-						return "win64"
-		except OSError:
-			pass
+	try:
+		with open(prefix / "system.reg", encoding="utf-8", errors="replace") as f:
+			for _ in range(25):
+				line = f.readline()
+				if not line:
+					break
+				stripped = line.strip().lower()
+				if stripped == "#arch=win32":
+					return "win32"
+				if stripped == "#arch=win64":
+					return "win64"
+	except OSError:
+		pass
 	if (peArch := _system32PeArch(prefix)) is not None:
 		return peArch
 	if isElf32Binary(runnerBin):
 		return "win32"
 	envMap = os.environ if env is None else env
-	wineArch = envMap.get("WINEARCH", "").strip().lower()
-	if wineArch == "win32":
-		return "win32"
-	if wineArch == "win64":
-		return "win64"
-	syswow64 = findCaseInsensitivePath(prefix, "drive_c", "windows", "syswow64")
-	if syswow64.is_dir():
-		return "win64"
-	return "win64"
+	return "win32" if envMap.get("WINEARCH", "").strip().lower() == "win32" else "win64"
 
 
 def fileSha256(path: Path) -> str:
@@ -573,8 +549,11 @@ def atomicStageFile(
 	Returns ``(changed, digest, skippedThirdParty)``.
 	"""
 	srcHash = fileSha256(src)
-	if dest.is_file():
+	try:
 		destHash = fileSha256(dest)
+	except FileNotFoundError:
+		pass
+	else:
 		if destHash == srcHash:
 			return False, srcHash, False
 		if not overwriteExisting:
@@ -603,9 +582,7 @@ def _atomicWriteJson(path: Path, data: object, mode: int = 0o600) -> None:
 	path.parent.mkdir(parents=True, exist_ok=True)
 	payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
 	tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-	flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-	if hasattr(os, "O_NOFOLLOW"):
-		flags |= os.O_NOFOLLOW
+	flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
 	fd = os.open(tmp, flags, mode)
 	try:
 		try:
@@ -632,11 +609,8 @@ def setupMarkerPath(prefix: Path) -> Path:
 
 def readSetupMarker(prefix: Path) -> dict[str, object] | None:
 	"""Read the per-prefix setup marker if present and valid."""
-	marker = setupMarkerPath(prefix)
-	if not marker.is_file():
-		return None
 	try:
-		data = json.loads(marker.read_text(encoding="utf-8"))
+		data = json.loads(setupMarkerPath(prefix).read_text(encoding="utf-8"))
 		return data if isinstance(data, dict) else None
 	except (OSError, ValueError):
 		return None
@@ -758,11 +732,8 @@ def _servicesNeedRegUpdate(prefix: Path, arch: str) -> bool:
 		return True
 	if marker.get("servicesArch") != arch:
 		return True
-	systemReg = prefix / "system.reg"
-	if not systemReg.is_file():
-		return True
 	try:
-		text = systemReg.read_text(encoding="utf-8", errors="replace")
+		text = (prefix / "system.reg").read_text(encoding="utf-8", errors="replace")
 	except OSError:
 		return True
 	if "Services\\\\LindaNcalrpcHost" not in text:
@@ -870,11 +841,8 @@ def _prefixRegistryPath() -> Path:
 
 
 def _loadRegisteredPrefixes() -> list[str]:
-	regPath = _prefixRegistryPath()
-	if not regPath.is_file():
-		return []
 	try:
-		data = json.loads(regPath.read_text(encoding="utf-8"))
+		data = json.loads(_prefixRegistryPath().read_text(encoding="utf-8"))
 		if isinstance(data, dict) and isinstance(data.get("prefixes"), list):
 			return [str(p) for p in data["prefixes"] if isinstance(p, str) and p]
 	except (OSError, ValueError):
@@ -915,8 +883,9 @@ def unregisterKnownPrefix(prefix: Path) -> None:
 
 def mirrorBridgeInfoToPrefix(prefix: Path, infoPath: str | Path) -> bool:
 	"""Copy active ``wine-bridge.json`` into ``drive_c/ProgramData/Linda/wine-bridge.json`` (0600)."""
-	src = Path(infoPath)
-	if not src.is_file():
+	try:
+		payload = Path(infoPath).read_bytes()
+	except OSError:
 		return False
 	driveC = findCaseInsensitivePath(prefix, "drive_c")
 	if not driveC.is_dir():
@@ -928,14 +897,8 @@ def mirrorBridgeInfoToPrefix(prefix: Path, infoPath: str | Path) -> bool:
 	except OSError:
 		pass
 	dest = programDataLinda / BRIDGE_INFO_FILENAME
-	try:
-		payload = src.read_bytes()
-	except OSError:
-		return False
 	tmp = programDataLinda / f".{BRIDGE_INFO_FILENAME}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-	flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-	if hasattr(os, "O_NOFOLLOW"):
-		flags |= os.O_NOFOLLOW
+	flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
 	fd = os.open(tmp, flags, 0o600)
 	try:
 		try:
@@ -973,12 +936,10 @@ def _hostBridgeInfoPath() -> Path | None:
 def syncRegisteredPrefixes(infoPath: str | Path) -> None:
 	"""Mirror active bridge discovery info to all registered Wine/Proton prefixes."""
 	for prefixStr in _loadRegisteredPrefixes():
-		prefix = Path(prefixStr)
-		if prefix.is_dir():
-			try:
-				mirrorBridgeInfoToPrefix(prefix, infoPath)
-			except OSError:
-				pass
+		try:
+			mirrorBridgeInfoToPrefix(Path(prefixStr), infoPath)
+		except OSError:
+			pass
 
 
 def cleanupMirroredBridgeInfo(expectedPid: int | None = None) -> None:
@@ -987,8 +948,6 @@ def cleanupMirroredBridgeInfo(expectedPid: int | None = None) -> None:
 	for prefixStr in _loadRegisteredPrefixes():
 		prefix = Path(prefixStr)
 		dest = findCaseInsensitivePath(prefix, "drive_c", "ProgramData", "Linda", BRIDGE_INFO_FILENAME)
-		if not dest.is_file():
-			continue
 		try:
 			data = json.loads(dest.read_text(encoding="utf-8"))
 			if isinstance(data, dict) and data.get("pid") == pidToMatch:
@@ -1076,15 +1035,12 @@ def unsetupPrefix(
 			assets.unsuffixedControllerDll64,
 			assets.unsuffixedControllerDll32,
 		):
-			if p.is_file():
-				knownHashes.add(fileSha256(p))
+			knownHashes.add(fileSha256(p))
 
 	stagedShims = marker.get("stagedShims")
 	if isinstance(stagedShims, dict):
 		for destStr, expectedHash in stagedShims.items():
 			dest = Path(destStr)
-			if not dest.is_file():
-				continue
 			try:
 				actual = fileSha256(dest)
 				if actual == expectedHash or actual in knownHashes:
@@ -1215,7 +1171,6 @@ def wrapWineCommand(
 	if prefix is not None:
 		os.environ.pop("STEAM_COMPAT_DATA_PATH", None)
 
-	programDataLinda = findCaseInsensitivePath(resolvedPrefix, "drive_c", "ProgramData", "Linda")
 	driveC = findCaseInsensitivePath(resolvedPrefix, "drive_c")
 	if assets is not None:
 		arch = detectPrefixArch(resolvedPrefix)
@@ -1265,9 +1220,7 @@ def wrapWineCommand(
 		if helperExe.is_file():
 			os.environ.setdefault("PROTON_REMOTE_DEBUG_CMD", shlex.join(debugArgs))
 
-	if (activeInfo := _hostBridgeInfoPath()) is not None and (
-		programDataLinda.is_dir() or readSetupMarker(resolvedPrefix) is not None or driveC.is_dir()
-	):
+	if (activeInfo := _hostBridgeInfoPath()) is not None:
 		try:
 			mirrorBridgeInfoToPrefix(resolvedPrefix, activeInfo)
 		except OSError:
@@ -1317,7 +1270,7 @@ def cliMain(argv: list[str]) -> NoReturn:
 
 	targetPrefix = args.winePrefix if args.winePrefix is not None else args.positionalPrefix
 	try:
-		if getattr(args, "unsetup_wine", False):
+		if args.unsetup_wine:
 			result = unsetupPrefix(targetPrefix, wineLoader=args.wineLoader)
 		else:
 			result = setupPrefix(
@@ -1336,7 +1289,7 @@ def cliMain(argv: list[str]) -> NoReturn:
 	if args.jsonOut:
 		print(json.dumps({"ok": True, **result}), flush=True)
 	else:
-		if getattr(args, "unsetup_wine", False):
+		if args.unsetup_wine:
 			print(f"Removed Linda Wine setup from {result['prefix']}.", flush=True)
 		else:
 			print(

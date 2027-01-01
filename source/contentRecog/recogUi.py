@@ -371,7 +371,7 @@ class WaylandRecogResult(RefreshableRecogResultNVDAObject):
 			# Once authorization and capture finish, retain the current
 			# focus and reject subsequent focus changes during recognition.
 			parent = api.getFocusObject()
-			if parent is None or isinstance(parent, RecogResultNVDAObject):
+			if isinstance(parent, RecogResultNVDAObject):
 				self._discard()
 				return
 			self.parent = parent
@@ -477,7 +477,7 @@ def _waylandObjectGeometry(obj):
 
 	try:
 		foreground = api.getForegroundObject()
-		if foreground is None or obj is None:
+		if obj is None:
 			return None
 
 		location = obj.location

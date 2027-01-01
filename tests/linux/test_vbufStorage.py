@@ -70,6 +70,8 @@ def reuse(ID: int) -> str:
 class Stream:
 	"""A render stream in memory this object keeps, as vbufLib takes the engine's."""
 
+	replacement = None
+
 	def __init__(self, value: str) -> None:
 		data = value.encode("utf-16-le", "surrogatepass")
 		self.length = len(data) // 2
@@ -1267,6 +1269,8 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 		from linuxPlatform import vbufEngine, vbufLib, vbufUpdates
 
 		class FakeStream:
+			replacement = None
+
 			def __init__(self, value):
 				data = value.encode("utf-16-le", "surrogatepass")
 				self.array = (ctypes.c_uint16 * (len(data) // 2)).from_buffer_copy(data)
@@ -1298,6 +1302,9 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 				vbufLib.build(self.VBufHandle.value, FakeStream({document()!r}))
 				self.seen = []
 
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
+
 			def onEngineEvents(self, events, info):
 				self.seen.append({{
 					"mainThread": threading.current_thread() is threading.main_thread(),
@@ -1307,12 +1314,7 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 				}})
 
 		result = {{}}
-		vars(vbufEngine).pop("next", None)
 		buffer = FakeBuffer()
-		vbufUpdates.register(buffer)
-		result["withoutNext"] = vbufUpdates._thread is None
-		vbufUpdates.unregister(buffer)
-
 		streams = [FakeStream({update!r}), FakeStream({update!r})]
 		batches = [
 			Batch(streams[0], ":1.5", "/org/a11y/atspi/accessible/7", ("complete",), {{"complete": True}}),
@@ -1358,7 +1360,6 @@ def test_updateThreadAppliesThenTellsTheBuffer(tmp_path: Path, library: Path):
 	)
 	done.assertClean()
 	value = done.value
-	assert value["withoutNext"]
 	assert value["seen"] == [
 		{
 			"mainThread": True,
@@ -1403,6 +1404,8 @@ def test_theRestOfALargePageIsBuiltOffTheMainThread(tmp_path: Path, library: Pat
 		from linuxPlatform import vbufEngine, vbufLib, vbufUpdates
 
 		class FakeStream:
+			replacement = None
+
 			def __init__(self, value):
 				data = value.encode("utf-16-le", "surrogatepass")
 				self.array = (ctypes.c_uint16 * (len(data) // 2)).from_buffer_copy(data)
@@ -1444,6 +1447,9 @@ def test_theRestOfALargePageIsBuiltOffTheMainThread(tmp_path: Path, library: Pat
 				vbufLib.build(self.VBufHandle.value, FakeStream({top!r}))
 				lib.VBuf_setSelectionOffsets(self.VBufHandle, {caretAt}, {caretAt})
 				self.done = False
+
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
 
 			def onEngineEvents(self, events, info):
 				self.done = True
@@ -1744,13 +1750,15 @@ def test_droppedPreRegisterBatchTriggersResyncAndHeldBatchesApplyInOrder(tmp_pat
 				self.VBufHandle = ctypes.c_void_p(vbufLib.create())
 				vbufLib.build(self.VBufHandle.value, FakeStream({doc!r}))
 				self.events = []
+			def applyUpdate(self, stream):
+				return vbufLib.update(self.VBufHandle, stream)
 			def onEngineEvents(self, events, info):
 				self.events.append(list(events))
 
 		resyncCalls = []
 		vbufEngine.resync = lambda bus, docPath: resyncCalls.append((bus, docPath))
 		# Prevent background _run thread from racing with direct _apply() calls in this unit test.
-		vbufUpdates._engineNext = lambda: None
+		vbufUpdates._start = lambda: None
 
 		# Case 1: incremental batch arrives before register() -> dropped -> register() triggers resync.
 		buf1 = FakeBuffer("/org/a11y/atspi/accessible/661")

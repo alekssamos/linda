@@ -1480,8 +1480,6 @@ def _isPresentationSelection(event) -> bool:
 	if eventType != "object:state-changed:selected" or not detail1:
 		return False
 	c = client()
-	if isinstance(c, _clientModule.Client) and source.ref is None:
-		return False
 	try:
 		parent = c.parent(source)
 		return parent is not None and c.role(parent) == "document presentation"
@@ -1722,7 +1720,7 @@ def _webkitEditorIn(box: Node) -> Node | None:
 		current = c.childAt(current, 0)
 	else:
 		return None
-	if current is None or c.attributes(current).get("toolkit") != WEBKIT_TOOLKIT:
+	if c.attributes(current).get("toolkit") != WEBKIT_TOOLKIT:
 		return None
 	editor = webkitEditorOf(current)
 	if editor is None and (editor := _webkitParagraphAtCaret(current)) is not None:
@@ -2404,16 +2402,13 @@ def processIDOf(node: Node) -> int:
 	if processID is not None:
 		return processID
 	c = client()
-	getProcessID = getattr(c, "processID", None)
-	if getProcessID is None:
-		return 0
 	try:
-		processID = getProcessID(node)
+		processID = c.processID(node)
 	except NodeGone:
 		# Asked of the application itself, which outlives a popup that vanished.
 		app = next((app for app in applications() if app.busName == node.busName), None)
 		try:
-			processID = getProcessID(app) if app is not None else 0
+			processID = c.processID(app) if app is not None else 0
 		except NodeGone:
 			processID = 0
 	if processID:
@@ -2468,11 +2463,9 @@ def _speakAnnouncement(text: str, node: Node) -> None:
 
 
 def _reportTextChange(obj, event) -> None:
+	from . import typedChars
+
 	eventType, _source, detail1, detail2, anyData = event
-	try:
-		from . import typedChars
-	except ImportError:
-		return
 	kind = "insert" if eventType.startswith("object:text-changed:insert") else "delete"
 	typedChars.handleTextChange(obj, kind, detail1, detail2, anyData if isinstance(anyData, str) else None)
 
@@ -3217,7 +3210,7 @@ def pumpAll() -> None:
 			"object:text-changed:insert:system",
 		):
 			curFocus = eventHandler.lastQueuedFocusObject
-			if getattr(curFocus, "_isSpreadsheetCell", False) and getattr(curFocus, "node", None) != node:
+			if getattr(curFocus, "_isSpreadsheetCell", False) and curFocus.node != node:
 				try:
 					if {"focused", "editable"} <= client().states(node):
 						_processFocus(("object:state-changed:focused", node, 1, 0, None))

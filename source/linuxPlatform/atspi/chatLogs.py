@@ -253,16 +253,13 @@ def handle(obj, event) -> None:
 	import config
 
 	eventType, source, offset, _length, inserted = event
-	appModule = getattr(obj, "appModule", None)
-	if (
-		getattr(appModule, "speakChatHistory", False)
-		and getattr(appModule, "chatHistoryKind", None) == "konversation"
-	):
+	appModule = obj.appModule
+	if not getattr(appModule, "speakChatHistory", False):
+		return
+	if getattr(appModule, "chatHistoryKind", None) == "konversation":
 		_handleKonversation(event)
 		return
 	if not eventType.startswith("object:text-changed:insert"):
-		return
-	if not getattr(getattr(obj, "appModule", None), "speakChatHistory", False):
 		return
 	if not isinstance(inserted, str) or not inserted.strip():
 		return
@@ -317,7 +314,7 @@ def _speak(text: str, node, visibleOnly: bool = False) -> None:
 	if handler._isWithheldWhileLocked(node):
 		return
 	focus = api.getFocusObject()
-	if focus is not None and focus.sleepMode == focus.SLEEP_FULL:
+	if focus.sleepMode == focus.SLEEP_FULL:
 		return
 	if visibleOnly:
 		try:

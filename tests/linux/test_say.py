@@ -535,6 +535,24 @@ def test_configurationComesFromWhereItIsAskedFor(tmp_path: Path):
 	fromDefaults.assertClean()
 
 
+def test_speaksWhenNvdaIniIsADirectory(tmp_path: Path):
+	home = Home(tmp_path / "home", config=None)
+	(home.configDir / "nvda.ini").mkdir()
+	run = say(home, "--synth", "transcript", "Test message.")
+	run.assertSpoke()
+	run.assertClean()
+
+
+def test_speaksWhenSpeechDictsIsAFile(home: Home):
+	dictionaries = home.configDir / "speechDicts"
+	shutil.rmtree(dictionaries)
+	dictionaries.touch()
+	run = say(home, "Test message.")
+	# The synthesizer is set in nvda.ini, which is still read.
+	assert run.assertSpoke()["synth"] == "transcript"
+	run.assertClean()
+
+
 def test_listsTheVoices(home: Home):
 	run = say(home, "--synth", "espeak", "--list-voices")
 	run.assertClean()

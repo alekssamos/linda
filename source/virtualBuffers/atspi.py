@@ -26,7 +26,7 @@ import ui
 import winUser
 import XMLFormatting
 from controlTypes import DescriptionFrom, IsCurrent, OutputReason, Role, State
-from linuxPlatform import pointer, vbufEngine, vbufLib
+from linuxPlatform import pointer, vbufEngine, vbufLib, vbufUpdates
 from linuxPlatform.atspi import accessibleFor, handler
 from linuxPlatform.atspi.client import AppHung, Node, NodeGone
 from linuxPlatform.atspi.textSource import TextSource, toolkitOf, unitFor
@@ -40,12 +40,6 @@ from . import (
 	VirtualBuffer,
 	VirtualBufferTextInfo,
 )
-
-try:
-	from linuxPlatform import vbufUpdates
-except ImportError:
-	# Without the update thread a buffer keeps the page as it was rendered, until NVDA+F5.
-	vbufUpdates = None
 
 #: The object path every accessible of the ATK bridge and of Qt has, with a number at its end.
 _PATH_PREFIX = "/org/a11y/atspi/accessible/"
@@ -168,34 +162,18 @@ def _state(state: State) -> str:
 
 def _localRole(obj) -> Role | None:
 	"""obj's role from local state only, without calling into the application."""
-	d = obj.__dict__
-	if "_cachedRole" in d:
-		return d["_cachedRole"]
-	cache = d.get("_propertyCache")
-	if isinstance(cache, dict) and "role" in cache:
-		return cache["role"]
-	if not hasattr(obj, "atspiRole"):
-		return getattr(obj, "role", None)
-	return None
+	return getattr(obj, "_cachedRole", None)
 
 
 def _localParent(obj, busName: str, focusAncestors: list | None = None, focusObj=None):
-	"""obj's parent from local caches (container, cached parent, or focus ancestry) on busName."""
-	d = obj.__dict__
-	parent = d.get("container")
-	if parent is None:
-		cache = d.get("_propertyCache")
-		if isinstance(cache, dict):
-			parent = cache.get("parent")
+	"""obj's parent from its cached container or the focus ancestry, on busName."""
+	parent = obj.__dict__.get("container")
 	if parent is None and focusAncestors is not None:
-		node = getattr(obj, "node", None)
-		if focusObj is not None and (
-			obj is focusObj or (node is not None and getattr(focusObj, "node", None) == node)
-		):
+		if getattr(focusObj, "node", None) == obj.node:
 			parent = focusAncestors[-1] if focusAncestors else None
-		elif node is not None:
+		else:
 			for i in range(len(focusAncestors) - 1, -1, -1):
-				if getattr(focusAncestors[i], "node", None) == node:
+				if getattr(focusAncestors[i], "node", None) == obj.node:
 					parent = focusAncestors[i - 1] if i > 0 else None
 					break
 	if parent is None:
@@ -289,7 +267,7 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 			self._addTableFacts(attrs)
 		if State.LINKED in states:
 			value = attrs.get("value")
-			if not value and hasattr(self.obj, "_linkUriForId"):
+			if not value:
 				try:
 					value = self.obj._linkUriForId(
 						int(attrs["controlIdentifier_docHandle"]),
@@ -299,9 +277,7 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 					value = ""
 			if value:
 				attrs["value"] = value
-				if hasattr(self.obj, "getLinkTypeInDocument") and (
-					linkType := self.obj.getLinkTypeInDocument(value)
-				):
+				if linkType := self.obj.getLinkTypeInDocument(value):
 					states.add(linkType)
 		attrs["role"] = role
 		attrs["states"] = states
@@ -420,7 +396,7 @@ class AtSpiBufferTextInfo(VirtualBufferTextInfo):
 				return None
 			obj = obj.parent
 			walkedUp = True
-		if obj is None or "Text" not in obj.atspiInterfaces:
+		if obj is None:
 			return None
 		targetDocHandle, targetID = docHandle, ID
 		if walkedUp:
@@ -641,8 +617,7 @@ class AtSpiBuffer(VirtualBuffer):
 		)
 		super().__init__(rootNVDAObject, backendName="atspi")
 		if (
-			getattr(rootNVDAObject, "atspiRole", None)
-			in ("document text", "document spreadsheet", "document presentation")
+			rootNVDAObject.atspiRole in ("document text", "document spreadsheet", "document presentation")
 			and self._forcedBrowseMode
 		):
 			self.disableAutoPassThrough = True
@@ -722,10 +697,9 @@ class AtSpiBuffer(VirtualBuffer):
 		self.complete = bool(info.get("complete"))
 		self._tables.clear()
 		self._linkUris.clear()
-		if vbufUpdates is not None:
-			vbufUpdates.register(self)
+		vbufUpdates.register(self)
 		self._takeFocus()
-		if (info.get("busy") or vbufLib.lib().VBuf_getTextLength(handle) == 0) and vbufUpdates is not None:
+		if info.get("busy") or vbufLib.lib().VBuf_getTextLength(handle) == 0:
 			import wx
 
 			self._loadHoldUntil = time.monotonic() + LOAD_HOLD_SECONDS
@@ -866,9 +840,7 @@ class AtSpiBuffer(VirtualBuffer):
 		"""The text say all reads next, while it reads this buffer."""
 		from speech import sayAll
 
-		handler = sayAll.SayAllHandler
-		active = handler._getActiveSayAll() if handler is not None else None
-		reader = getattr(active, "reader", None)
+		reader = getattr(sayAll.SayAllHandler._getActiveSayAll(), "reader", None)
 		if isinstance(reader, textInfos.offsets.OffsetsTextInfo) and reader.obj is self:
 			return reader
 		return None
@@ -896,10 +868,8 @@ class AtSpiBuffer(VirtualBuffer):
 				if isinstance(cause, NodeGone):
 					log.debugWarning("doAction failed because object is gone")
 					if cur is obj and not _retried and isinstance(curNode, Node):
-						resync = getattr(vbufEngine, "resync", None)
-						if callable(resync):
-							self._pendingActivateRetry = (time.monotonic(), curNode)
-							resync(self.busName, self.docPath)
+						self._pendingActivateRetry = (time.monotonic(), curNode)
+						vbufEngine.resync(self.busName, self.docPath)
 					return
 				log.debugWarning("doAction failed")
 			if cur.hasIrrelevantLocation:
@@ -924,23 +894,17 @@ class AtSpiBuffer(VirtualBuffer):
 			if tried and not canClick:
 				browseMode._sayCannotClick()
 		if activated:
-			reconcile = getattr(vbufEngine, "reconcile", None)
-			if callable(reconcile):
-				reconcile(self.busName, self.docPath)
+			vbufEngine.reconcile(self.busName, self.docPath)
 
 	def _unwatch(self) -> None:
-		unwatch = getattr(vbufEngine, "unwatch", None)
-		# An engine that does not watch documents has nothing to forget.
-		if unwatch is not None:
-			try:
-				unwatch(self.busName, self.docPath)
-			except Exception:
-				log.exception("The engine could not stop watching the document")
+		try:
+			vbufEngine.unwatch(self.busName, self.docPath)
+		except Exception:
+			log.exception("The engine could not stop watching the document")
 
 	def unloadBuffer(self):
 		self._pendingActivateRetry = None
-		if vbufUpdates is not None:
-			vbufUpdates.unregister(self)
+		vbufUpdates.unregister(self)
 		self._unwatch()
 		if self.VBufHandle:
 			vbufLib.destroy(self.VBufHandle.value)
@@ -956,9 +920,7 @@ class AtSpiBuffer(VirtualBuffer):
 			self._loadHold = None
 			# Held, it had not been told the load was done, and would say "Loading document..." for a page
 			# already gone.
-			progress = getattr(self, "_loadProgressCallLater", None)
-			if progress is not None:
-				progress.Stop()
+			self._loadProgressCallLater.Stop()
 		super().terminate()
 
 	def _primeActions(self) -> None:
@@ -1168,7 +1130,7 @@ class AtSpiBuffer(VirtualBuffer):
 		self._focusedListItem = None
 		if reason == OutputReason.FOCUS and self.passThrough:
 			focus = api.getFocusObject()
-			if focus is not None and _localRole(focus) == Role.LISTITEM:
+			if _localRole(focus) == Role.LISTITEM:
 				self._focusedListItem = (info._startOffset, focus)
 		try:
 			return super()._set_selection(info, reason=reason)
@@ -1257,7 +1219,7 @@ class AtSpiBuffer(VirtualBuffer):
 		treeInterceptorHandler.post_browseModeStateChange.notify(browseMode=not self.passThrough)
 
 	def shouldPassThrough(self, obj, reason: OutputReason | None = None) -> bool:
-		if reason is not None and getattr(self.rootNVDAObject, "atspiRole", None) in (
+		if reason is not None and self.rootNVDAObject.atspiRole in (
 			"document text",
 			"document spreadsheet",
 			"document presentation",

@@ -2182,6 +2182,9 @@ class SpreadsheetCell(AtSpi):
 	text content through AtspiTextInfo, and silences the editable, multi-line and single-cell
 	unselected states until inline cell editing begins."""
 
+	#: Whether the caret has moved or the text changed in this cell since it took the focus.
+	_editingOnCell = False
+
 	def event_gainFocus(self) -> None:
 		self._editingOnCell = False
 		self.invalidateCache()
@@ -2200,20 +2203,16 @@ class SpreadsheetCell(AtSpi):
 	def event_textChange(self) -> None:
 		self._editingOnCell = True
 		self.invalidateCache()
-		if (nxt := getattr(super(), "event_textChange", None)) is not None:
-			nxt()
 
 	def event_textInsert(self) -> None:
 		self._editingOnCell = True
 		self.invalidateCache()
-		if (nxt := getattr(super(), "event_textInsert", None)) is not None:
-			nxt()
 
 	def _get__isEditing(self) -> bool:
 		"""Whether this Calc cell is currently in inline edit mode."""
 		if "Text" not in self.atspiInterfaces:
 			return False
-		if not (getattr(self, "_editingOnCell", False) or "active" in self.atspiStates):
+		if not (self._editingOnCell or "active" in self.atspiStates):
 			return False
 		try:
 			return _client().caretOffset(self.node) >= 0

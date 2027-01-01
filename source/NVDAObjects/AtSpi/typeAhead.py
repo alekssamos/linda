@@ -130,6 +130,10 @@ class Items(Protocol):
 	def texts(self, indices: list[int], timeout: float) -> dict[int, str | None]:
 		"""text for each of many items at once; None for one that could not be read in time."""
 
+	def hasFocus(self, index: int | None = None) -> bool:
+		"""Whether the item at index, or the one NVDA has the focus on when None, still has the keyboard
+		focus."""
+
 	def focus(self, index: int) -> bool:
 		"""Move the focus to the item at index, and select it as the arrow keys would."""
 
@@ -578,23 +582,14 @@ class FirstLetterNavigation(NVDAObject):
 		# second or more wait for it, and add to its prefix all the same.
 		now = gesture._linuxKeyEvent.time
 		try:
-			import wx
+			import api
 
-			if wx.GetApp() is not None:
-				import api
-
-				api.processPendingEvents(processEventQueue=False)
+			api.processPendingEvents(processEventQueue=False)
 			items = self._firstLetterItems()
 			if items is None:
 				gesture.send()
 				return
-			expected = _search.expectedFocus(items, now)
-			hasFocus = getattr(items, "hasFocus", None)
-			if callable(hasFocus):
-				focused = hasFocus(expected)
-			else:
-				focused = expected is not None or "focused" in _client().states(self.node)
-			if not focused:
+			if not items.hasFocus(_search.expectedFocus(items, now)):
 				# The keyboard left the list before NVDA's focus followed: drop the active search and
 				# pass the key on to whatever now has focus (issue #139, points 1 and 10).
 				_search._restart()
