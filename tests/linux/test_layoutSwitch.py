@@ -159,3 +159,33 @@ def test_oneThatCannotBeSaidOrAClosedDisplayBreaksNothing(tmp_path: Path):
 	result.assertClean(ignoring=("logErrors",))
 	assert result.value == {"said": ["Russian", "English (US)"], "ended": True}
 	assert len(result.logErrors) == 1 and "Saying the keyboard layout switched to" in result.logErrors[0]
+
+
+@pytest.mark.rigSession("x11")
+def test_layoutCatalogueUsesTheXkbPrefixWhenNeeded(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		"""
+from unittest.mock import patch
+import languageHandler
+from linuxPlatform.keys import layoutSwitch, swayLayout
+
+with (
+	patch.object(swayLayout, "_includePaths", return_value=["/data/X11/xkb"]) as paths,
+	patch.object(layoutSwitch.gettext, "translation") as translate,
+):
+	languageHandler.getLanguage = lambda: "ru"
+	translate.return_value.gettext.return_value = "Default"
+	assert layoutSwitch.title("Russian") == "Default"
+	paths.assert_not_called()
+	layoutSwitch._translations.cache_clear()
+	translate.side_effect = [FileNotFoundError, translate.return_value]
+	translate.return_value.gettext.return_value = "Русская"
+	assert layoutSwitch.title("Russian") == "Русская"
+	translate.assert_called_with("xkeyboard-config", localedir="/data/locale", languages=["ru"])
+	languageHandler.getLanguage = lambda: "missing"
+	translate.side_effect = FileNotFoundError
+	assert layoutSwitch.title("Russian") == "Russian"
+""",
+	)
+	done.assertClean()

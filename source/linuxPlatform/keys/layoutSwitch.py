@@ -12,6 +12,8 @@ import select
 import struct
 import threading
 from collections.abc import Callable
+from functools import lru_cache
+from pathlib import Path
 
 from logHandler import log
 
@@ -41,8 +43,32 @@ def title(description: str) -> str:
 
 	# There is no language until NVDA has set its own, as it starts.
 	language = languageHandler.getLanguage() or "en"
-	translations = gettext.translation("xkeyboard-config", languages=[language], fallback=True)
-	return translations.gettext(description)
+	return _translations(language).gettext(description)
+
+
+@lru_cache(maxsize=4)
+def _translations(language: str) -> gettext.NullTranslations:
+	"""Look beside the installed XKB data when Python and XKB have different prefixes."""
+	domain = "xkeyboard-config"
+	try:
+		return gettext.translation(domain, languages=[language])
+	except FileNotFoundError:
+		pass
+
+	from . import swayLayout
+
+	for directory in swayLayout._includePaths():
+		# xkeyboard-config installs X11/xkb and locale under the same data directory.
+		root = Path(directory)
+		if root.parts[-2:] != ("X11", "xkb"):
+			continue
+		try:
+			return gettext.translation(
+				domain, localedir=str(root.parent.parent / "locale"), languages=[language]
+			)
+		except FileNotFoundError:
+			continue
+	return gettext.NullTranslations()
 
 
 class XLayoutWatch:
