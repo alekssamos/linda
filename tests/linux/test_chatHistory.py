@@ -294,6 +294,48 @@ CHAT = """
 		written(shown, ("\\n", None), ("(12:00:01) ", STAMP), ("Tomek:", NAME), (" hi", None), (TYPING, NOTICE))
 	)
 
+	# A word joiner written after the sender's name and taken away at once, as was heard in a conversation
+	# on Telegram: over a blank notice, with another written and gone after it; with a notice in the same
+	# insertion; and in the first message of a conversation, which no line comes before.
+	JOINER = "\\u2060"
+	SENDER = "\\nTomek: "
+	clock[0] += 1
+	notice = end(shown) - len(TYPING)
+	removing = removed(shown, notice, len(TYPING))
+	appended(shown, BLANK, NOTICE)
+	appended(shown, SENDER + JOINER + "Z wtyczki")
+	result["message whose word joiner was taken away"] = pump(
+		removing,
+		announced(shown, notice, BLANK + SENDER + JOINER + "Z wtyczki"),
+		removed(shown, notice, len(BLANK)),
+		inserted(shown, end(shown), BLANK, NOTICE),
+		removed(shown, notice + len(SENDER), len(JOINER)),
+		removed(shown, end(shown) - len(BLANK), len(BLANK)),
+	)
+	start = end(shown)
+	result["the same with a notice in one insertion"] = pump(
+		written(shown, (SENDER + JOINER + "Znowu z niej", None), (TYPING, NOTICE)),
+		removed(shown, start + len(SENDER), len(JOINER)),
+	)
+	first = node(PIDGIN, "/first", behindPane, "text", "multi-line", "visible", "focusable")
+	result["the same in the first message"] = pump(
+		written(first, ("Ola: " + JOINER + "Pierwsza", None)), removed(first, len("Ola: "), len(JOINER))
+	)
+	# A message in an isolate, whose closing mark is an invisible character that stays at its end: alone,
+	# and with a notice written after it in the same batch.
+	ISOLATED = "\\u2067مرحبا\\u2069"
+	isolated = node(PIDGIN, "/isolated", behindPane, "text", "multi-line", "visible", "focusable")
+	result["the same in a message ending in an invisible character"] = pump(
+		written(isolated, ("Ola: " + JOINER + ISOLATED, None)),
+		removed(isolated, len("Ola: "), len(JOINER)),
+	)
+	start = end(isolated)
+	result["the same with a notice after it"] = pump(
+		written(isolated, ("\\nOla: " + JOINER + ISOLATED, None)),
+		removed(isolated, start + len("\\nOla: "), len(JOINER)),
+		inserted(isolated, end(isolated), "\\nOla pisze…", NOTICE),
+	)
+
 	result["notice behind"] = pump(inserted(behind, end(behind), "\\nBasia pisze…", NOTICE))
 	clock[0] += 1
 	result["the same notice a second later"] = pump(
@@ -317,7 +359,8 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 	ten seconds later or after a message, and not the blank one; a message and the notice after it, joined
 	into one insertion or in one batch; no notice that was gone by the time it was handled, alone or after a
 	message in one insertion with it, which is still spoken; text a buddy wrote smaller or lighter, and a
-	message's timestamp, as part of the message; nothing with dynamic content off, nor from Pidgin in the
+	message's timestamp, as part of the message; a message that lost an invisible character by the time it
+	was handled, with one at its end kept; nothing with dynamic content off, nor from Pidgin in the
 	background, nor from an application whose app module does not ask; and nothing of a message logged."""
 	done = harness.runChild(tmp_path, CHAT, prepare="config", timeout=120, recordLevel=0)
 	done.assertClean()
@@ -344,6 +387,11 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 		"light text": ["Tomek: po cichu"],
 		"message with a timestamp": ["(12:00:00) Tomek: Hej"],
 		"message with a timestamp and a notice in one insertion": ["(12:00:01) Tomek: hi", "Tomek pisze…"],
+		"message whose word joiner was taken away": ["Tomek: Z wtyczki"],
+		"the same with a notice in one insertion": ["Tomek: Znowu z niej", "Tomek pisze…"],
+		"the same in the first message": ["Ola: Pierwsza"],
+		"the same in a message ending in an invisible character": ["Ola: \u2067مرحبا\u2069"],
+		"the same with a notice after it": ["Ola: \u2067مرحبا\u2069", "Ola pisze…"],
 		"notice behind": ["Basia pisze…"],
 		"the same notice a second later": [],
 		"dynamic content off": [],
@@ -361,6 +409,9 @@ def test_messagesAndTypingInPidgin(tmp_path: Path) -> None:
 		"znowu",
 		"drobnym",
 		"Hej",
+		"wtyczki",
+		"Pierwsza",
+		"مرحبا",
 	):
 		assert not any(text in record for record in done.logRecords), done.logRecords
 
