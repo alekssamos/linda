@@ -382,6 +382,11 @@ def holdsKeyboard() -> bool:
 	return _holding
 
 
+def holdsNvdaChord() -> bool:
+	"""Whether the input source still has an X grab kept for an NVDA chord."""
+	return getattr(_source, "holdsNvdaChord", False)
+
+
 def _onBrowseModeStateChange() -> None:
 	_changed.set()
 

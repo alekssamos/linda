@@ -162,6 +162,10 @@ class RoutedKeySource:
 		return self._isKernel
 
 	@property
+	def holdsNvdaChord(self) -> bool:
+		return getattr(self._x, "holdsNvdaChord", False)
+
+	@property
 	def isWatchingControllers(self) -> bool:
 		"""Whether the connected kernel source is watching game controllers."""
 		kernel = self._kernel
