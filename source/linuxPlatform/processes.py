@@ -42,6 +42,7 @@ portedAppModules: frozenset[str] = frozenset(
 		"mate_screensaver_dialog",
 		"wnck_applet",
 		"soffice",
+		"poedit",
 		"pidgin",
 		"konversation",
 		"telegram",
