@@ -1339,14 +1339,16 @@ class AtSpi(NVDAObject):
 			return 0
 
 	def getActionName(self, index=None) -> str:
-		index = index or self.defaultActionIndex
+		if index is None:
+			index = self.defaultActionIndex
 		try:
 			return _client().actions(self.node)[index][0]
 		except (NodeGone, IndexError):
 			raise NotImplementedError from None
 
 	def doAction(self, index=None) -> None:
-		index = index or self.defaultActionIndex
+		if index is None:
+			index = self.defaultActionIndex
 		try:
 			if not _client().doAction(self.node, index):
 				raise NotImplementedError
@@ -1799,16 +1801,19 @@ class DesktopNotification(Notification, AtSpi):
 
 	def event_alert(self) -> None:
 		import config
+		import notificationHistory
 		import ui
 
-		if not config.conf["presentation"]["reportHelpBalloons"]:
-			return
 		text = self.notificationText
 		spoken = (self.node.key, text)
 		if not text or DesktopNotification._lastSpoken == spoken:
 			return
+
 		DesktopNotification._lastSpoken = spoken
-		ui.message(text)
+		notificationHistory.addNotification(text, self)
+
+		if config.conf["presentation"]["reportHelpBalloons"]:
+			ui.message(text)
 
 	event_show = event_alert
 

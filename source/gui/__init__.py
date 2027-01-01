@@ -749,6 +749,9 @@ def initialize():
 	wx.GetApp().SetTopWindow(mainFrame)
 	ownGui.initialize(wx.GetApp())
 	speakService.start()
+	from linuxPlatform import plasmaNotifications
+
+	plasmaNotifications.start()
 
 	# Set up GUI persistence
 	persistenceManager = wx.lib.agw.persist.PersistenceManager.Get()
@@ -759,6 +762,9 @@ def initialize():
 
 def terminate():
 	global mainFrame
+	from linuxPlatform import plasmaNotifications
+
+	plasmaNotifications.stop()
 	speakService.stop()
 	wx.lib.agw.persist.PersistenceManager.Free()
 	mainFrame = None

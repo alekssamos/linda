@@ -412,6 +412,7 @@ linuxPlatform/soundThemes/onj/exit.wav
 linuxPlatform/soundThemes/onj/focusMode.wav
 linuxPlatform/soundThemes/onj/start.wav
 linuxPlatform/speakService.py
+linuxPlatform/plasmaNotifications.py
 linuxPlatform/synthDriverPaths.py
 linuxPlatform/systemdNotify.py
 linuxPlatform/tesseract.py
@@ -722,3 +723,5 @@ winBindings/icu.py
 winInputHook.py
 winKernel.py
 winUser.py
+notificationHistory.py
+gui/notificationHistory.py

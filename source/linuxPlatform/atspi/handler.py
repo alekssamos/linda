@@ -621,7 +621,7 @@ def _isSwitcherLabel(event) -> bool:
 
 #: Applications that show their notifications inside a window of their own, among some twenty other
 #: showing events of theirs that would leave a notification's past the per-application limit.
-_NOTIFYING_SHELLS = frozenset({"gnome-shell"})
+_NOTIFYING_SHELLS = frozenset({"gnome-shell", "plasmashell"})
 
 
 def _isShellNotificationShown(event) -> bool:
