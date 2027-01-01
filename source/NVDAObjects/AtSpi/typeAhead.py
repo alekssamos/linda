@@ -638,6 +638,11 @@ class FirstLetterIconView(FirstLetterNavigation):
 	"""GTK's or Caja's icon view that has the focus itself, no icon having it, as Caja's has as a folder
 	opens: the search starts from the first icon."""
 
+	def invalidateFirstLetterSearch(self) -> None:
+		"""The prefix and cached names no longer apply when this view shows a different folder."""
+		if _search.key == self.node.key:
+			_search.key = None
+
 	def _firstLetterItems(self) -> Items | None:
 		return ChildItems(self.node, "icon", -1)
 
