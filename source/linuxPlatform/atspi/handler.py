@@ -2142,6 +2142,23 @@ def _processFocus(event, mayRetry: bool = True) -> bool:
 			_retryCounts[(again[0], again[1].key)] = len(RETRY_DELAYS_SECONDS)
 			_retryAt(time.monotonic() + INVALID_RETRY_SECONDS, again)
 		return False
+	# A delayed native focus event must not replace a verified
+	# Wine keyboard focus while XWayland owns the keyboard.
+	import api
+
+	from linuxPlatform import sessionLock
+
+	currentFocus = eventHandler.lastQueuedFocusObject or api.getFocusObject()
+	if (
+		any(cls.__module__.startswith("NVDAObjects.Wine") for cls in type(currentFocus).__mro__)
+		and not sessionLock.isLocked()
+		and processIDOf(source) != os.getpid()
+		and wineArbitrator._xwaylandFocusedWinePid() is not None
+		and wineArbitrator.isWineForeground()
+	):
+		log.debug("AT-SPI focus: preserving verified XWayland Wine focus")
+		return False
+
 	_focusWhileHung.clear()
 	_activationWhileHung.clear()
 	if not _isSwitcher(source):

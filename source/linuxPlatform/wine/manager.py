@@ -683,6 +683,48 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+def _isSpuriousPaneFocus(sessionId, state, snap):
+	"""Reject pane focus events contradicted by actual Wine keyboard focus."""
+	from . import arbitrator
+
+	previous = state.focusedSnapshot
+	if not isinstance(previous, dict):
+		return False
+
+	if (
+		previous.get("role") != "EDITABLETEXT"
+		or not previous.get("hasText")
+		or not previous.get("id")
+		or not previous.get("hwnd")
+		or not previous.get("winPid")
+		or snap.get("role") != "PANE"
+		or snap.get("hasText")
+		or snap.get("winPid") != previous.get("winPid")
+		or snap.get("hwnd") == previous.get("hwnd")
+	):
+		return False
+
+	if not arbitrator.isWineForeground():
+		return False
+
+	result = _callSession(sessionId, "a11y.getFocused", {})
+	if not isinstance(result, dict):
+		return False
+
+	actual = result.get("snapshot")
+	foreground = result.get("foregroundHwnd")
+
+	return (
+		isinstance(actual, dict)
+		and bool(foreground)
+		and actual.get("role") == "EDITABLETEXT"
+		and bool(actual.get("hasText"))
+		and all(actual.get(key) == previous.get(key) for key in ("id", "hwnd", "winPid", "isPassword"))
+		and state.focusedSnapshot is previous
+		and arbitrator.isWineForeground()
+	)
+
+
 def _takeOver(obj: Any, snap: dict[str, Any]) -> dict[str, Any] | None:
 	"""Move an object whose bridge has ended to the bridge that replaced it and now reports its window
 	as *snap*, so that this window is not news. Returns the object's earlier snapshot, or None if the
@@ -752,6 +794,8 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 	state = _ensureSession(session)
 	snap = _registerSnapshot(session.sessionId, params.get("snapshot"))
 	if snap is None:
+		return
+	if _isSpuriousPaneFocus(session.sessionId, state, snap):
 		return
 	with _lock:
 		st = _sessions.get(session.sessionId)
