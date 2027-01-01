@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from logHandler import log
 
-from . import VIRTUAL_KEYBOARD, CaptureMode, KeySource, deliveryWatch, keydClient
+from . import VIRTUAL_KEYBOARD, CaptureMode, KeySource, deliveryWatch, keydClient, layoutSwitch
 from .route import FEATURES, RoutedKeySource
 from .waylandEnvironment import WaylandEnvironment
 
@@ -126,6 +126,7 @@ class WaylandRoute(RoutedKeySource):
 		watch = self._watch or self._newWatch()
 		environment.onDevice = self._onDevice
 		environment.onNotice = self._onNotice
+		environment.onSwitched = self._onLayoutSwitched
 		environment.onPassedLock = watch.passedLock
 		environment.onLocks = watch.locks
 		environment.onVirtual = watch.virtual
@@ -464,6 +465,10 @@ class WaylandRoute(RoutedKeySource):
 		if notice not in self._saidNotices:
 			self._saidNotices.add(notice)
 			self._later(notice)
+
+	def _onLayoutSwitched(self, description: str) -> None:
+		if not layoutSwitch.isShownByDesktop():
+			self._later(layoutSwitch.title(description))
 
 	# The keyboard.
 

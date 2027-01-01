@@ -147,6 +147,7 @@ The following results come mainly from NixOS virtual machines. A user also repor
 ### Across desktops
 
 * The tests covered starting Linda, using Insert and Caps Lock as modifiers, typing echo and Polish AltGr characters. They also checked that the keyboard was released when Linda froze, that restarting the service restored access and that the emergency chord worked. In the freeze tests, typing reached applications again after about three seconds.
+* When you switch the keyboard layout, Linda says its name. It says nothing on GNOME and Plasma, which show the layout themselves.
 * Mouse tracking, the mouse wheel commands, moving between the mouse and the navigator object, Screen Curtain and Visual Highlight are unavailable on Wayland. **Your screen remains visible even if you previously enabled Screen Curtain.**
 * You can click or lock the left and right buttons at the current pointer position when `linda-keyd` grants pointer support. A separate virtual pointer handles these requests. A keyboard-only client keeps its usual keyboard device. The service needs systemd 253 or newer to supply the second device descriptor with `OpenFile=`. With an older service or without that descriptor, Linda announces “Not available in this Wayland session” and keyboard handling continues.
 * Linda announces a click when the helper confirms that it sent both the press and release. A refused move cancels queued clicks. Changing sessions releases held buttons. Linda cannot track the physical pointer or detect a left-handed mouse configuration on Wayland.

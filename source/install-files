@@ -369,6 +369,7 @@ linuxPlatform/keys/gamescopeLayout.py
 linuxPlatform/keys/kernel.py
 linuxPlatform/keys/keyMap.py
 linuxPlatform/keys/keydClient.py
+linuxPlatform/keys/layoutSwitch.py
 linuxPlatform/keys/route.py
 linuxPlatform/keys/shadowGroup.py
 linuxPlatform/keys/swayLayout.py
