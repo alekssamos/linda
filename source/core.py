@@ -676,6 +676,10 @@ def main():
 	import config
 
 	config.initialize()
+	from linuxPlatform import session
+
+	if session.isRestrictedGreeter():
+		config.conf["speech"]["synth"] = "espeak"
 	if config.conf["development"]["enableScratchpadDir"]:
 		log.info("Developer Scratchpad mode enabled")
 	if languageHandler.isLanguageForced():
@@ -960,6 +964,12 @@ def main():
 	def _doPostNvdaStartupAction():
 		log.debug("Notify of postNvdaStartup action")
 		postNvdaStartup.notify()
+		if session.isGdmGreeter():
+			# Translators: A short confirmation spoken when Linda starts at the login screen.
+			speech.speakMessage(_("GNOME login screen"))
+		elif session.isRestrictedGreeter():
+			# Translators: Confirmation spoken when Linda starts before the user signs in.
+			speech.speakMessage(_("Login screen"))
 
 	queueHandler.queueFunction(queueHandler.eventQueue, _doPostNvdaStartupAction)
 

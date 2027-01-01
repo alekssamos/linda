@@ -1,10 +1,10 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: nvda\n"
+"Project-Id-Version: linda\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-30 07:36+0000\n"
-"PO-Revision-Date: 2026-11-02 00:15\n"
-"Last-Translator: \n"
+"POT-Creation-Date: 2026-12-18 16:36+0100\n"
+"PO-Revision-Date: 2026-12-18 16:49+0100\n"
+"Last-Translator: David Parduhn <xkill85@gmx.net>\n"
 "Language-Team: German\n"
 "Language: de_DE\n"
 "MIME-Version: 1.0\n"
@@ -16,6 +16,7 @@ msgstr ""
 "X-Crowdin-Language: de\n"
 "X-Crowdin-File: nvda.pot\n"
 "X-Crowdin-File-ID: 2\n"
+"X-Generator: Poedit 3.10\n"
 
 #. Translators: shown when an addon API version string is unknown
 #. Translators: The word for an unknown control type.
@@ -21319,3 +21320,527 @@ msgctxt "remote"
 msgid "Remote NVDA not connected"
 msgstr "NVDA via Fernzugriff nicht verbunden"
 
+#: linux/linda.desktop:3
+msgid "Linda"
+msgstr "Linda"
+
+#: linux/linda.desktop:4
+msgid "Screen Reader"
+msgstr "Screenreader"
+
+#: linux/linda.desktop:5
+msgid "Read the desktop aloud and in braille, with NVDA's commands"
+msgstr "Den Desktop mit NVDA-Befehlen über Sprache und Braille erkunden"
+
+#: linux/linda.desktop:9
+msgid "screen reader;speech;braille;NVDA;accessibility;"
+msgstr "Screenreader;Sprache;Braille;NVDA;Barrierefreiheit;"
+
+#: source/browseMode.py:83
+msgid "NVDA cannot click here"
+msgstr "NVDA kann hier nicht klicken"
+
+#: source/easeOfAccess.py:70
+msgid "Start after sign-in"
+msgstr "Nach der Anmeldung starten"
+
+#: source/globalCommands.py:127 source/gui/settingsDialogs.py:3496
+msgid "Resource Monitor"
+msgstr "Ressourcenüberwachung"
+
+#: source/globalCommands.py:1868
+msgid "Opens or closes a read-only view of the focused window's text."
+msgstr ""
+"Öffnet oder schließt eine schreibgeschützte Ansicht des Textes des fokussierten Fensters."
+
+#: source/globalCommands.py:3418
+msgid "Takes the keyboard back after the emergency chord let it go"
+msgstr ""
+"Übernimmt die Tastatur wieder, nachdem sie mit der Notfall-Tastenkombination freigegeben wurde"
+
+#: source/globalCommands.py:5113
+msgid "Enter the Resource Monitor command layer."
+msgstr "Aktiviert die Befehlsebene der Ressourcenüberwachung."
+
+#: source/globalCommands.py:5133
+msgid ""
+"Presents used RAM, average CPU load, and load average. If pressed twice, copies the "
+"information to the clipboard."
+msgstr ""
+"Gibt den belegten Arbeitsspeicher, die durchschnittliche CPU-Auslastung und die mittlere "
+"Systemlast aus. Bei zweimaligem Drücken werden die Informationen in die Zwischenablage "
+"kopiert."
+
+#: source/globalCommands.py:5147
+msgid ""
+"Presents the average CPU load, load averages, CPU temperature if available, and the load of "
+"each core. If pressed twice, copies the information to the clipboard."
+msgstr ""
+"Gibt die durchschnittliche CPU-Auslastung, die mittlere Systemlast, die CPU-Temperatur (falls "
+"verfügbar) und die Auslastung der einzelnen Kerne aus. Bei zweimaligem Drücken werden die "
+"Informationen in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5161
+msgid ""
+"Presents the used and total RAM and swap space. If pressed twice, copies the information to "
+"the clipboard."
+msgstr ""
+"Gibt den belegten und den gesamten Arbeits- und Auslagerungsspeicher aus. Bei zweimaligem "
+"Drücken werden die Informationen in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5175
+msgid ""
+"Presents the used and total space of mounted local, removable, and network filesystems. If "
+"pressed twice, copies the information to the clipboard."
+msgstr ""
+"Gibt den belegten und den gesamten Speicherplatz auf eingebundenen lokalen Laufwerken, "
+"Wechseldatenträgern und Netzlaufwerken aus. Bei zweimaligem Drücken werden die Informationen "
+"in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5189
+msgid ""
+"Announces the wireless network name (SSID), signal strength, and security type. If pressed "
+"twice, copies the information to the clipboard."
+msgstr ""
+"Gibt den Namen des WLANs (SSID), die Signalstärke und den Sicherheitstyp aus. Bei zweimaligem "
+"Drücken werden die Informationen in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5203
+msgid ""
+"Announces the Linux distribution, CPU architecture, kernel version, and desktop session. If "
+"pressed twice, copies the information to the clipboard."
+msgstr ""
+"Gibt die Linux-Distribution, die CPU-Architektur, die Kernel-Version und die Desktop-Sitzung "
+"aus. Bei zweimaligem Drücken werden die Informationen in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5217
+msgid ""
+"Announces the system's uptime. If pressed twice, copies the information to the clipboard."
+msgstr ""
+"Gibt die Betriebszeit des Systems aus. Bei zweimaligem Drücken werden die Informationen in "
+"die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5231
+msgid ""
+"Announces GPU usage and temperature. If pressed twice, copies the information to the "
+"clipboard."
+msgstr ""
+"Gibt die Auslastung und Temperatur der GPU aus. Bei zweimaligem Drücken werden die "
+"Informationen in die Zwischenablage kopiert."
+
+#: source/globalCommands.py:5245
+msgid "Announces GPU memory usage. If pressed twice, copies the information to the clipboard."
+msgstr ""
+"Gibt die GPU-Speicherbelegung aus. Bei zweimaligem Drücken werden die Informationen in die "
+"Zwischenablage kopiert."
+
+#: source/gui/settingsDialogs.py:1923
+msgid "&First-letter navigation in lists and trees"
+msgstr "&Navigation mit Anfangsbuchstaben in Listen und Baumansichten"
+
+#: source/gui/settingsDialogs.py:3345
+msgid "&Swap line and paragraph navigation"
+msgstr "Navigation nach &Zeilen und Absätzen vertauschen"
+
+#: source/gui/settingsDialogs.py:3480
+msgid "Sound Themes"
+msgstr "Klangschemata"
+
+#: source/linuxPlatform/atspi/handler.py:1232
+msgid ""
+"NVDA cannot reach the accessibility bus, so it cannot read any program or its own windows. "
+"Check that at-spi2-core is installed and its bus launcher is running, then restart NVDA."
+msgstr ""
+"NVDA kann den Barrierefreiheitsbus nicht erreichen, daher kann es weder Programme noch eigene "
+"Fenster lesen. Überprüfen Sie, ob at-spi2-core installiert ist und der Bus-Launcher läuft, "
+"und starten Sie dann NVDA neu."
+
+#: source/linuxPlatform/atspi/status.py:194
+#, python-brace-format
+msgid ""
+"{programs} was started before accessibility was on and cannot be read until it is restarted"
+msgid_plural ""
+"{programs} were started before accessibility was on and cannot be read until they are "
+"restarted"
+msgstr[0] ""
+"{programs} wurde gestartet, bevor Barrierefreiheit aktiviert war, und kann nicht gelesen "
+"werden, bis es neu gestartet wird"
+msgstr[1] ""
+"{programs} wurden gestartet, bevor Barrierefreiheit aktiviert war, und können nicht gelesen "
+"werden, bis sie neu gestartet werden"
+
+#: source/linuxPlatform/atspi/typedChars.py:796
+msgid "NVDA's idea of the keyboard layout differs from the desktop's"
+msgstr "NVDA und die Desktop-Umgebung verwenden unterschiedliche Tastaturbelegungen"
+
+#: source/linuxPlatform/clipboard.py:109
+msgid "NVDA cannot copy to the clipboard in this session"
+msgstr "NVDA kann in dieser Sitzung nicht in die Zwischenablage kopieren"
+
+#: source/linuxPlatform/clipboard.py:115
+msgid "NVDA cannot read the clipboard here"
+msgstr "NVDA kann die Zwischenablage hier nicht lesen"
+
+#: source/linuxPlatform/controlSocket.py:105
+msgid "Remote Access is disabled. Enable it in settings before opening a Remote Access link."
+msgstr ""
+"Der Fernzugriff ist deaktiviert. Aktivieren Sie ihn in den Einstellungen, bevor Sie einen "
+"Fernzugriffslink öffnen."
+
+#: source/linuxPlatform/controllerSettings.py:16
+msgid "Buttons and D-pad"
+msgstr "Tasten und Steuerkreuz"
+
+#: source/linuxPlatform/controllerSettings.py:18
+msgid "Buttons, D-pad, and analog sticks"
+msgstr "Tasten, Steuerkreuz und Analogsticks"
+
+#: source/linuxPlatform/controllerSettings.py:28
+msgid "Speech interrupt for &game controllers:"
+msgstr "Sprachausgabe bei Eingaben am &Gamecontroller unterbrechen:"
+
+#: source/linuxPlatform/controllerSettings.py:37
+msgid "Game controller stick dead &zone (%):"
+msgstr "Tot&zone der Analogsticks (%):"
+
+#: source/linuxPlatform/inputHook.py:188
+msgid "NVDA reads no keyboard here"
+msgstr "NVDA erfasst hier keine Tastatureingaben"
+
+#: source/linuxPlatform/inputHook.py:713
+msgid "NVDA cannot type into programs here."
+msgstr "NVDA kann hier keine Tastatureingaben an Programme senden."
+
+#: source/linuxPlatform/keyRouteChoice.py:19
+msgid "linda-keyd"
+msgstr "linda-keyd"
+
+#: source/linuxPlatform/keyRouteChoice.py:24
+msgid "the X display alone in an X session, linda-keyd in this one"
+msgstr "in einer X-Sitzung nur der X-Server, in dieser Sitzung linda-keyd"
+
+#: source/linuxPlatform/keyRouteChoice.py:30
+msgid "linda-keyd when it lets NVDA, otherwise the X display"
+msgstr "linda-keyd, sofern der Zugriff erlaubt ist, sonst der X-Server"
+
+#: source/linuxPlatform/keyRouteChoice.py:33
+msgid "the X display alone"
+msgstr "nur der X-Server"
+
+#: source/linuxPlatform/keyRouteChoice.py:42
+msgid "Take &keys from:"
+msgstr "Quelle für &Tastatureingaben:"
+
+#: source/linuxPlatform/keys/desktopLayout.py:104
+msgid "NVDA cannot find this desktop's keyboard layout, so it reads keys as US English."
+msgstr ""
+"NVDA kann die Tastaturbelegung der Desktop-Umgebung nicht ermitteln und verwendet daher die "
+"US-amerikanische Belegung."
+
+#: source/linuxPlatform/keys/route.py:220
+msgid "NVDA is set to read keys from the X display"
+msgstr "NVDA ist so eingestellt, dass es Tastatureingaben vom X-Server liest"
+
+#: source/linuxPlatform/keys/route.py:226
+msgid "NVDA has the keyboard already"
+msgstr "NVDA hat die Tastatur bereits übernommen"
+
+#: source/linuxPlatform/keys/route.py:232
+msgid "linda-keyd holds no keyboard now, and takes it for NVDA as soon as it may"
+msgstr ""
+"linda-keyd hat zurzeit keine Tastatur erfasst und übernimmt sie für NVDA, sobald dies möglich "
+"ist"
+
+#: source/linuxPlatform/keys/route.py:451
+msgid ""
+"Another program holds linda-keyd for this session, so NVDA takes its keys from the X display. "
+"If you started no other screen reader, something may be reading your keys."
+msgstr ""
+"Ein anderes Programm verwendet linda-keyd für diese Sitzung. NVDA liest die Tastatureingaben "
+"daher vom X-Server. Falls Sie keinen anderen Screenreader gestartet haben, liest "
+"möglicherweise ein anderes Programm Ihre Tastatureingaben mit."
+
+#: source/linuxPlatform/keys/route.py:543
+msgid "NVDA has the keyboard again"
+msgstr "NVDA hat die Tastatur wieder übernommen"
+
+#: source/linuxPlatform/keys/route.py:622
+msgid ""
+"Another program took NVDA's place with linda-keyd and reads every key now. NVDA takes its "
+"keys from the X display."
+msgstr ""
+"Ein anderes Programm hat NVDA bei linda-keyd abgelöst und liest jetzt alle Tastatureingaben "
+"mit. NVDA liest die Tastatureingaben vom X-Server."
+
+#: source/linuxPlatform/keys/route.py:630
+msgid "NVDA now reads keys from the X display"
+msgstr "NVDA liest die Tastatureingaben jetzt vom X-Server"
+
+#: source/linuxPlatform/keys/route.py:638
+msgid ""
+"NVDA has let go of the keyboard, and now reads keys from the X display. Use the command to "
+"take the keyboard back when you want it to take them again"
+msgstr ""
+"NVDA hat die Tastatur freigegeben und liest die Tastatureingaben jetzt vom X-Server. "
+"Verwenden Sie bei Bedarf den Befehl zum erneuten Übernehmen der Tastatur"
+
+#: source/linuxPlatform/keys/route.py:728
+msgid "NVDA cannot take the keyboard: linda-keyd is not running or does not let it"
+msgstr ""
+"NVDA kann die Tastatur nicht übernehmen. linda-keyd läuft nicht oder verweigert den Zugriff"
+
+#: source/linuxPlatform/keys/swayLayout.py:71
+msgid "The desktop gives linda-keyd's keyboard another layout than your keyboard."
+msgstr ""
+"Die Desktop-Umgebung verwendet für die Tastatur von linda-keyd eine andere Belegung als für "
+"Ihre Tastatur."
+
+#: source/linuxPlatform/keys/waylandRoute.py:185
+msgid ""
+"NVDA cannot take keys in this Wayland session until linda-keyd runs. It reads the screen "
+"meanwhile. The readme says how to install linda-keyd."
+msgstr ""
+"NVDA kann in dieser Wayland-Sitzung erst dann Tastatureingaben erfassen, wenn linda-keyd "
+"läuft. Der Bildschirm wird weiterhin vorgelesen. Die Installationsanleitung für linda-keyd "
+"finden Sie in der README-Datei."
+
+#: source/linuxPlatform/keys/waylandRoute.py:246
+msgid ""
+"Another program holds linda-keyd for this session, so NVDA has no keys. If you started no "
+"other screen reader, something may be reading your keys."
+msgstr ""
+"Ein anderes Programm verwendet linda-keyd für diese Sitzung. NVDA kann daher keine "
+"Tastatureingaben erfassen. Falls Sie keinen anderen Screenreader gestartet haben, liest "
+"möglicherweise ein anderes Programm Ihre Tastatureingaben mit."
+
+#: source/linuxPlatform/keys/waylandRoute.py:274
+msgid ""
+"NVDA cannot take keys in this Wayland session: linda-keyd turned it away, and the log says "
+"why. It reads the screen meanwhile."
+msgstr ""
+"NVDA kann in dieser Wayland-Sitzung keine Tastatureingaben erfassen, da linda-keyd den "
+"Zugriff verweigert hat. Den Grund finden Sie im Protokoll. Der Bildschirm wird weiterhin "
+"vorgelesen."
+
+#: source/linuxPlatform/keys/waylandRoute.py:286
+msgid "Another program took NVDA's place with linda-keyd and reads every key now."
+msgstr ""
+"Ein anderes Programm hat NVDA bei linda-keyd abgelöst und liest jetzt alle Tastatureingaben "
+"mit."
+
+#: source/linuxPlatform/keys/waylandRoute.py:332
+msgid ""
+"Keys NVDA passes on do not reach the desktop, so NVDA has let go of the keyboard. Start NVDA "
+"again once that is put right."
+msgstr ""
+"Die von NVDA weitergeleiteten Tastatureingaben erreichen die Desktop-Umgebung nicht. NVDA hat "
+"die Tastatur daher freigegeben. Starten Sie NVDA neu, sobald das Problem behoben ist."
+
+#: source/linuxPlatform/keys/waylandRoute.py:355
+msgid "linda-keyd keeps stopping. NVDA has no keys until it runs again."
+msgstr ""
+"linda-keyd wird immer wieder beendet. NVDA kann erst wieder Tastatureingaben erfassen, wenn "
+"der Dienst läuft."
+
+#: source/linuxPlatform/keys/waylandRoute.py:361
+msgid "NVDA has lost the keyboard and takes it again as soon as linda-keyd lets it."
+msgstr ""
+"NVDA hat den Zugriff auf die Tastatur verloren und übernimmt sie wieder, sobald linda-keyd "
+"dies zulässt."
+
+#: source/linuxPlatform/keys/waylandRoute.py:374
+msgid ""
+"NVDA has let go of the keyboard and has no keys now. To give it the keyboard back, press "
+"Alt+F2, type linda and press Enter."
+msgstr ""
+"NVDA hat die Tastatur freigegeben und erfasst keine Tastatureingaben mehr. Um die Tastatur "
+"wieder zu übernehmen, drücken Sie Alt+F2, geben Sie linda ein und drücken Sie die "
+"Eingabetaste."
+
+#: source/linuxPlatform/keys/waylandRoute.py:385
+msgid ""
+"NVDA has let go of the keyboard and has no keys now. To give it the keyboard back, start NVDA "
+"again, or run linda --take-keyboard."
+msgstr ""
+"NVDA hat die Tastatur freigegeben und erfasst keine Tastatureingaben mehr. Um die Tastatur "
+"wieder zu übernehmen, starten Sie NVDA neu oder führen Sie linda --take-keyboard aus."
+
+#: source/linuxPlatform/keys/waylandRoute.py:406
+msgid "NVDA has the keyboard"
+msgstr "NVDA hat die Tastatur übernommen"
+
+#: source/linuxPlatform/keys/waylandRoute.py:416
+msgid "If typing stops reaching programs, hold Backspace, Escape and Enter together."
+msgstr ""
+"Wenn Ihre Tastatureingaben die Programme nicht mehr erreichen, halten Sie die Rücktaste, die "
+"Escape-Taste und die Eingabetaste gleichzeitig gedrückt."
+
+#: source/linuxPlatform/keys/waylandRoute.py:457
+msgid ""
+"NVDA has no keys in this Wayland session, as linda-keyd leaves alone a keyboard that is also "
+"a pointing device. NVDA still reads the screen."
+msgstr ""
+"NVDA kann in dieser Wayland-Sitzung keine Tastatureingaben erfassen, da linda-keyd eine "
+"Tastatur, die auch als Zeigegerät dient, nicht übernimmt. Der Bildschirm wird weiterhin "
+"vorgelesen."
+
+#: source/linuxPlatform/keys/waylandRoute.py:466
+msgid "NVDA cannot hear one of the keyboards, so its keys reach programs without NVDA."
+msgstr ""
+"NVDA kann die Eingaben einer Tastatur nicht erfassen. Diese Eingaben gelangen direkt an die "
+"Programme."
+
+#: source/linuxPlatform/ownGui.py:1034
+msgid "NVDA's window opened but did not get the keyboard. Press Alt+Tab to reach it."
+msgstr ""
+"Das NVDA-Fenster wurde geöffnet, hat aber keinen Tastaturfokus. Drücken Sie Alt+Tab, um zu "
+"diesem Fenster zu wechseln."
+
+#: source/linuxPlatform/soundThemes/gui.py:58
+msgid "Sound &theme:"
+msgstr "Klang&schema:"
+
+#: source/linuxPlatform/soundThemes/gui.py:67
+msgid "&Sounds:"
+msgstr "&Klänge:"
+
+#: source/linuxPlatform/soundThemes/gui.py:74
+msgid "Sound"
+msgstr "Klang"
+
+#: source/linuxPlatform/soundThemes/gui.py:76
+msgid "Source"
+msgstr "Quelle"
+
+#: source/linuxPlatform/soundThemes/gui.py:86
+msgid "Selected sound"
+msgstr "Ausgewählter Klang"
+
+#: source/linuxPlatform/soundThemes/gui.py:92 source/linuxPlatform/soundThemes/gui.py:165
+msgid "Theme default"
+msgstr "Standard des Klangschemas"
+
+#: source/linuxPlatform/soundThemes/gui.py:97 source/linuxPlatform/soundThemes/gui.py:160
+#: source/linuxPlatform/soundThemes/gui.py:251 source/linuxPlatform/soundThemes/gui.py:316
+msgid "Custom file"
+msgstr "Benutzerdefinierte Datei"
+
+#: source/linuxPlatform/soundThemes/gui.py:101
+msgid "Sound so&urce:"
+msgstr "Klang&quelle:"
+
+#: source/linuxPlatform/soundThemes/gui.py:109
+msgid "Custom &file:"
+msgstr "Benutzerdefinierte &Datei:"
+
+#: source/linuxPlatform/soundThemes/gui.py:119
+msgid "&Browse..."
+msgstr "&Durchsuchen..."
+
+#: source/linuxPlatform/soundThemes/gui.py:126
+msgid "&Preview"
+msgstr "&Vorschau"
+
+#: source/linuxPlatform/soundThemes/gui.py:135
+msgid "&Reset sounds to theme defaults"
+msgstr "Klänge auf die Standardwerte des Klangschemas &zurücksetzen"
+
+#: source/linuxPlatform/soundThemes/gui.py:159
+#, python-brace-format
+msgid "Custom ({fileName})"
+msgstr "Benutzerdefiniert ({fileName})"
+
+#: source/linuxPlatform/soundThemes/gui.py:233
+msgid "Choose sound file"
+msgstr "Klangdatei auswählen"
+
+#: source/linuxPlatform/soundThemes/gui.py:237
+msgid "Wave files (*.wav)|*.wav"
+msgstr "WAV-Dateien (*.wav)|*.wav"
+
+#: source/linuxPlatform/soundThemes/gui.py:250
+msgid "The selected file is not a readable wave (.wav) file."
+msgstr "Die ausgewählte Datei ist keine lesbare WAV-Datei."
+
+#: source/linuxPlatform/soundThemes/gui.py:266 source/linuxPlatform/soundThemes/gui.py:281
+msgid "Sound is off"
+msgstr "Der Ton ist aus"
+
+#: source/linuxPlatform/soundThemes/gui.py:272
+msgid "No custom sound file selected"
+msgstr "Keine benutzerdefinierte Klangdatei ausgewählt"
+
+#: source/linuxPlatform/soundThemes/gui.py:288
+msgid "Could not play sound"
+msgstr "Der Klang konnte nicht abgespielt werden"
+
+#: source/linuxPlatform/soundThemes/gui.py:298
+msgid "All sounds reset to theme defaults"
+msgstr "Alle Klänge wurden auf die Standardwerte des Klangschemas zurückgesetzt"
+
+#: source/linuxPlatform/soundThemes/gui.py:313
+#, python-brace-format
+msgid "Please choose an existing wave (.wav) file for {sound}."
+msgstr "Bitte wählen Sie für {sound} eine vorhandene WAV-Datei aus."
+
+#: source/linuxPlatform/speakService.py:210
+msgid "Orca is running too, so both will speak."
+msgstr "Orca läuft auch, also werden beide sprechen."
+
+#: source/linuxPlatform/speakService.py:217
+#, python-brace-format
+msgid "If Orca was turned on with {shortcut}, press it again to turn it off."
+msgstr ""
+"Falls Sie Orca mit {shortcut} eingeschaltet haben, drücken Sie die Tastenkombination erneut, "
+"um Orca auszuschalten."
+
+#: source/linuxPlatform/virtualReview.py:135
+msgid "No text to display"
+msgstr "Kein Text zum Anzeigen gefunden"
+
+#: source/linuxPlatform/virtualReview.py:141
+#, python-brace-format
+msgid "Virtual review: {windowName}"
+msgstr "Virtuelle Ansicht: {windowName}"
+
+#: source/linuxPlatform/virtualReview.py:159
+msgid "Window text"
+msgstr "Fenstertext"
+
+#: source/screenCurtain/_screenCurtain.py:35
+msgid "Screen Curtain is not available in this Wayland session. The screen can be seen."
+msgstr ""
+"Der Bildschirmvorhang ist in dieser Wayland-Sitzung nicht verfügbar. Der Bildschirm ist "
+"sichtbar."
+
+#: source/synthDrivers/speechDispatcher.py:402
+msgid "Output &module"
+msgstr "Ausgabe&modul"
+
+#: source/utils/security.py:155
+msgid ""
+"NVDA is unable to determine if the session is locked. While this instance of NVDA is running, "
+"your desktop will not be secure when the session is locked."
+msgstr ""
+"NVDA kann nicht feststellen, ob die Sitzung gesperrt ist. Während diese NVDA-Instanz läuft, "
+"ist Ihr Desktop nicht sicher, wenn die Sitzung gesperrt ist."
+
+#: source/versionInfo.py:34
+msgid "A free and open source screen reader for Linux"
+msgstr "Ein freier und quelloffener Screenreader für Linux"
+
+#: source/virtualBuffers/atspi.py:651
+msgid "No browse mode for this document"
+msgstr "Kein Lesemodus für dieses Dokument"
+
+#: source/virtualBuffers/atspi.py:1164
+msgid "Loading"
+msgstr "Laden"
+
+#: source/winAPI/sessionTracking.py:80
+msgid "Screen locked"
+msgstr "Bildschirm gesperrt"
+
+#: source/winAPI/sessionTracking.py:83
+msgid "Screen unlocked"
+msgstr "Bildschirm entsperrt"

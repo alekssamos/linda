@@ -23,8 +23,6 @@ ICU_DIRECTORY = os.environ.get("LINDA_ICU_LIB_DIR")
 LIBLOUIS = "liblouis.so"
 #: Linda's MathCAT binding loads the library at import. Allow only the configured build.
 MATHCAT_LIBRARY = os.environ.get("LINDA_MATHCAT_LIB")
-if MATHCAT_LIBRARY is None and (libDir := os.environ.get("LINDA_LIB_DIR")):
-	MATHCAT_LIBRARY = os.path.join(libDir, "liblinda_mathcat.so")
 
 
 def isExpectedLibrary(reach: str) -> bool:

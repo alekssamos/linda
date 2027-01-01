@@ -17,12 +17,15 @@ nix develop . -c tests/linux/rig python3 -m pytest -q tests/linux/test_altTabKee
 import json
 import subprocess
 import time
+from contextlib import closing
 from pathlib import Path
 
 import desktopSession
 import harness
 import pytest
 from desktopSession import DesktopSession
+from Xlib import X, display
+from Xlib.keysymdef.xf86 import XK_XF86_AudioLowerVolume
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
 #: Seconds from starting NVDA to its first words; a start under the rig takes about three.
@@ -37,7 +40,44 @@ DESKTOP = "Desktop desktop pane"
 SETTLE = 1.5
 
 
-def test_switchBackToTheSameWindowIsAnnounced(tmp_path: Path):
+def test_volumeShortcutsLeaveTheWindowQuiet(tmp_path: Path):
+	"""A grab by MATE's media keys makes GTK deactivate and reactivate the same window,
+	including for the quiet volume shortcut with Alt held. No switcher named a window.
+	"""
+	with DesktopSession(tmp_path / "desktop") as desktop, closing(display.Display()) as media:
+		gtk = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK3)
+		assert gtk.stdout.readline() == "ready\n"
+		desktopSession.activate(GTK3)
+		nvda = desktop.startNVDA(SESSION_CONFIG)
+		desktop.expect(GTK3, "Press me button Does nothing Alt plus P", since=0, timeout=STARTUP_BOUND)
+		time.sleep(SETTLE)
+		root = media.screen().root
+		code = media.keysym_to_keycode(XK_XF86_AudioLowerVolume)
+		assert code
+		root.grab_key(code, X.AnyModifier, False, X.GrabModeAsync, X.GrabModeAsync)
+		media.sync()
+		for shortcut in ("XF86AudioLowerVolume", "alt+XF86AudioLowerVolume"):
+			mark = desktop.mark()
+			subprocess.run(["xdotool", "keydown", shortcut], check=True)
+			try:
+				# Keep the grab through the pump that handles the deactivation.
+				time.sleep(0.25)
+			finally:
+				subprocess.run(["xdotool", "keyup", shortcut], check=True)
+			time.sleep(SETTLE)
+			events = [media.next_event().type for _ in range(media.pending_events())]
+			assert X.KeyPress in events and X.KeyRelease in events
+			assert not desktop.spokenSince(mark), desktop.spokenSince(mark)
+		mark = desktop.mark()
+		desktop.press("Tab")
+		desktop.expect("Enable sound check box not checked Alt plus E", since=mark)
+		desktop.close()
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+@pytest.mark.parametrize("quietSwitcher", [False, True])
+def test_switchBackToTheSameWindowIsAnnounced(tmp_path: Path, quietSwitcher: bool):
 	# marco's switcher never takes the focus, so a switch that goes round and ends in the window it
 	# started from gave Linda the focus it already had, which it dropped as a repeat: nothing was said
 	# as Alt was let go. On Windows the task switcher has the focus in between, and NVDA announces the
@@ -48,7 +88,8 @@ def test_switchBackToTheSameWindowIsAnnounced(tmp_path: Path):
 		gtk3 = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK3)
 		assert gtk3.stdout.readline() == "ready\n"
 		desktopSession.activate(GTK3)
-		nvda = desktop.startNVDA(SESSION_CONFIG, env={"LINDA_QUIET_SWITCHER": "1"})
+		env = {"LINDA_QUIET_SWITCHER": "1"} if quietSwitcher else {}
+		nvda = desktop.startNVDA(SESSION_CONFIG, env=env)
 		desktop.expect(GTK3, since=0, timeout=STARTUP_BOUND)
 		time.sleep(SETTLE)
 		mark = desktop.mark()

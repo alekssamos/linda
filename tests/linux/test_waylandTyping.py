@@ -856,5 +856,5 @@ def test_remoteAccessTypesIntoAGtk4Entry(desktop: DesktopSession, tmp_path: Path
 			launch = follower.close()
 	launch.assertClean(logNames=("nvda.log",))
 	log = launch.text("nvda.log")
-	assert "Input: kb(desktop):NVDA+t" in log
+	assert "Input: kb" not in log
 	harness.assertMarkerAbsent(MARKER, {"nvda.log": log})

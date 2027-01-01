@@ -82,6 +82,14 @@ def makeWindow():
 	return window
 
 
+def focusDocument():
+	# Marco may have focused a second window when it was mapped. Start the focus round trip
+	# on the document so its browse-mode grabs belong to the right window.
+	window.set_input_focus(X.RevertToParent, X.CurrentTime)
+	app.sync()
+	assert app.get_input_focus().focus == window
+
+
 def windowKeys():
 	keys = []
 	while app.pending_events():

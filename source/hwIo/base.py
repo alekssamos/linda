@@ -120,7 +120,7 @@ class Serial(IoBase):
 		raise NoLinuxImplementation("hwIo.Serial.write")
 
 	def close(self):
-		if not getattr(self, "_ser", None):
+		if not self._ser:
 			return
 		super().close()
 		self._ser.close()

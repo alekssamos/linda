@@ -126,13 +126,13 @@ MODIFIERS_KEPT_UNDER_NVDA = X.Mod1Mask | X.Mod4Mask
 #: Alt and Super, a chord with which, passed on, commonly moves the focus to another window, as their
 #: release does once Alt+Tab's switcher or Super's overview has had them.
 FOCUS_MOVING_MODS = X.Mod1Mask | X.Mod4Mask
-#: Key codes LATE_PASS may name as the kept press: the helper's MODIFIERS less Caps Lock (keys.rs). A
+#: Key codes LATE_PASS may name as the kept press: the helper's MODIFIERS less Caps Lock (keys.hpp). A
 #: layout can make another key Alt or Super, as altwin:menu_win does the Menu key, and naming that one
 #: would end the connection, and with it the keyboard.
 LATE_PASSABLE = frozenset(evdev + 8 for evdev in (29, 42, 54, 56, 97, 100, 125, 126))
 _DEPRESSED = xkb.StateComponent.XKB_STATE_MODS_DEPRESSED
 _LOCKED = xkb.StateComponent.XKB_STATE_MODS_LOCKED
-#: The evdev codes TYPE may name, as protocol.rs's TYPEABLE has them: the keys keyMap knows, without
+#: The evdev codes TYPE may name, as keys.hpp's TYPEABLE has them: the keys keyMap knows, without
 #: KEY_SLEEP and the power keys. A code the virtual keyboard cannot send ends the connection, and with
 #: it the keyboard, so none other is ever sent.
 TYPEABLE = frozenset(keyMap.FIXED) | frozenset(keyMap.NUMPAD) | frozenset(keyMap.LAYOUT)
@@ -403,6 +403,20 @@ class _Item:
 	typed: bool = False
 
 
+#: Include requests awaiting a reply. Even an unresponsive helper cannot accumulate stale clicks.
+POINTER_LIMIT = 64
+
+
+@dataclass(frozen=True)
+class _PointRequest:
+	tag: int
+	packet: bytes
+	deadline: float
+	button: int = 0  # Zero for an absolute move.
+	down: bool = False
+	done: Callable[[bool], None] | None = None
+
+
 class KernelKeySource:
 	"""A KeySource taking keys from linda-keyd over a connection keydClient.connect made."""
 
@@ -440,7 +454,12 @@ class KernelKeySource:
 		self._onHeld = onHeld
 		self._x = xSource
 		self._gamescope = gamescope
-		self._useHelperTyping = environment is not None or gamescope
+		# The helper's virtual keyboard also carries keyboard input from Remote Access on the X route:
+		# a key typed with TYPE_DECIDE comes back to NVDA as any key does, and its grabs take it, where
+		# a key sent through XTEST would be another program's for a window manager's grab first.
+		self._useHelperTyping = (
+			environment is not None or gamescope or bool(welcome.features & keydClient.FEATURE_TYPING)
+		)
 		self._virtualReady = False
 		self._canWait = bool(welcome.features & keydClient.FEATURE_WAIT)
 		self._canController = bool(welcome.features & keydClient.FEATURE_CONTROLLER)
@@ -501,10 +520,12 @@ class KernelKeySource:
 		#: Sequence number: the press, released while the helper may still say it passed it on.
 		self._released: dict[int, _Press] = {}
 		#: Key code: the press of each Alt or Super kept under the NVDA key and still held, which goes
-		#: down in the X display, or with an environment by LATE_PASS on the helper's virtual keyboard,
-		#: before a key passed on with it; and the key codes of those that have.
+		#: down in the X display, or with the helper typing by LATE_PASS on its virtual keyboard,
+		#: before a key passed on with it; and the key codes of those that have, and of those put down
+		#: through the X display, which its release goes through too.
 		self._keptModifiers: dict[int, _Press] = {}
 		self._modifiersPutDown: set[int] = set()
+		self._modifiersPutDownX: set[int] = set()
 		#: Presses whose verdict the helper has not had, in the order they came.
 		self._pending: deque[_Press] = deque()
 		#: Key code: the press of each NVDA key down that was not passed on, which makes every press
@@ -549,8 +570,8 @@ class KernelKeySource:
 		self._locksHeard = False
 		#: The GOODBYE_ reason the helper gave as it ended the connection, if it did.
 		self.lostReason: int | None = None
-		#: Typing, with an environment and FEATURE_TYPING, all on the thread that answers keys: the last
-		#: TYPE's tag, and each TYPE not yet answered by its tag.
+		#: Typing, with FEATURE_TYPING, all on the thread that answers keys: the last TYPE's tag, and
+		#: each TYPE not yet answered by its tag.
 		self._typeTag = 0
 		self._typing: dict[int, _Typed] = {}
 		#: Key code: (its virtual-key code, the TYPE mode, the press's tag) of each key typed down and not
@@ -569,6 +590,16 @@ class KernelKeySource:
 		#: Whether Num Lock was on before a numpad key was typed under the other state, until it is put
 		#: back as the last such key is released.
 		self._numLockBefore: bool | None = None
+		#: Producers append under this lock. The socket thread sends the head and keeps it
+		#: until the matching POINTED. The current seat owns all state, including positions.
+		self._pointLock = threading.Lock()
+		self._pointQueue: deque[_PointRequest] = deque()
+		self._pointSent = self._pointOverflow = self._pointFailed = False
+		self._pointTag = 0
+		self._pointLost = False
+		self._pointPosition: tuple[int, int] | None = None
+		self._pointerDown: frozenset[int] = frozenset()
+		self._pointHeld: set[int] = set()
 
 	def start(
 		self,
@@ -876,13 +907,187 @@ class KernelKeySource:
 
 	@property
 	def canType(self) -> bool:
-		"""Whether keys sent go out on the helper's virtual keyboard: with an environment or under
-		gamescope (where XTEST is ignored), once the helper granted FEATURE_TYPING."""
+		"""Whether keys sent go out on the helper's virtual keyboard: once the helper granted
+		FEATURE_TYPING, with an environment, under gamescope (where XTEST is ignored) or on the X route,
+		where Remote Access's typed keys go through the helper so that NVDA's grabs can take them."""
 		return (
 			self._useHelperTyping
 			and bool(self._welcome.features & keydClient.FEATURE_TYPING)
 			and not self._lost
 		)
+
+	# The pointer queue is separate from _commands so a flood of moves cannot
+	# starve keyboard verdicts. The socket thread never waits for a reply.
+	@property
+	def canPoint(self) -> bool:
+		"""The helper granted a separate pointer and holds this session's keyboard."""
+		return (
+			bool(self._welcome.features & keydClient.FEATURE_POINTER)
+			and self._holding
+			and not self._lost
+			and not self._stopping
+			and not self._pointOverflow
+			and not self._pointLost
+		)
+
+	def _nextPointTag(self) -> int:
+		self._pointTag = self._pointTag % 0xFFFFFFFF + 1
+		return self._pointTag
+
+	def pointerMove(self, x: int, y: int) -> None:
+		"""Queue an absolute position. Supersede only an adjacent, unsent move."""
+		with self._pointLock:
+			if not self.canPoint:
+				return
+			queue = self._pointQueue
+			wake = not queue
+			deadline = time.monotonic() + self._welcome.heartbeatTimeout
+			tag = self._nextPointTag()
+			packet = keydClient.pointerMove(tag, x, y)
+			if len(queue) > int(self._pointSent) and not queue[-1].button:
+				queue[-1] = _PointRequest(tag, packet, queue[-1].deadline)
+			elif len(queue) >= POINTER_LIMIT:
+				self._pointOverflow = wake = True
+			else:
+				queue.append(_PointRequest(tag, packet, deadline))
+			self._pointPosition = (x, y)
+			self._pointFailed = False
+		if wake:
+			self._wake()
+
+	def pointerPosition(self) -> tuple[int, int] | None:
+		"""Last position requested on this connection, forgotten on refusal or loss of the seat."""
+		return self._pointPosition if self.canPoint else None
+
+	def pointerButton(
+		self, button: int, down: bool, *, click: bool = False, done: Callable[[bool], None] | None = None
+	) -> None:
+		"""Queue one transition or a whole click. Report success only after the final acknowledgement."""
+		wake = False
+		with self._pointLock:
+			queue = self._pointQueue
+			if (
+				self.canPoint
+				and (down or not click)
+				and down != (button in self._pointerDown)
+				and not (down and self._pointFailed)
+			):
+				states = (True, False) if click else (down,)
+				if len(queue) + len(states) > POINTER_LIMIT:
+					self._pointOverflow = wake = True
+				else:
+					wake = not queue
+					deadline = time.monotonic() + self._welcome.heartbeatTimeout
+					for state in states:
+						tag = self._nextPointTag()
+						packet = keydClient.pointerButton(tag, button, state)
+						callback = None if click and state else done
+						queue.append(_PointRequest(tag, packet, deadline, button, state, callback))
+					if states[-1]:
+						self._pointerDown = self._pointerDown | {button}
+					else:
+						self._pointerDown = self._pointerDown - {button}
+					done = None
+		if wake:
+			self._wake()
+		if done is not None:
+			self._tell(done, False)
+
+	def isPointerButtonDown(self, button: int) -> bool:
+		"""Include pending requests so a second toggle can immediately unlock."""
+		return self.canPoint and button in self._pointerDown
+
+	def _pointerDue(self, now: float) -> float | None:
+		"""Bound blocked sends and missing replies, including a press the helper may already hold."""
+		if not self._pointQueue:
+			return None
+		with self._pointLock:
+			first = self._pointQueue[0]
+			if not self._pointOverflow and now < first.deadline:
+				return first.deadline
+			mayBeHeld = self._pointHeld or (self._pointSent and first.button)
+			self._pointLost = True
+		if mayBeHeld:
+			# Disconnecting releases a held button even if the socket cannot accept its release.
+			self._loseHelper("it could not complete a pointer action while a button might be held")
+		else:
+			# Disable only the pointer. No stale click can follow a timed out move.
+			self._forgetPointer()
+		return None
+
+	def _sendPointQueue(self) -> None:
+		"""Send at most one packet. Until it succeeds a later click could land at the old position."""
+		if self._pointerDue(time.monotonic()) is None:
+			return
+		with self._pointLock:
+			if self._pointSent or not self.canPoint:
+				return
+			request = self._pointQueue[0]
+			self._pointSent = True
+		# _send can close the connection and discard the queue. Never hold the lock over I/O.
+		if self._send(request.packet, blocked=None) is None:
+			with self._pointLock:
+				self._pointSent = False
+				# A move may have arrived while send() was running.
+				if not request.button and len(self._pointQueue) > 1 and not self._pointQueue[1].button:
+					self._pointQueue.popleft()
+
+	def _onPointed(self, message: keydClient.Pointed, now: float) -> None:
+		if self._pointerDue(now) is None or not self._pointSent:
+			return
+		with self._pointLock:
+			request = self._pointQueue[0]
+			if request.tag != message.tag:
+				# E.g. a delayed reply from before RELEASED. Never advance on the wrong reply.
+				return
+			self._pointSent = False
+			self._pointQueue.popleft()
+			success = message.outcome == keydClient.POINTED_OUT
+			if success and request.button:
+				if request.down:
+					self._pointHeld.add(request.button)
+				else:
+					self._pointHeld.discard(request.button)
+			callbacks = [request.done] if request.done is not None else []
+			mayBeHeld = False
+			if not success:
+				# Drop all dependent input. A refused move also bars a press arriving just
+				# after this reply until a fresh position has been requested.
+				self._pointFailed = not request.button or any(not r.button for r in self._pointQueue)
+				self._pointPosition = None
+				if message.outcome == keydClient.POINTED_LOST:
+					# The helper destroyed the pointer, but it can still serve the keyboard.
+					self._pointLost = True
+					self._pointHeld.clear()
+				else:
+					mayBeHeld = request.button in self._pointHeld or any(
+						r.button in self._pointHeld and not r.down for r in self._pointQueue
+					)
+				self._pointerDown = frozenset(self._pointHeld)
+				callbacks.extend(self._cancelPointQueue())
+		if mayBeHeld:
+			# A release was refused or discarded. Disconnect so the helper lets go.
+			self._loseHelper("it could not complete a pointer release")
+		for callback in callbacks:
+			self._tell(callback, success)
+
+	def _cancelPointQueue(self) -> list[Callable[[bool], None]]:
+		"""Collect each command's result callback under _pointLock. Notify only after unlocking."""
+		# A click has one callback, on its release. A move has none.
+		callbacks = [r.done for r in self._pointQueue if r.done is not None]
+		self._pointQueue.clear()
+		return callbacks
+
+	def _forgetPointer(self) -> None:
+		with self._pointLock:
+			callbacks = self._cancelPointQueue()
+			self._pointSent = self._pointOverflow = self._pointFailed = False
+			self._pointerDown = frozenset()
+			self._pointHeld.clear()
+			self._pointPosition = None
+		if not self._stopping:
+			for callback in callbacks:
+				self._tell(callback, False)
 
 	def _currentLockKeys(self) -> dict[int, int]:
 		if self._environment is not None:
@@ -1306,7 +1511,7 @@ class KernelKeySource:
 			log.exception("Following the keyboard layout")
 
 	def _onXEvent(self, event) -> None:
-		if event.type == self._xkbEvent and getattr(event, "detail", None) == XKB_STATE_NOTIFY:
+		if event.type == self._xkbEvent and event.detail == XKB_STATE_NOTIFY:
 			_time, _device, _mods, _base, _latched, _locked, _group, baseGroup, latchedGroup, lockedGroup = (
 				_STATE_NOTIFY.unpack_from(event.data)
 			)
@@ -1314,7 +1519,7 @@ class KernelKeySource:
 			tables = self._tables
 			if tables is not None and group != tables.group:
 				self._useTables(_tables(tables.keymap, tables.names, group))
-		elif event.type == self._xkbEvent and getattr(event, "detail", None) == XKB_CONTROLS_NOTIFY:
+		elif event.type == self._xkbEvent and event.detail == XKB_CONTROLS_NOTIFY:
 			self._readRepeat()
 		elif event.type == X.MappingNotify:
 			self._events.refresh_keyboard_mapping(event)
@@ -1470,20 +1675,26 @@ class KernelKeySource:
 	def _putDownKeptModifiers(self, waiting: _Press | None = None) -> None:
 		"""Put down in the X display, before a key passed on reaches it, each Alt or Super kept under the
 		NVDA key and still held, so that the key comes with it as the user typed it, as on the X route,
-		where a grab keeps a key from the application and not from the X server's state. With an
-		environment there is no X display: the helper puts them on its virtual keyboard just before
-		waiting, the press about to be passed."""
+		where a grab keeps a key from the application and not from the X server's state. Where the
+		helper grants LATE_PASS, or with an environment or under gamescope, which have no X display
+		to put them down through, the helper puts them on its virtual keyboard just before waiting,
+		the press about to be passed."""
 		codes = [
 			code
 			for code, press in self._keptModifiers.items()
 			if code not in self._modifiersPutDown and self._presses.get(code) is press
 		]
-		if self._useHelperTyping:
+		if (
+			self._environment is not None
+			or self._gamescope
+			or (self._useHelperTyping and self._welcome.features & keydClient.FEATURE_LATE_PASS)
+		):
 			if codes and waiting is not None:
 				self._latePass(codes, waiting)
 			return
 		if codes and self._sendToX(codes, False):
 			self._modifiersPutDown.update(codes)
+			self._modifiersPutDownX.update(codes)
 
 	def _latePass(self, codes: list[int], waiting: _Press) -> None:
 		"""Send LATE_PASS for each kept modifier of codes that the helper can put out just before waiting,
@@ -1527,16 +1738,18 @@ class KernelKeySource:
 
 	# The helper's connection, on the source's own thread.
 
-	def _send(self, message: bytes) -> bool:
-		"""Send a message to the helper; whether it went."""
+	def _send(self, message: bytes, blocked: bool | None = False) -> bool | None:
+		"""Send a message to the helper; whether it went, or blocked when the connection did not take it
+		now."""
 		if self._lost:
 			return False
 		try:
 			self._sock.send(message)
 		except BlockingIOError:
 			# The helper is not reading what this sends; it drops a client that does not read its own.
-			log.debugWarning("linda-keyd is not reading what NVDA sends")
-			return False
+			if blocked is False:
+				log.debugWarning("linda-keyd is not reading what NVDA sends")
+			return blocked
 		except OSError as e:
 			# The helper says why before it closes, and a send that finds it closed comes before that is
 			# read: what it said is the reason, not the broken pipe.
@@ -1573,6 +1786,7 @@ class KernelKeySource:
 				# Stopped by NVDA: the helper lets go as the connection closes.
 				self._releaseAll()
 				self._lost = True
+				self._forgetPointer()
 			try:
 				self._sock.close()
 			except OSError:
@@ -1590,14 +1804,14 @@ class KernelKeySource:
 			if now - woke > FROZEN:
 				# Stopped between two waits, as the commands above take next to nothing.
 				self._thawed(now - woke, now)
-			deadlines = [self._answer(now), self._beat(now), self._repeatNow(now)]
+			deadlines = [self._answer(now), self._beat(now), self._repeatNow(now), self._pointerDue(now)]
 			if self._lost:
 				return
 			due = min((t for t in deadlines if t is not None), default=None)
 			began = time.monotonic()
-			readable, _w, _x = select.select(
+			readable, writable, _x = select.select(
 				[self._sock, self._wakeRead],
-				[],
+				[self._sock] if self._pointQueue and not self._pointSent else [],
 				[],
 				None if due is None else max(0.0, due - began),
 			)
@@ -1609,6 +1823,8 @@ class KernelKeySource:
 				os.read(self._wakeRead, 4096)
 			if self._sock in readable:
 				self._readHelper()
+			if self._sock in writable and not self._lost:
+				self._sendPointQueue()
 
 	def _readHelper(self, atEnd: bool = True) -> None:
 		"""Act on every message the helper has sent.
@@ -1655,11 +1871,7 @@ class KernelKeySource:
 					self._tell(self._environment.noteLocks, self._locks, now)
 			case keydClient.Device():
 				if self._environment is not None:
-					noteDevice = getattr(self._environment, "noteDeviceDetail", None)
-					if callable(noteDevice):
-						self._tell(noteDevice, message.status, message.detail)
-					else:
-						self._tell(self._environment.noteDevice, message.status)
+					self._tell(self._environment.noteDevice, message.status, message.detail)
 				status = keydClient.DEVICE_NAMES.get(message.status, f"in state {message.status}")
 				log.info(f"linda-keyd: keyboard {message.device} {message.name!r} {status}")
 				if message.status == keydClient.DEVICE_HELD and not self._holding:
@@ -1685,6 +1897,8 @@ class KernelKeySource:
 				)
 				if self._environment is not None:
 					self._tell(self._environment.noteVirtual, status)
+			case keydClient.Pointed():
+				self._onPointed(message, now)
 			case keydClient.ControllerInput():
 				if self._onControllerInput is not None:
 					try:
@@ -1700,6 +1914,7 @@ class KernelKeySource:
 		self._holding = False
 		emergency = reason == keydClient.RELEASED_EMERGENCY
 		self._releaseAll(dropUndecided=emergency)
+		self._forgetPointer()
 		if reason in (keydClient.RELEASED_BACKGROUND, keydClient.RELEASED_SESSION_UNKNOWN):
 			# It captures again by itself once this session is in front again, before which no key of
 			# this session's comes anywhere, or once logind says which session is; meanwhile the keys
@@ -1717,6 +1932,7 @@ class KernelKeySource:
 		self._releaseAll()
 		self._lost = True
 		self._holding = False
+		self._forgetPointer()
 		self._virtualReady = False
 		if self._environment is not None:
 			self._detach()
@@ -2037,12 +2253,9 @@ class KernelKeySource:
 
 	def _environmentSettled(self, now: float) -> bool:
 		"""Whether no chord that may move the focus waits for its window event, as the environment says;
-		one that cannot say is taken as settled, which asks nothing more of it than before."""
-		settled = getattr(self._environment, "settled", None)
-		if settled is None:
-			return True
+		one that fails to say is taken as settled."""
 		try:
-			return bool(settled(now))
+			return self._environment.settled(now)
 		except Exception:  # noqa: BLE001
 			_logEnvironmentError("Asking the kernel key source's environment whether the focus is settled")
 			return True
@@ -2335,7 +2548,8 @@ class KernelKeySource:
 				if self._environment is not None and not press.passed:
 					# Late-passed, its release reaches the compositor, which may commit Alt+Tab's switch on it.
 					self._passedUp(press, now)
-				if not self._useHelperTyping:
+				if press.keycode in self._modifiersPutDownX:
+					self._modifiersPutDownX.discard(press.keycode)
 					self._sendToX([press.keycode], True)
 		self._remember(press, now)
 
@@ -2483,7 +2697,7 @@ class KernelKeySource:
 			repeat=item.value == KEY_REPEAT,
 			reachedApplication=True,
 			text=text,
-			# A dead key types its accent into the next character, and is masked in the log as it is.
+			# A dead key counts as typing. Its accent goes into the next character.
 			typing=(bool(text) and text.isprintable() or dead) and not effective & x11.COMMAND_MODS,
 			time=item.time,
 			capsLockWasOn=bool(item.locked & X.LockMask),

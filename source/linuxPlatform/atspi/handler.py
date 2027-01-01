@@ -20,8 +20,8 @@ import weakref
 
 from logHandler import log
 
+from . import chatLogs, liveRegions
 from . import client as _clientModule
-from . import liveRegions
 from .client import ROOT_PATH, AppHung, Client, Node, NodeGone
 
 #: What ATK's focus tracker sends, which GTK 3 called before it reported focus as a change of the focused
@@ -122,6 +122,9 @@ SELECTED_AS_FOCUS_ROLES = frozenset({"menu", "menu item", "check menu item", "ra
 #: The ToolkitName of the Java ATK wrapper, through which Swing programs, JetBrains IDEs among them, reach
 #: AT-SPI.
 JAVA_TOOLKIT = "J2SE-access-bridge"
+#: The toolkit attribute of the objects of a WebKitGTK page, as in Evolution and MATE Help; the ToolkitName
+#: they lead to is that of the program the page is in.
+WEBKIT_TOOLKIT = "WebKitGTK"
 #: GTK 2's ToolkitName, which GAIL, its accessibility module, gives.
 GAIL_TOOLKIT = "GAIL"
 #: The toolkits, by ToolkitName, whose menu items are the focus as they are selected: GTK 3's and GTK 2's.
@@ -202,11 +205,12 @@ _rescans: list[float] = []
 #: switcher or NVDA holds it; and when a pump is already asked for, to see whether Alt is still held.
 _keyboardWait = False
 _keyboardLookAt: float | None = None
-#: The window left as a window manager's switcher took the keyboard, and that window once it is active
-#: again: marco's switcher never takes the focus, as the Windows task switcher does, so a switch that
-#: ends in the window it started from would otherwise leave nothing to announce.
+#: The window left during a possible switch, and the window a confirmed switch returned to. Marco's
+#: switcher never takes the focus, so cycling back to the same window would leave nothing to announce.
 _switchedFrom: Node | None = None
 _switchedBackTo: Node | None = None
+#: Whether a switcher became active or named a choice during the current keyboard grab.
+_switcherSeen = False
 #: Whether those looks have been made longer once, in a Wayland session, for an application that is busy.
 _rescansExtended = False
 #: Roles of event sources, read once each, to know a password field before keeping what it sent.
@@ -669,8 +673,8 @@ INACCESSIBLE_WINDOW_SECONDS = 0.2
 
 def _x11ActiveApplicationWindow() -> tuple[int, int | None] | None:
 	"""The window the X server says is active, and the process it says it belongs to, when it is an
-	application's own window, not the desktop's or a panel's, nor a Windows program's under Wine, which
-	is reached through Wine, nor Linda's own."""
+	application's own window. Wine windows go through the bridge except for setup prompts that
+	block the bridge itself from starting."""
 	from linuxPlatform import x11Windows
 	from linuxPlatform.wine import arbitrator as wineArbitrator
 
@@ -678,11 +682,12 @@ def _x11ActiveApplicationWindow() -> tuple[int, int | None] | None:
 	if not windowId or not x11Windows.isApplicationWindow(windowId):
 		return None
 	pid = x11Windows.processID(windowId)
+	if pid == os.getpid():
+		return None
+	classes = x11Windows.windowClass(windowId)
 	if (
-		pid == os.getpid()
-		or wineArbitrator.isWineLinuxPid(pid)
-		or wineArbitrator._isExeWmClass(x11Windows.windowClass(windowId))
-	):
+		wineArbitrator.isWineLinuxPid(pid) or wineArbitrator._isExeWmClass(classes)
+	) and not wineArbitrator.unbridgedSetupDialog(pid, classes):
 		return None
 	return windowId, pid
 
@@ -915,6 +920,8 @@ FOCUS_CANDIDATES = 16
 #: of every tab bar and the current item of every combo box's hidden list.
 _QT_ITEM_ROLES = frozenset({"page tab", "list item", "tree item", "table cell"})
 _QT_MENU_ROLES = frozenset({"menu item", "check menu item", "radio menu item", "menu", "popup menu"})
+#: Levels looked up from a Qt menu item for its popup menu: Telegram has four fillers between them.
+QT_POPUP_MENU_DEPTH = 8
 #: Document roles Chromium and Electron leave marked focused in inactive or empty WebContentsViews.
 _CHROMIUM_DOCUMENT_ROLES = frozenset({"document web", "document frame"})
 
@@ -1258,7 +1265,9 @@ def _onEvent(eventType: str, source: Node | None, detail1: int, detail2: int, an
 			return
 	elif eventType.startswith("object:text-changed:"):
 		# Qt sends what is typed into a password field in clear.
-		if _isPasswordText(source):
+		from linuxPlatform import session
+
+		if session.isRestrictedGreeter() or _isPasswordText(source):
 			anyData = None
 	elif eventType == "object:property-change:accessible-role":
 		_roles.pop(source.key, None)
@@ -1353,6 +1362,7 @@ def initialize() -> None:
 def terminate() -> None:
 	global _listening, _desktopNode, _settleStartedAt, _probePumpAt, _rescansExtended
 	global _keyboardWait, _keyboardLookAt
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	import core
 
 	core.postNvdaStartup.unregister(_onPostNvdaStartup)
@@ -1372,12 +1382,15 @@ def terminate() -> None:
 	liveObjects.clear()
 	_activeDescendants.clear()
 	_windowFocus.clear()
+	_webkitEditors.clear()
 	_firstSeen.clear()
 	_retries.clear()
 	_retryCounts.clear()
 	_rescans.clear()
 	_keyboardWait = False
 	_keyboardLookAt = None
+	_switchedFrom = _switchedBackTo = None
+	_switcherSeen = False
 	_descendantChanges.clear()
 	_selectionChanges.clear()
 	_quickChanges.clear()
@@ -1388,6 +1401,7 @@ def terminate() -> None:
 	_roles.clear()
 	_names.clear()
 	liveRegions.forget()
+	chatLogs.forget()
 	_applicationNames.clear()
 	_topLevels.clear()
 	_underRoot.clear()
@@ -1466,8 +1480,6 @@ def _isPresentationSelection(event) -> bool:
 	if eventType != "object:state-changed:selected" or not detail1:
 		return False
 	c = client()
-	if isinstance(c, _clientModule.Client) and source.ref is None:
-		return False
 	try:
 		parent = c.parent(source)
 		return parent is not None and c.role(parent) == "document presentation"
@@ -1480,42 +1492,58 @@ def _isBlur(event) -> bool:
 
 
 def _trackWindow(event) -> None:
+	global _switcherSeen
 	from linuxPlatform.wine import arbitrator as wineArbitrator
 
 	eventType, source = event[0], event[1]
+	if eventType == "object:property-change:accessible-name":
+		# Older marco never activates its popup. It names each choice in the popup's status bar.
+		if _applicationName(source.busName) in _STATUS_BAR_POPUP_APPLICATIONS:
+			_switcherSeen = True
+		return
 	if wineArbitrator.shouldSuppressAtspiNode(source):
 		if eventType == "window:deactivate" and source == _foreground:
 			_setForeground(None)
 		return
 	log.debug(f"AT-SPI: {eventType} on {source}")
 	if eventType == "window:activate":
-		if not _isSwitcher(source):
+		if _isSwitcher(source):
+			_switcherSeen = True
+		else:
 			wineArbitrator.onAtspiNativeWindowActivated(processIDOf(source))
 			_noteSwitchEnd(source)
 		_setForeground(source)
 		_rescans.clear()
 	elif source == _foreground:
-		_noteSwitchStart(source)
+		# GTK can deactivate the same window twice. Keep the original window through the popup's
+		# own deactivation too.
+		if _foregroundActive and not _isSwitcher(source):
+			_noteSwitchStart(source)
 		_setForeground(source, active=False)
 		wineArbitrator.onAtspiNativeWindowDeactivated(processIDOf(source))
 
 
 def _noteSwitchStart(window: Node) -> None:
-	"""window, the foreground, has said it is inactive: note it if a window manager's switcher took the
-	keyboard from it, Alt held, rather than NVDA itself, for input help."""
-	global _switchedFrom
+	"""Remember a possible switch while Alt is held. MATE's media shortcuts also take the keyboard
+	and make the foreground window say it is inactive, even though no switcher appears."""
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	from linuxPlatform import inputHook
 
+	_switchedBackTo = None
+	_switcherSeen = False
 	_switchedFrom = window if _keyboardTaken() and not inputHook.holdsKeyboard() else None
 
 
 def _noteSwitchEnd(window: Node) -> None:
 	"""window, not a switcher's, has said it is active: note it if a switch started in it. GTK says so
 	twice."""
-	global _switchedFrom, _switchedBackTo
+	global _switchedFrom, _switchedBackTo, _switcherSeen
 	if window != _switchedBackTo:
-		_switchedBackTo = window if window == _switchedFrom else None
+		# On X11 the keyboard grab alone is ambiguous. Wayland compositors can switch windows
+		# without exposing a switcher through AT-SPI.
+		_switchedBackTo = window if window == _switchedFrom and (_waylandRules or _switcherSeen) else None
 	_switchedFrom = None
+	_switcherSeen = False
 
 
 def _leaveFocusForSwitch() -> None:
@@ -1598,20 +1626,217 @@ def _eTableCursorRow(node: Node) -> Node:
 	return cell or node
 
 
+def _selectedGreeterMenu(node: Node) -> Node | None:
+	"""Slick reactivates the password entry as the menu bar takes the keyboard."""
+	from linuxPlatform import session
+
+	if not session.isRestrictedGreeter():
+		return None
+	c = client()
+	if c.toolkit(node).lower() != "gtk":
+		return None
+	window = _topLevelOf(node)
+	if window is None:
+		return None
+	# Only a currently selected, showing menu in this window can override the entry.
+	for item in c.matchesWithState(window, "selected", FOCUS_CANDIDATES):
+		if c.role(item) == "menu" and (parent := c.parent(item)) and c.role(parent) == "menu bar":
+			return item
+	return None
+
+
+#: Each WebKitGTK page editable as a whole that has had the focus, by its document's node key: the
+#: document, and what stands for its text, the page's body or, until WebKitGTK has named that, the
+#: paragraph with the caret.
+_webkitEditors: dict[tuple[str, str], tuple[Node, Node]] = {}
+#: What the focus events being tried are on. The body's comes in one batch with the box's, before it.
+_focusSources: list[Node] = []
+#: Levels between a web view's box and its page: another box and a scroll pane.
+WEBKIT_VIEW_DEPTH = 4
+#: Paragraphs of a page, and levels inside it, looked through for the caret.
+WEBKIT_PARAGRAPH_LIMIT = 50
+WEBKIT_PARAGRAPH_DEPTH = 4
+
+
+def _isWebKitEditable(node: Node) -> bool:
+	"""Whether WebKitGTK says of node, which has text, that the text can be changed. In a page that its
+	program made editable as a whole, as Evolution does the message it composes, no state says so."""
+	c = client()
+	return (
+		c.attributes(node).get("toolkit") == WEBKIT_TOOLKIT
+		and "Text" in c.interfaces(node)
+		and c.defaultTextAttributes(node).get("editable") == "true"
+	)
+
+
+def isWebKitEditor(node: Node, role: str) -> bool:
+	"""Whether node stands for the text of a WebKitGTK page editable as a whole: its body, which has the
+	text, the caret and the selection of the whole page but is not among its document's children, or
+	the paragraph taken for it."""
+	if any(node == editor for _document, editor in _webkitEditors.values()):
+		return True
+	return role == "panel" and client().attributes(node).get("tag") == "body" and _isWebKitEditable(node)
+
+
+def webkitEditorOf(document: Node) -> Node | None:
+	"""What stands for the text of document, if that is a page known to be editable as a whole."""
+	if document.key not in _webkitEditors:
+		return None
+	editor = _webkitEditors[document.key][1]
+	try:
+		if "defunct" not in client().states(editor):
+			return editor
+	except AppHung:
+		return editor
+	except NodeGone:
+		pass
+	del _webkitEditors[document.key]
+	return None
+
+
+def _rememberWebKitEditor(document: Node, editor: Node) -> None:
+	if len(_webkitEditors) > MAX_QUEUED:
+		_webkitEditors.clear()
+	_webkitEditors[document.key] = (document, editor)
+
+
+def _webkitEditorIn(box: Node) -> Node | None:
+	"""What stands for the text of the page in box, a web view's own or one WebKitGTK puts around the
+	page, if the page is editable as a whole.
+
+	The view's box alone says that the focus comes to the page. WebKitGTK says that the body has it only
+	once, and in a new message of Evolution's not before a key moves the caret.
+	"""
+	c = client()
+	current: Node | None = box
+	for _ in range(WEBKIT_VIEW_DEPTH):
+		if current is None:
+			return None
+		role = c.role(current)
+		if role == "document web":
+			break
+		if role not in ("filler", "scroll pane") or not c.childCount(current):
+			return None
+		current = c.childAt(current, 0)
+	else:
+		return None
+	if c.attributes(current).get("toolkit") != WEBKIT_TOOLKIT:
+		return None
+	editor = webkitEditorOf(current)
+	if editor is None and (editor := _webkitParagraphAtCaret(current)) is not None:
+		for node in _focusSources:
+			if (
+				node.busName == current.busName
+				and isWebKitEditor(node, c.role(node))
+				and c.parent(node) == current
+			):
+				editor = node
+		_rememberWebKitEditor(current, editor)
+	return editor
+
+
+def webkitCaretMoved(paragraph: Node, document: Node) -> bool:
+	"""Give the focus to paragraph, which the caret has come to, if another stands for the text of
+	document as its body is not known: WebKitGTK named that before NVDA started. True if it did."""
+	import eventHandler
+
+	editor = webkitEditorOf(document)
+	if editor is None or editor == paragraph or client().attributes(editor).get("tag") == "body":
+		return False
+	if client().caretOffset(paragraph) < 0 or not _isWebKitEditable(paragraph):
+		return False
+	_rememberWebKitEditor(document, paragraph)
+	_rememberWindowFocus(("object:text-caret-moved", paragraph, 0, 0, None), paragraph)
+	# A new object, as the paragraph's own was made before it stood for the text.
+	eventHandler.queueEvent("gainFocus", getObject(paragraph))
+	return True
+
+
+def followWebKitCaret(editor: Node) -> None:
+	"""Follow a silent paragraph change while the body of an editable page is still unknown."""
+	c = client()
+	if c.caretOffset(editor) >= 0:
+		return
+	document = next((doc for doc, current in _webkitEditors.values() if current == editor), None)
+	if document is None:
+		return
+	near = c.indexInParent(editor) if c.parent(editor) == document else None
+	if (paragraph := _webkitParagraphAtCaret(document, near=near)) is not None:
+		webkitCaretMoved(paragraph, document)
+
+
+def _webkitParagraphAtCaret(
+	container: Node,
+	depth: int = WEBKIT_PARAGRAPH_DEPTH,
+	*,
+	near: int | None = None,
+) -> Node | None:
+	c = client()
+	count = c.childCount(container)
+	indices = range(min(count, WEBKIT_PARAGRAPH_LIMIT))
+	if near is not None and 0 <= near < count:
+		# Try the neighbours and both ends first, then a bounded range around the old position.
+		start = max(0, min(near - WEBKIT_PARAGRAPH_LIMIT // 2, count - WEBKIT_PARAGRAPH_LIMIT))
+		window = range(start, min(count, start + WEBKIT_PARAGRAPH_LIMIT))
+		candidates = (near + 1, near - 1, 0, count - 1, *sorted(window, key=lambda i: abs(i - near)))
+		indices = list(dict.fromkeys(i for i in candidates if i != near and 0 <= i < count))[
+			:WEBKIT_PARAGRAPH_LIMIT
+		]
+	for index in indices:
+		child = c.childAt(container, index)
+		if child is None or "Text" not in c.interfaces(child) or c.caretOffset(child) < 0:
+			continue
+		inner = _webkitParagraphAtCaret(child, depth - 1) if depth > 1 else None
+		return inner or (child if _isWebKitEditable(child) else None)
+	return None
+
+
+def _webkitEditorLeftIn(window: Node) -> Node | None:
+	"""The editable page that had the focus as window was left, which has it again as window comes back."""
+	left = _windowFocus.get(window.key)
+	for document, editor in list(_webkitEditors.values()):
+		if editor == left:
+			return webkitEditorOf(document)
+	return None
+
+
 def _focusCandidate(event) -> Node | None:
 	"""The node a focus event would give the focus to, if it still holds."""
 	node = _rawFocusCandidate(event)
 	if node is None:
 		return None
 	try:
-		# Asked first, as every focus event comes here: only a canvas or a panel can be the one around
-		# Evolution's message list.
-		around = client().role(node) in ("layered pane", "panel")
+		role = client().role(node)
+		if role == "password text" and not _waylandRules:
+			return _selectedGreeterMenu(node) or node
 	except NodeGone:
 		return node
-	if around and _isEvolution(node):
+	if role in ("layered pane", "panel") and _isEvolution(node):
 		return _eTableCursorRow(node)
+	if role == "panel":
+		if isWebKitEditor(node, role) and (document := client().parent(node)) is not None:
+			_rememberWebKitEditor(document, node)
+	elif role in ("filler", "scroll pane", "document web"):
+		return _webkitEditorIn(node) or node
 	return node
+
+
+def _isCurrentInQtPopupMenu(item: Node) -> bool:
+	"""Whether item, announced as the focus without the focused state, is the one a Qt popup menu opened on.
+
+	Telegram's context menus announce their first item as they open, and it does not get the focused state,
+	which the items the arrows reach do. The menu must still be open, and none of its items focused, or
+	the announcement is stale.
+	"""
+	c = client()
+	menu = c.parent(item)
+	for _ in range(QT_POPUP_MENU_DEPTH):
+		if menu is None:
+			return False
+		if c.role(menu) == "popup menu":
+			return {"active", "showing"} <= c.states(menu) and not c.matchesWithState(menu, "focused", 1)
+		menu = c.parent(menu)
+	return False
 
 
 def _rawFocusCandidate(event) -> Node | None:
@@ -1619,7 +1844,7 @@ def _rawFocusCandidate(event) -> Node | None:
 	eventType, source, _detail1, _detail2, anyData = event
 	c = client()
 	if eventType == "window:activate":
-		return _focusIn(source) or _popupMenuIn(source) or source
+		return _focusIn(source) or _popupMenuIn(source) or _webkitEditorLeftIn(source) or source
 	if eventType == LEGACY_FOCUS_EVENT and c.toolkit(source).lower() == GECKO_TOOLKIT:
 		return _geckoMenuStart(source)
 	if eventType == "object:active-descendant-changed":
@@ -1669,6 +1894,9 @@ def _rawFocusCandidate(event) -> Node | None:
 		parent = c.parent(source) if "selected" in states else None
 		if parent is not None and c.role(parent) == "document presentation":
 			pass
+		elif role == "filler":
+			# GTK says a web view has the focus just before the view's box has the state.
+			return _webkitEditorIn(source)
 		elif role in _INLINE_EDIT_CONTAINERS and (eventType != "object:state-changed:focused" or _detail1):
 			# Inline cell editing (issue #208) can emit state-changed:focused on the outer panel/container
 			# with "focused" already on the child paragraph rather than on the container itself.
@@ -1682,6 +1910,9 @@ def _rawFocusCandidate(event) -> Node | None:
 					states & _JAVA_HIGHLIGHT_STATES
 					or (role == "menu" and ("checked" in states or source.key in _javaSelectedMenus))
 				):
+					return None
+			elif toolkit == "Qt":
+				if not _isCurrentInQtPopupMenu(source):
 					return None
 			elif "selected" not in states or toolkit.lower() != "gtk":
 				return None
@@ -1743,7 +1974,11 @@ def _rememberWindowFocus(event, node: Node) -> None:
 	windows return to the view that held the keyboard on activation."""
 	target = event[1] if event[0] == "object:active-descendant-changed" else node
 	window = event[1] if event[0] == "window:activate" else _foreground
-	if window is None or window.busName != target.busName or target == window:
+	if window is None or target == window:
+		return
+	if window.busName != target.busName and all(
+		target != editor for _document, editor in _webkitEditors.values()
+	):
 		return
 	if len(_windowFocus) >= MAX_QUEUED and window.key not in _windowFocus:
 		_windowFocus.clear()
@@ -2167,16 +2402,13 @@ def processIDOf(node: Node) -> int:
 	if processID is not None:
 		return processID
 	c = client()
-	getProcessID = getattr(c, "processID", None)
-	if getProcessID is None:
-		return 0
 	try:
-		processID = getProcessID(node)
+		processID = c.processID(node)
 	except NodeGone:
 		# Asked of the application itself, which outlives a popup that vanished.
 		app = next((app for app in applications() if app.busName == node.busName), None)
 		try:
-			processID = getProcessID(app) if app is not None else 0
+			processID = c.processID(app) if app is not None else 0
 		except NodeGone:
 			processID = 0
 	if processID:
@@ -2231,11 +2463,9 @@ def _speakAnnouncement(text: str, node: Node) -> None:
 
 
 def _reportTextChange(obj, event) -> None:
+	from . import typedChars
+
 	eventType, _source, detail1, detail2, anyData = event
-	try:
-		from . import typedChars
-	except ImportError:
-		return
 	kind = "insert" if eventType.startswith("object:text-changed:insert") else "delete"
 	typedChars.handleTextChange(obj, kind, detail1, detail2, anyData if isinstance(anyData, str) else None)
 
@@ -2894,6 +3124,7 @@ def pumpAll() -> None:
 
 	def flushFocus() -> None:
 		activations: list = []
+		_focusSources[:] = [focusEvent[1] for focusEvent in focusEvents]
 		for index in range(len(focusEvents) - 1, -1, -1):
 			focusEvent = focusEvents[index]
 			if _prefersFocusBeforeActivation(focusEvent, focusEvents[:index]):
@@ -2909,6 +3140,7 @@ def pumpAll() -> None:
 				if _processFocus(focusEvent):
 					break
 		focusEvents.clear()
+		_focusSources.clear()
 
 	# When a batch holds a flood of focus events interleaved with non-focus events (such as a list
 	# emitting focused+selected for every row during filtering), defer flushing until after the last
@@ -2916,25 +3148,28 @@ def pumpAll() -> None:
 	# intermediate node; text-changed events still flush early so typedChars sees the right focus.
 	lastFocusIndex = -1
 	for index, event in enumerate(kept):
+		# A switcher's choice can arrive between deactivation and reactivation in one batch.
+		if event[0] in WINDOW_ACTIVATION_EVENTS or (
+			_switchedFrom is not None
+			and not _switcherSeen
+			and not _waylandRules
+			and event[0] == "object:property-change:accessible-name"
+		):
+			_trackWindow(event)
 		if (_isFocusEvent(event) or index in menuSelections) and index not in blurredAfter:
 			lastFocusIndex = index
+			if windowsChanged:
+				focusEvents.append(event)
 
 	if windowsChanged:
 		# Track every window event and flush the winning focus before queueing non-focus events in the
 		# same batch, so gainFocus (and its event_foreground -> speech.cancelSpeech()) runs before any
 		# stateChange/nameChange that arrived with the activation (e.g. GNOME Shell's Alt+Tab switcher,
 		# issue #104).
-		for index, event in enumerate(kept):
-			if event[0] in WINDOW_ACTIVATION_EVENTS:
-				_trackWindow(event)
-			if (_isFocusEvent(event) or index in menuSelections) and index not in blurredAfter:
-				focusEvents.append(event)
 		flushFocus()
 
 	for index, event in enumerate(kept):
 		eventType = event[0]
-		if not windowsChanged and eventType in WINDOW_ACTIVATION_EVENTS:
-			_trackWindow(event)
 		if _isBlur(event):
 			continue
 		if _isFocusEvent(event) or index in menuSelections:
@@ -2975,7 +3210,7 @@ def pumpAll() -> None:
 			"object:text-changed:insert:system",
 		):
 			curFocus = eventHandler.lastQueuedFocusObject
-			if getattr(curFocus, "_isSpreadsheetCell", False) and getattr(curFocus, "node", None) != node:
+			if getattr(curFocus, "_isSpreadsheetCell", False) and curFocus.node != node:
 				try:
 					if {"focused", "editable"} <= client().states(node):
 						_processFocus(("object:state-changed:focused", node, 1, 0, None))
@@ -2998,6 +3233,7 @@ def pumpAll() -> None:
 			eventHandler.queueEvent(nvdaEvent, obj)
 		if eventType.startswith("object:text-changed:"):
 			_reportTextChange(obj, event)
+			chatLogs.handle(obj, event)
 	flushFocus()
 	if windowsChanged and not _foregroundActive:
 		# A window deactivated and none activated after it: marco can give the focus back to a window

@@ -371,6 +371,7 @@ def test_syncConfigurationTriesAgainAfterAFailure(tmp_path: Path):
 		def stop(self) -> None:
 			calls.append("stop")
 
+	source = SimpleNamespace(isWatchingControllers=False, setControllerInterrupt=lambda mode, deadZone: None)
 	origWatcher = ci._FallbackWatcher
 	ci._FallbackWatcher = FakeWatcher
 	states = []
@@ -379,7 +380,7 @@ def test_syncConfigurationTriesAgainAfterAFailure(tmp_path: Path):
 		config.conf["keyboard"]["controllerDeadZone"] = 25
 		for advance in (0.0, 1.0, ci._SYNC_RETRY_S, ci._SYNC_RETRY_S, 1.0):
 			clock[0] += advance
-			ci.syncConfiguration(None)
+			ci.syncConfiguration(source)
 			states.append(ci._fallback is not None)
 	finally:
 		ci.stop()
@@ -442,6 +443,7 @@ def test_fallbackWatcherThreadReadsPipeAndCancelsSpeech(tmp_path: Path):
 	import os
 	import struct
 	import time
+	from types import SimpleNamespace
 
 	import api
 	import queueHandler
@@ -454,7 +456,7 @@ def test_fallbackWatcherThreadReadsPipeAndCancelsSpeech(tmp_path: Path):
 	origCancel = speech.cancelSpeech
 	origGetFocus = api.getFocusObject
 	speech.cancelSpeech = lambda: cancelled.append(1)
-	api.getFocusObject = lambda: None
+	api.getFocusObject = lambda: SimpleNamespace(sleepMode=False, SLEEP_FULL="full")
 	watcher = ci._FallbackWatcher(keydClient.CONTROLLER_BUTTONS_AND_STICKS, 25)
 	watcher._rescan = lambda: None
 	watcher._devices["event99"] = ci._OpenController(

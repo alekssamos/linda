@@ -438,11 +438,12 @@ def test_gameWithoutAnAccessibleReleasesBackgroundDocument(tmp_path: Path):
 		import browseMode
 		from linuxPlatform import inputHook
 		from linuxPlatform.atspi import handler
+		from linuxPlatform.atspi.client import Node
 		from linuxPlatform.wine import arbitrator, manager
 		from NVDAObjects.AtSpi import AtSpi
 
 		document = mock.Mock(spec=AtSpi)
-		document.node = object()
+		document.node = Node(":1.90", "/document", None)
 		document.treeInterceptor = mock.Mock(spec=browseMode.BrowseModeTreeInterceptor)
 		document.treeInterceptor.isReady = True
 		document.treeInterceptor.passThrough = False
@@ -457,7 +458,7 @@ def test_gameWithoutAnAccessibleReleasesBackgroundDocument(tmp_path: Path):
 			mock.patch.object(api, "getFocusObject", return_value=document),
 			mock.patch.object(handler, "processIDOf", return_value=123),
 			mock.patch.object(handler, "_focusInaccessibleWindow") as fallback,
-			mock.patch.object(handler, "client", return_value=None),
+			mock.patch.object(handler, "applications", return_value=[]),
 		):
 			assert inputHook.captureModeFor(document) == "browse"
 			arbitrator._onGamescopeFocusPid(456, 789)

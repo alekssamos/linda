@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import applicationResources
 from logHandler import log
 
-from .formatting import getConfigValue, tr
+from .formatting import getConfigValue
 from .gpu import isSecureMode
 
 #: System D-Bus names and interfaces for NetworkManager and iwd.
@@ -136,7 +136,7 @@ def decodeNmSecurity(flags: int, wpaFlags: int, rsnFlags: int) -> str:
 	if flags & NM_802_11_AP_FLAGS_PRIVACY:
 		return "WEP"
 	# Translators: Wireless network security type when no encryption is used.
-	return tr("Open")
+	return _("Open")
 
 
 def rssiToPercent(rssiDbm: float) -> int:
@@ -299,7 +299,7 @@ def _queryIwd(connection) -> WifiSnapshot | None:
 		netProps = objects.get(netPath, {}).get(IWD_NETWORK_INTERFACE, {}) if netPath else {}
 		ssid = str(netProps.get("Name", ""))
 		rawSec = str(netProps.get("Type", "")).casefold()
-		security = tr("Open") if rawSec == "open" else _IWD_SECURITY_NAMES.get(rawSec)
+		security = _("Open") if rawSec == "open" else _IWD_SECURITY_NAMES.get(rawSec)
 		iface = str(interfaces.get(IWD_DEVICE_INTERFACE, {}).get("Name", ""))
 		signalPercent = _queryIwdSignal(connection, path)
 		connections.append(
@@ -383,8 +383,6 @@ def _queryIwLink(
 
 
 def _listWirelessIfaces(sysNetRoot: str) -> list[str]:
-	if not os.path.isdir(sysNetRoot):
-		return []
 	try:
 		ifaces = sorted(os.listdir(sysNetRoot))
 	except OSError:
@@ -453,26 +451,26 @@ def formatWifiStatus(snapshot: WifiSnapshot) -> str:
 	"""Format a ``WifiSnapshot`` for speech and clipboard."""
 	if not snapshot.hasWirelessDevice:
 		# Translators: Reported when no wireless network interfaces are present.
-		return tr("No wireless devices.")
+		return _("No wireless devices.")
 	if not snapshot.connections:
 		# Translators: Reported when wireless interfaces exist but none are connected.
-		return tr("No wireless connections.")
+		return _("No wireless connections.")
 	multiple = len(snapshot.connections) > 1
 	parts: list[str] = []
 	for conn in snapshot.connections:
 		if conn.ssid:
 			# Translators: Active Wi-Fi network connection with SSID.
-			head = tr("Connected to {ssid}").format(ssid=conn.ssid)
+			head = _("Connected to {ssid}").format(ssid=conn.ssid)
 		else:
 			# Translators: Active Wi-Fi connection when the SSID is hidden or unavailable.
-			head = tr("Connected to wireless network")
+			head = _("Connected to wireless network")
 		details = [head]
 		if conn.signalPercent is not None:
 			# Translators: Wi-Fi signal strength percentage.
-			details.append(tr("signal strength: {strength}%").format(strength=conn.signalPercent))
+			details.append(_("signal strength: {strength}%").format(strength=conn.signalPercent))
 		if conn.security:
 			# Translators: Wi-Fi security protocol (example: security: WPA2-PSK).
-			details.append(tr("security: {security}").format(security=conn.security))
+			details.append(_("security: {security}").format(security=conn.security))
 		entry = ", ".join(details) + "."
 		if multiple and conn.interface:
 			entry = f"{conn.interface}: {entry}"
@@ -484,11 +482,8 @@ def _playWifiSound(connected: bool) -> None:
 	import nvwave
 
 	waveName = "connected.wav" if connected else "disconnected.wav"
-	wavePath = applicationResources.dataPath("waves", waveName)
-	if not os.path.isfile(wavePath):
-		return
 	try:
-		nvwave.playWaveFile(wavePath)
+		nvwave.playWaveFile(applicationResources.dataPath("waves", waveName))
 	except Exception:
 		log.debug("Failed to play Wi-Fi notification wave", exc_info=True)
 
@@ -684,22 +679,22 @@ class _WifiMonitor:
 		self._wirelessEnabled = enabled
 		if enabled:
 			# Translators: Announced when a wireless network device is enabled.
-			_queueNotification(tr("A wireless device has been enabled"), connected=True)
+			_queueNotification(_("A wireless device has been enabled"), connected=True)
 		else:
 			# Translators: Announced when a wireless network device is disabled.
-			_queueNotification(tr("A wireless device has been disabled"), connected=False)
+			_queueNotification(_("A wireless device has been disabled"), connected=False)
 
 	def _onNmDeviceAdded(self, _conn, _sender, _path, _iface, _signal, parameters) -> None:
 		(devicePath,) = parameters.unpack()
 		if self._inspectNmDevice(devicePath):
-			_queueNotification(tr("A wireless device has been enabled"), connected=True)
+			_queueNotification(_("A wireless device has been enabled"), connected=True)
 
 	def _onNmDeviceRemoved(self, _conn, _sender, _path, _iface, _signal, parameters) -> None:
 		(devicePath,) = parameters.unpack()
 		if devicePath in self._wifiDevices:
 			self._wifiDevices.discard(devicePath)
 			self._connectedSsids.pop(devicePath, None)
-			_queueNotification(tr("A wireless device has been disabled"), connected=False)
+			_queueNotification(_("A wireless device has been disabled"), connected=False)
 
 	def _onNmDeviceStateChanged(self, _conn, _sender, path, _iface, _signal, parameters) -> None:
 		newState, oldState, _reason = parameters.unpack()
@@ -711,20 +706,20 @@ class _WifiMonitor:
 			self._connectedSsids[path] = ssid
 			if ssid:
 				# Translators: Announced when connecting to a Wi-Fi network.
-				text = tr("Connected to {ssid}").format(ssid=ssid)
+				text = _("Connected to {ssid}").format(ssid=ssid)
 			else:
 				# Translators: Announced when connecting to a Wi-Fi network without a visible SSID.
-				text = tr("Connected to wireless network")
+				text = _("Connected to wireless network")
 			_queueNotification(text, connected=True)
 		elif newState in (NM_DEVICE_STATE_DISCONNECTED, NM_DEVICE_STATE_UNAVAILABLE, NM_DEVICE_STATE_FAILED):
 			prevSsid = self._connectedSsids.pop(path, None)
 			if prevSsid is not None or oldState in (NM_DEVICE_STATE_ACTIVATED, NM_DEVICE_STATE_DEACTIVATING):
 				if prevSsid:
 					# Translators: Announced when disconnecting from a Wi-Fi network.
-					text = tr("Disconnected from {ssid}").format(ssid=prevSsid)
+					text = _("Disconnected from {ssid}").format(ssid=prevSsid)
 				else:
 					# Translators: Announced when disconnecting from a Wi-Fi network.
-					text = tr("Disconnected from wireless network")
+					text = _("Disconnected from wireless network")
 				_queueNotification(text, connected=False)
 
 	def _onIwdStationChanged(self, _conn, _sender, path, _iface, _signal, parameters) -> None:
@@ -762,17 +757,15 @@ class _WifiMonitor:
 			if previous == "roaming":
 				# Moved to another access point of the network it was connected to, and never left it.
 				return
-			text = (
-				tr("Connected to {ssid}").format(ssid=ssid) if ssid else tr("Connected to wireless network")
-			)
+			text = _("Connected to {ssid}").format(ssid=ssid) if ssid else _("Connected to wireless network")
 			_queueNotification(text, connected=True)
 		elif state == "disconnected":
 			prevSsid = self._iwdConnectedSsids.pop(path, None)
 			if prevSsid is not None:
 				text = (
-					tr("Disconnected from {ssid}").format(ssid=prevSsid)
+					_("Disconnected from {ssid}").format(ssid=prevSsid)
 					if prevSsid
-					else tr("Disconnected from wireless network")
+					else _("Disconnected from wireless network")
 				)
 				_queueNotification(text, connected=False)
 

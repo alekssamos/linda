@@ -25,6 +25,11 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 	"""Editable text control (Edit / RichEdit / UIA Edit) bridged from Wine."""
 
 	_caretMovementTimeoutMultiplier = 2.5
+	#: The selection, the caret and the character before the caret after the last command or typed
+	#: character, which Wine may have changed already when the next command's script runs.
+	_wineLastSel: textInfos.TextInfo | None = None
+	_wineLastCaretBookmark: textInfos.Bookmark | None = None
+	_wineLastCharBefore: str | None = None
 
 	def _get_caretMovementDetectionUsesEvents(self) -> bool:
 		# Stale caret WinEvents from prior moves or formatting probes can arrive after
@@ -97,7 +102,7 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 			strStart, strEnd = converter.encodedToStrOffsets(rel, rel + 1)
 			encStart, encEnd = converter.strToEncodedOffsets(strStart, strEnd)
 			if encStart < rel < encEnd:
-				keyName = getattr(gesture, "mainKeyName", "") if gesture is not None else ""
+				keyName = getattr(gesture, "mainKeyName", "")
 				moveForward = keyName in ("rightArrow", "numpad6")
 				snapped = lineStart + encEnd if moveForward else lineStart + encStart
 				info._startOffset = info._endOffset = snapped
@@ -132,7 +137,7 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 			gesture.send()
 			return
 		curBookmark = curInfo.bookmark
-		oldBookmark = getattr(self, "_wineLastCaretBookmark", None)
+		oldBookmark = self._wineLastCaretBookmark
 		if oldBookmark is not None and oldBookmark != curBookmark:
 			self._caretScriptPostMovedHelper(unit, gesture, curInfo)
 			return
@@ -151,14 +156,14 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 		except Exception:  # noqa: BLE001
 			gesture.send()
 			return
-		oldSel = getattr(self, "_wineLastSel", None)
+		oldSel = self._wineLastSel
 		if oldSel is not None and (
 			curSel.compareEndPoints(oldSel, "startToStart") != 0
 			or curSel.compareEndPoints(oldSel, "endToEnd") != 0
 		):
 			# Wine already processed BackSpace before this script ran.
 			if oldSel.isCollapsed:
-				delChunk = getattr(self, "_wineLastCharBefore", None) or ""
+				delChunk = self._wineLastCharBefore or ""
 				if delChunk and self.isProtected:
 					delChunk = PROTECTED_CHARACTER
 				delChunk = delChunk.replace("\r\n", "\n")
@@ -208,7 +213,7 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 
 	def script_caret_changeSelection(self, gesture):
 		reached = self._gestureReachedApp(gesture)
-		oldInfo = getattr(self, "_wineLastSel", None) if reached else None
+		oldInfo = self._wineLastSel if reached else None
 		if oldInfo is None:
 			try:
 				oldInfo = self.makeTextInfo(textInfos.POSITION_SELECTION)
@@ -283,6 +288,15 @@ class WineEditableText(EditableTextWithoutAutoSelectDetection):
 
 class WineDialog(Dialog):
 	"""Win32 #32770 / UIA dialog overlay using NVDA's Dialog.getDialogText."""
+
+	@classmethod
+	def getDialogText(cls, obj, allowFocusedDescendants=True):
+		text = super().getDialogText(obj, allowFocusedDescendants)
+		# Wine exposes the Mono and Gecko installer message as the name of a SysLink pane.
+		# Prefer text from its children when available. None means a focused child suppressed it.
+		if text == "" and obj.role == controlTypes.Role.PANE and obj.windowClassName.lower() == "syslink":
+			return obj.name or ""
+		return text
 
 
 class WineProgressBar(ProgressBar):
@@ -431,7 +445,7 @@ class WineComctlItem(NVDAObject):
 
 
 def applyControlOverlays(obj: Any, clsList: list[type[NVDAObject]]) -> None:
-	snap = getattr(obj, "_snapshot", None) or {}
+	snap = obj._snapshot
 	clsName = (snap.get("windowClassName") or "").lower()
 	roleName = snap.get("role") or ""
 
@@ -460,12 +474,9 @@ def applyControlOverlays(obj: Any, clsList: list[type[NVDAObject]]) -> None:
 		"MENUITEM",
 		"CHECKMENUITEM",
 		"RADIOMENUITEM",
-	) or (
-		getattr(obj, "role", None)
-		in (
-			controlTypes.Role.MENUITEM,
-			controlTypes.Role.CHECKMENUITEM,
-			controlTypes.Role.RADIOMENUITEM,
-		)
+	) or obj.role in (
+		controlTypes.Role.MENUITEM,
+		controlTypes.Role.CHECKMENUITEM,
+		controlTypes.Role.RADIOMENUITEM,
 	):
 		clsList.append(WineMenuItem)

@@ -1,5 +1,5 @@
 """A client of linda-keyd for the tests, written from the helper's protocol as
-engine/crates/keyd/src/protocol.rs gives it, which a test script drives one step at a time: it can
+engine/keyd/protocol.hpp gives it, which a test script drives one step at a time: it can
 pass or keep each key, type keys, or send rubbish.
 
 	keydClient.py serve NAME
@@ -8,7 +8,7 @@ pass or keep each key, type keys, or send rubbish.
 serve takes requests on DIRECTORY/NAME.sock and records, one JSON object a line in DIRECTORY/NAME.jsonl,
 every message it gets from the helper and every one it sends but heartbeats, each with "t", the
 guest's CLOCK_MONOTONIC when it was read or sent, "dir", "in" or "out", and "type", the message's
-name in protocol.rs, with its fields; reasons and statuses by their names there. A KEY record has
+name in protocol.hpp, with its fields; reasons and statuses by their names there. A KEY record has
 "key", the evdev name of its code, too.
 
 A request is one JSON object, answered by one:
@@ -22,6 +22,7 @@ A request is one JSON object, answered by one:
   KEY by its evdev name or of "code" instead, which the helper takes only once WELCOME has granted
   FEATURE_TYPING (connect with it in "features").
 - {"op": "send", "hex": HEX}: sends those bytes as one message, rubbish or not.
+- {"op": "pointer"}: read the guest X server's left button state and position.
 - {"op": "close"}: closes the connection.
 - {"op": "state"}: answers whether it is connected, the WELCOME and the GOODBYE it had, and its pid.
 
@@ -56,7 +57,8 @@ TYPE_MODES = {"decide": 0, "inject": 1}
 	TYPED,
 	VIRTUAL,
 	CONTROLLER_INPUT,
-) = range(0x81, 0x8C)
+	POINTED,
+) = range(0x81, 0x8D)
 KEY_ASK, KEY_SYNTHETIC, KEY_TYPED = 0x01, 0x02, 0x04
 RELEASED_REASONS = {
 	1: "STOPPED",
@@ -103,7 +105,7 @@ def keyName(code: int) -> str:
 
 
 def decode(message: bytes) -> dict:
-	"""A helper's message as a record, by protocol.rs's layouts."""
+	"""A helper's message as a record, by protocol.hpp's layouts."""
 	kind = message[0]
 	if kind == WELCOME:
 		_, version, features, verdict, interval, timeout, span = struct.unpack("<BHIHHHH", message)
@@ -162,6 +164,9 @@ def decode(message: bytes) -> dict:
 	if kind == VIRTUAL:
 		status = struct.unpack("<BB", message)[1]
 		return {"type": "VIRTUAL", "status": VIRTUAL_STATUSES.get(status, status)}
+	if kind == POINTED:
+		_, tag, outcome = struct.unpack("<BIB", message)
+		return {"type": "POINTED", "tag": tag, "outcome": outcome}
 	if kind == CONTROLLER_INPUT:
 		ctrlKind = struct.unpack("<BB", message)[1]
 		return {"type": "CONTROLLER_INPUT", "kind": CONTROLLER_KINDS.get(ctrlKind, ctrlKind)}
@@ -275,6 +280,20 @@ class Client:
 			)
 		elif op == "send":
 			self.send(bytes.fromhex(request["hex"]), {"type": "RAW", "hex": request["hex"]})
+		elif op == "pointer":
+			from Xlib import X, display
+
+			connection = display.Display()
+			try:
+				screen = connection.screen()
+				point = screen.root.query_pointer()
+				return {
+					"down": bool(point.mask & X.Button1Mask),
+					"x": point.root_x / screen.width_in_pixels,
+					"y": point.root_y / screen.height_in_pixels,
+				}
+			finally:
+				connection.close()
 		elif op == "close":
 			# Taken once: the shutdown ends the reading thread's recv, and that thread then clears
 			# self.sock, which may come before the close here.

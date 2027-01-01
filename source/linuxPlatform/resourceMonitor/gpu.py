@@ -14,7 +14,6 @@ without spawning external processes. Proprietary NVIDIA GPUs are queried via
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
@@ -22,7 +21,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from .formatting import formatPercent, formatSize, formatTemperature, tr
+from .formatting import formatPercent, formatSize, formatTemperature
 
 _DRM_CARD_RE = re.compile(r"^card(\d+)$")
 _PREFERRED_GPU_TEMP_LABELS: tuple[str, ...] = ("edge", "junction", "gpu", "composite")
@@ -52,17 +51,10 @@ class GpuTelemetry:
 
 def isSecureMode() -> bool:
 	"""Whether Linda is running in secure mode or on a display manager greeter."""
-	with contextlib.suppress(ImportError, AttributeError):
-		import globalVars
+	import globalVars
+	from utils.security import isRunningOnSecureDesktop
 
-		if getattr(globalVars.appArgs, "secure", False):
-			return True
-	with contextlib.suppress(ImportError, AttributeError):
-		from utils.security import isRunningOnSecureDesktop
-
-		if isRunningOnSecureDesktop():
-			return True
-	return False
+	return globalVars.appArgs.secure or isRunningOnSecureDesktop()
 
 
 def _readText(path: str) -> str | None:
@@ -96,8 +88,6 @@ def _parseFloat(raw: str | None) -> float | None:
 
 def _readDeviceHwmonTemp(deviceDir: str) -> float | None:
 	hwmonRoot = os.path.join(deviceDir, "hwmon")
-	if not os.path.isdir(hwmonRoot):
-		return None
 	try:
 		hwmonEntries = sorted(os.listdir(hwmonRoot))
 	except OSError:
@@ -131,10 +121,10 @@ def _readDeviceHwmonTemp(deviceDir: str) -> float | None:
 
 
 def _readDriverName(deviceDir: str) -> str | None:
-	driverLink = os.path.join(deviceDir, "driver")
-	if not os.path.exists(driverLink):
+	try:
+		return os.path.basename(os.readlink(os.path.join(deviceDir, "driver")))
+	except OSError:
 		return None
-	return os.path.basename(os.path.realpath(driverLink))
 
 
 class BaseGpuProvider:
@@ -152,8 +142,6 @@ class DrmSysfsGpuProvider(BaseGpuProvider):
 		self._skipNvidia = skipNvidia
 
 	def collect(self) -> list[GpuTelemetry]:
-		if not os.path.isdir(self._drmRoot):
-			return []
 		try:
 			entries = os.listdir(self._drmRoot)
 		except OSError:
@@ -172,8 +160,6 @@ class DrmSysfsGpuProvider(BaseGpuProvider):
 		return items
 
 	def _readCard(self, deviceDir: str) -> GpuTelemetry | None:
-		if not os.path.isdir(deviceDir):
-			return None
 		driver = _readDriverName(deviceDir)
 		if self._skipNvidia and driver == "nvidia":
 			return None
@@ -220,7 +206,7 @@ class NvidiaGpuProvider(BaseGpuProvider):
 
 	def _findNvidiaSmi(self) -> str | None:
 		found = shutil.which("nvidia-smi")
-		if found and os.path.isfile(found):
+		if found:
 			return found
 		for candidate in _NVIDIA_SMI_FALLBACK_PATHS:
 			if os.path.isfile(candidate):
@@ -301,9 +287,9 @@ def collectGpuTelemetry(providers: Sequence[BaseGpuProvider] | None = None) -> l
 def _gpuLabel(index: int, name: str | None) -> str:
 	if name:
 		# Translators: Label identifying a numbered GPU with its vendor or model name.
-		return tr("GPU {gpuNumber} ({gpuName})").format(gpuNumber=index, gpuName=name)
+		return _("GPU {gpuNumber} ({gpuName})").format(gpuNumber=index, gpuName=name)
 	# Translators: Label identifying a numbered GPU.
-	return tr("GPU {gpuNumber}").format(gpuNumber=index)
+	return _("GPU {gpuNumber}").format(gpuNumber=index)
 
 
 def formatGpuInfoReport(items: Sequence[GpuTelemetry], tempUnit: str | None = None) -> str:
@@ -313,15 +299,15 @@ def formatGpuInfoReport(items: Sequence[GpuTelemetry], tempUnit: str | None = No
 		metrics: list[str] = []
 		if item.utilization is not None:
 			# Translators: GPU utilization percentage (example: usage 25%).
-			metrics.append(tr("usage {usage}").format(usage=formatPercent(item.utilization)))
+			metrics.append(_("usage {usage}").format(usage=formatPercent(item.utilization)))
 		if item.temperatureCelsius is not None:
 			tempText = formatTemperature(item.temperatureCelsius, tempUnit)
 			# Translators: GPU temperature reading (example: temp 48 degrees Celsius).
-			metrics.append(tr("temp {temperature}").format(temperature=tempText))
+			metrics.append(_("temp {temperature}").format(temperature=tempText))
 		if not metrics:
 			# Translators: GPU detected, but usage and temperature are unavailable.
 			parts.append(
-				tr("{label}: usage and temperature unavailable.").format(
+				_("{label}: usage and temperature unavailable.").format(
 					label=_gpuLabel(index, item.name),
 				)
 			)
@@ -329,7 +315,7 @@ def formatGpuInfoReport(items: Sequence[GpuTelemetry], tempUnit: str | None = No
 		parts.append(f"{_gpuLabel(index, item.name)}: {', '.join(metrics)}.")
 	if not parts:
 		# Translators: Reported when no GPU usage or temperature data is available.
-		return tr("No GPU information available.")
+		return _("No GPU information available.")
 	return " ".join(parts)
 
 
@@ -342,7 +328,7 @@ def formatGpuMemoryReport(items: Sequence[GpuTelemetry], sizeStyle: str | None =
 		percent = max(0.0, min(100.0, item.memoryUsedBytes / item.memoryTotalBytes * 100.0))
 		# Translators: GPU memory usage (example: GPU 1 (AMD): 2.00 GB of 8.00 GB used (25%).).
 		parts.append(
-			tr("{label}: {used} of {total} used ({percent}).").format(
+			_("{label}: {used} of {total} used ({percent}).").format(
 				label=_gpuLabel(index, item.name),
 				used=formatSize(item.memoryUsedBytes, sizeStyle),
 				total=formatSize(item.memoryTotalBytes, sizeStyle),
@@ -351,5 +337,5 @@ def formatGpuMemoryReport(items: Sequence[GpuTelemetry], sizeStyle: str | None =
 		)
 	if not parts:
 		# Translators: Reported when no GPU memory (VRAM) data is available.
-		return tr("No GPU memory information available.")
+		return _("No GPU memory information available.")
 	return " ".join(parts)

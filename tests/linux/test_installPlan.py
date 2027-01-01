@@ -58,6 +58,19 @@ def main(meson: str, build: Path) -> None:
 		hooks = (privateApp / "linuxPlatform/testHooks.py").read_text(encoding="utf-8")
 		assert "LINDA_TEST_HOOKS_DIR" not in hooks
 
+		gdmHelper = staged(Path("/usr/lib/linda-gdm/linda-set-gdm-autostart"))
+		assert gdmHelper.is_file() == (
+			prefix == Path("/usr") and prefix / options["datadir"] == Path("/usr/share")
+		)
+		if gdmHelper.is_file():
+			for name in ("gdmAutostart.py", "gdmSupervisor.py", "installPaths.py"):
+				module = privateApp / "linuxPlatform" / name
+				assert module.is_file()
+				assert not module.stat().st_mode & 0o022
+			guard = gdmHelper.with_name("launch.py")
+			compile(guard.read_bytes(), str(guard), "exec")
+			assert not guard.stat().st_mode & 0o022
+
 
 if __name__ == "__main__":
 	main(sys.argv[1], Path(sys.argv[2]))

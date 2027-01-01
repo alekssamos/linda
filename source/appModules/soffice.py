@@ -15,8 +15,10 @@ import speech
 import textInfos
 from config.configFlags import OutputMode
 from controlTypes import OutputReason, Role, State, TextPosition
+from linuxPlatform.atspi import client as atspiClient
 from linuxPlatform.atspi import handler
 from linuxPlatform.atspi.client import Node, NodeGone
+from locationHelper import RectLTWH
 from NVDAObjects import NVDAObject
 from NVDAObjects.AtSpi import AtSpi, _client
 from NVDAObjects.behaviors import EditableTextBase
@@ -102,6 +104,9 @@ def _childParagraphText(root: Node, limit: int = _SHAPE_CHILD_LIMIT) -> str | No
 class LibreOfficeText(NVDAObject):
 	"""Editable text in LibreOffice with formatting shortcut announcements (issue #148)."""
 
+	#: The format, role and heading level at the caret when it last moved, or None before it has.
+	_lastCaretFormat: tuple[textInfos.FormatField, Role, int | None] | None = None
+
 	def _snapshotCaretFormat(
 		self,
 		formatConfig: dict[str, object] | None = None,
@@ -124,13 +129,12 @@ class LibreOfficeText(NVDAObject):
 							field = textInfos.FormatField(item.field)
 						break
 				else:
-					if hasattr(info, "_getFormatFieldAndOffsets"):
-						f, _ = info._getFormatFieldAndOffsets(
-							info._startOffset,
-							cfg,
-							calculateOffsets=False,
-						)
-						field = textInfos.FormatField(f)
+					f, _ = info._getFormatFieldAndOffsets(
+						info._startOffset,
+						cfg,
+						calculateOffsets=False,
+					)
+					field = textInfos.FormatField(f)
 			except (RuntimeError, NotImplementedError, LookupError):
 				pass
 		role = self.role
@@ -205,7 +209,7 @@ class LibreOfficeText(NVDAObject):
 		"""Pass a formatting shortcut to LibreOffice and announce the resulting change."""
 		fmtConfig = _formattingConfig()
 		before = self._snapshotCaretFormat(fmtConfig)
-		lastKnown = getattr(self, "_lastCaretFormat", None)
+		lastKnown = self._lastCaretFormat
 		gesture.send()
 		deadline = time.monotonic() + _FORMAT_POLL_TIMEOUT
 		self.invalidateCache()
@@ -345,6 +349,28 @@ class CalcCellOverlay(EditableTextBase, LibreOfficeText):
 	Passes navigation keys straight through while moving across cells, and enables character/word
 	caret reading and formatting announcements once inline editing is active.
 	"""
+
+	def _get_location(self) -> RectLTWH | None:
+		if atspiClient.windowCoordinates():
+			return AtSpi._get_location(self)
+		c = _client()
+		try:
+			frame = c.topLevel(self.node)
+			if frame is not None and frame != self.node:
+				window = c.windowExtents(self.node)
+				frameRect = c.extents(frame)
+				if window is not None and frameRect is not None:
+					# LibreOffice's AT-SPI SCREEN extents put descendants above their real place; its
+					# WINDOW extents measured from the top-level frame's screen origin are accurate.
+					return RectLTWH(
+						frameRect[0] + window[0],
+						frameRect[1] + window[1],
+						window[2],
+						window[3],
+					)
+		except NodeGone:
+			pass
+		return AtSpi._get_location(self)
 
 	def initOverlayClass(self) -> None:
 		# Enter commits the cell edit in Calc rather than inserting a newline inside it.

@@ -556,21 +556,15 @@ def initialize(shouldDoRemoteLogging=False):
 			globalVars.appArgs.logFileName = _getDefaultLogFilePath()
 		# Keep a backup of the previous log file so we can access it even if NVDA crashes or restarts.
 		oldLogFileName = os.path.join(os.path.dirname(globalVars.appArgs.logFileName), "nvda-old.log")
+		mode = logSupport.rotateLog(globalVars.appArgs.logFileName, oldLogFileName)
 		try:
-			# We must remove the old log file first as os.rename does replace it.
-			if os.path.exists(oldLogFileName):
-				os.unlink(oldLogFileName)
-			os.rename(globalVars.appArgs.logFileName, oldLogFileName)
-		except OSError:
-			pass  # Probably log does not exist, don't care.
-		try:
-			logHandler = FileHandler(globalVars.appArgs.logFileName, mode="w", encoding="utf-8")
+			logHandler = FileHandler(globalVars.appArgs.logFileName, mode=mode, encoding="utf-8")
 		except OSError:
 			# if log cannot be opened, we use NullHandler to avoid logging preserving logger behaviour
 			# and set log filename to None to inform logViewer about it
 			globalVars.appArgs.logFileName = None
 			logHandler = logging.NullHandler()
-			log.error("Faile to open log file, redirecting to standard output")
+			log.error("Failed to open log file. File logging is disabled.")
 		logLevel = globalVars.appArgs.logLevel
 		if globalVars.appArgs.debugLogging:
 			logLevel = Logger.DEBUG

@@ -399,12 +399,11 @@ class BrailleInputHandler(AutoPropertyObject):
 		if not inputHook.sendChars(chars):
 			return
 		self._lastEditTime = time.monotonic()
-		focus = api.getFocusObject()
-		if focus is not None:
-			import eventHandler
+		import eventHandler
 
-			for ch in chars:
-				eventHandler.queueEvent("typedCharacter", focus, ch=ch)
+		focus = api.getFocusObject()
+		for ch in chars:
+			eventHandler.queueEvent("typedCharacter", focus, ch=ch)
 
 	def handleGainFocus(self, obj):
 		"""Clear all state when the focus changes.

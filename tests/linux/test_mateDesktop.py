@@ -61,6 +61,39 @@ def assertQuitCleanly(desktop: DesktopSession, nvda: harness.Launch) -> None:
 	nvda.assertClean(logNames=("nvda.log",))
 
 
+def checkIconSelection(desktop: DesktopSession, last: str) -> None:
+	# Leave the first icon selected while moving the cursor and toggling the last.
+	step(desktop, "control+End", last)
+	mark = step(desktop, "control+space", "selected")
+	step(desktop, "control+space", "not selected")
+	assert desktop.spokenSince(mark) == ["selected", "not selected"]
+
+
+def test_cajaIconSelection(desktop: DesktopSession, tmp_path: Path):
+	"""Caja reports selection on the view, even when the focused icon is only one of several selected."""
+	folder = makeFolder(tmp_path / "docs", "apple.txt", "banana.txt")
+	desktop.startApp(["caja", "--no-desktop", str(folder)], title="docs", timeout=WINDOW_TIMEOUT)
+	desktopSession.activate("docs")
+	nvda = startNVDA(desktop, "docs", "Icon View list")
+	step(desktop, "Home", "apple dot txt 1 of 2")
+	checkIconSelection(desktop, "banana dot txt not selected 2 of 2")
+	step(desktop, "control+3", "Icon View list", "apple dot txt 1 of 2")
+	checkIconSelection(desktop, "banana dot txt not selected 2 of 2")
+	assertQuitCleanly(desktop, nvda)
+
+
+def test_cajaDesktopIconSelection(desktop: DesktopSession):
+	desktop.startApp(
+		["caja", "--force-desktop", "--no-default-window"], title="Desktop", timeout=WINDOW_TIMEOUT
+	)
+	# Marco leaves the desktop window in the background when Caja starts.
+	subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "caja", "windowfocus", "%1"], check=True)
+	nvda = startNVDA(desktop, "Desktop", "Icon View list")
+	step(desktop, "Home", "Computer…")
+	checkIconSelection(desktop, "Trash not selected…")
+	assertQuitCleanly(desktop, nvda)
+
+
 def test_cajaFindsFilesByFirstLetter(desktop: DesktopSession, tmp_path: Path):
 	"""A letter typed in Caja's icon and list views moves to the next file it begins, as in Windows
 	Explorer, where Caja would open its search box (issue 130); the file found is selected, so that
@@ -95,6 +128,33 @@ def test_cajaFindsFilesByFirstLetter(desktop: DesktopSession, tmp_path: Path):
 	step(desktop, "c", "level 1 cherry dot txt; Size: …")
 	time.sleep(NEW_SEARCH)
 	step(desktop, "a", "apple dot txt; Size: …")
+	assertQuitCleanly(desktop, nvda)
+
+
+def test_cajaFirstLetterAsAFolderOpens(desktop: DesktopSession, tmp_path: Path):
+	"""As soon as Caja names a folder, a letter searches its files without opening the search entry (#263)."""
+	folder = makeFolder(tmp_path / "Documents", "Downloads/", "other.txt")
+	# Both folders have the same number of files. The names read in the first no longer apply.
+	makeFolder(folder / "Downloads", "Empty/", "Target.txt")
+	desktop.startApp(["caja", "--no-desktop", str(folder)], title="Documents", timeout=WINDOW_TIMEOUT)
+	desktopSession.activate("Documents")
+	nvda = startNVDA(desktop, "Documents", "Icon View list")
+	step(desktop, "d", "Downloads 1 of 2")
+	mark = desktop.mark()
+	desktop.press("Return", gap=0)
+	desktop.expect("Downloads", since=mark)
+	mark = step(desktop, "t", "Target dot txt 2 of 2")
+	step(desktop, "Insert+Tab", "Target dot txt list item focused selected 2 of 2")
+	assert not any(line.startswith("edit") for line in desktop.spokenSince(mark))
+
+	# An empty folder is still announced, and an unmatched letter leaves the focus on the view.
+	step(desktop, "Home", "Empty 1 of 2")
+	step(desktop, "Return", "Empty")
+	mark = desktop.mark()
+	desktop.press("z")
+	step(desktop, "Insert+Tab", "Icon View list focused")
+	assert desktop.spokenSince(mark) == ["Icon View list focused"]
+	step(desktop, "alt+Up", "Downloads", "Empty 1 of 2")
 	assertQuitCleanly(desktop, nvda)
 
 

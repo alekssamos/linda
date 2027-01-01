@@ -51,6 +51,26 @@ To keep the `linda` command in your Nix profile, run `nix profile install github
 * [Start at sign-in, including MATE and sway](docs/installation.md#start-linda-when-you-sign-in)
 * [Connect a braille display](docs/installation.md#braille)
 
+### Starting Linda at the GNOME login screen
+
+Install Linda with Meson using `--prefix=/usr`, the standard `/usr/share` data directory, and a
+system-wide Python 3.13 or newer environment. Polkit only reads the system action directory, so an install
+under `/usr/local` does not provide greeter integration. Linda checks the installed code, interpreter,
+dependencies and their paths for root ownership and group/world write permissions before enabling
+the feature and before starting it in GDM.
+
+In GNOME's desktop session, select **Start Linda at the GNOME login screen** in Linda's General
+settings and authenticate as an administrator. The preference is off by default and applies to
+the entire machine. The greeter uses eSpeak NG and a temporary configuration. The reader runs
+while the greeter has the seat and resumes when you return to it with **Switch User**. The personal
+autostart setting still controls Linda after sign-in.
+
+The greeter masks all editable text, including the username in **Not listed?**. GNOME can expose a
+revealed password as an ordinary editable field. The same mask covers that case without relying on
+the field's name, language or prior focus. GNOME handles keyboard navigation directly. If the reader
+crashes, Linda tries again after two seconds. Repeated startup failures increase the delay to at most
+30 seconds. Returning to the login screen with **Switch User** clears the delay.
+
 ### linda-keyd on other distributions
 
 The [linda-keyd release](https://github.com/getlinda/linda/releases/tag/linda-keyd) contains the keyboard service only. Follow the [service installation instructions](docs/wayland.md#install-the-keyboard-service) for your package manager and processor. [Update the service](docs/wayland.md#update-or-remove-the-service) when you update Linda.
@@ -73,14 +93,17 @@ The Help menu opens the [NVDA user guide](https://download.nvaccess.org/document
 The maintainer uses Linda daily on MATE with X11. Linda changes frequently. If you depend on speech or braille, keep a way to start another reader while you try a new setup.
 
 * **Desktop and web.** Linda reads GTK and Qt applications, terminals, Firefox, Chromium and Electron applications. Browse mode supports forms, tables, live regions and quick navigation. Chromium can switch speech languages within a paragraph. Firefox switches between marked paragraphs but can miss changes within one.
+* **Chat.** While Konversation is in front, Linda announces new messages in the visible conversation. In a read-only Qt transcript, use the arrow keys to read, Ctrl+Left or Ctrl+Right to move by word, and Ctrl+Home or Ctrl+End to reach the first or last line. While Pidgin is in front, Linda speaks new messages and typing notices from all its conversations, including background tabs and chat room join and leave lines. **Linda+5** toggles these announcements along with other dynamic content, such as terminal output.
+* **OCR on X11 and Wayland.** To read text in an image, move the navigator object to it and press **Linda+R**. Use the arrow keys to read the result and Escape to close it. Install Tesseract and the language data you need, or use the Nix package `github:getlinda/linda#linda-tesseract`. On KDE Plasma Wayland, Linda+R recognizes the navigator object and Linda+Shift+R recognizes the foreground window. Linda+Control+Shift+R uses the desktop ScreenCast portal on compatible Wayland sessions, with optional GStreamer and PipeWire dependencies. Wayland recognition is currently read-only and does not support refreshing results or activating recognized text. See the user guide for requirements and authorization instructions.
 * **Speech and braille.** The Nix build includes eSpeak NG and [openevv](https://github.com/Mudb0y/openevv). Linda supports BRLTTY, object navigation, the review cursor and Remote Access, including connections to NVDA on Windows.
-* **Add-ons and scripts.** Add-ons using NVDA's own interfaces can work. Windows-specific calls need porting. Linda responds to `PresentMessage` on `org.gnome.Orca.Service` while running. The standalone `linda say "Hello"` command speaks once and exits.
+* **Add-ons.** Some Windows NVDA add-ons work with Linda if they use only NVDA's own interfaces. Linda will never officially support Windows add-ons, third-party synthesizer add-ons or third-party voice packages. Their developers are responsible for Linux compatibility. [Where to report a problem](CONTRIBUTING.md#report-a-problem).
+* **Scripts.** Linda responds to `PresentMessage` on `org.gnome.Orca.Service` while running. The standalone `linda say "Hello"` command speaks once and exits.
 * **Windows applications.** See [Wine, Steam Proton and Bottles](docs/wine.md) for automatic discovery, prefix setup and troubleshooting. The Wine bridge is available on 64-bit Intel and AMD systems.
-* **Login and lock screens.** Linda can start after sign-in. It doesn't read the login screen. MATE's locker works on X11. Xfce and Cinnamon lockers remain untested. Windows-only features such as sound split and audio ducking are unavailable.
+* **Login and lock screens.** Linda can [read the GNOME login screen](#starting-linda-at-the-gnome-login-screen) and start after sign-in. MATE's locker works on X11. Xfce and Cinnamon lockers remain untested. Windows-only features such as sound split and audio ducking are unavailable.
 
 ### Wayland sessions
 
-The [Wayland guide](docs/wayland.md#desktop-testing-and-known-limitations) covers GNOME, Plasma and sway, including tested versions, lock screens, layouts and known focus issues. Mouse tracking, mouse commands, Screen Curtain and Visual Highlight are unavailable on Wayland. **The screen remains visible even if you previously enabled Screen Curtain.**
+The [Wayland guide](docs/wayland.md#desktop-testing-and-known-limitations) covers GNOME, Plasma and sway, including tested versions, lock screens, layouts and known focus issues. On Wayland, an updated `linda-keyd` and its systemd unit can provide left and right clicks and button locks at the current pointer position. This requires systemd 253 or newer. Mouse tracking, scrolling with mouse commands, routing between the pointer and navigator object, Screen Curtain and Visual Highlight remain unavailable. **The screen remains visible even if you previously enabled Screen Curtain.**
 
 ### If an application is silent
 

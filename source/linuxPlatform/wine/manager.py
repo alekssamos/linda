@@ -288,40 +288,27 @@ def getCachedSnapshot(sessionId: int, objectId: str) -> dict[str, Any] | None:
 
 
 def registerLiveObject(obj: Any) -> None:
-	sessionId = getattr(obj, "sessionId", None)
-	objectId = getattr(obj, "objectId", None)
-	if isinstance(sessionId, int) and isinstance(objectId, str) and objectId:
-		key = (sessionId, objectId)
-		with _lock:
-			if _liveObjects.get(key) is None:
-				_liveObjects[key] = obj
+	with _lock:
+		_liveObjects.setdefault((obj.sessionId, obj.objectId), obj)
 
 
 def _findLiveObject(sessionId: int, objectId: str) -> Any | None:
-	try:
-		import api
-		import eventHandler
+	import api
+	import eventHandler
 
-		candidates = [
-			eventHandler.lastQueuedFocusObject,
-			api.getFocusObject(),
-			api.getForegroundObject(),
-			*api.getFocusAncestors(),
-		]
-		for cand in candidates:
-			if (
-				cand is not None
-				and getattr(cand, "sessionId", None) == sessionId
-				and getattr(cand, "objectId", None) == objectId
-			):
-				return cand
-	except Exception:  # noqa: BLE001, S110
-		pass
+	for candidate in (
+		eventHandler.lastQueuedFocusObject,
+		api.getFocusObject(),
+		api.getForegroundObject(),
+		*api.getFocusAncestors(),
+	):
+		if (
+			getattr(candidate, "sessionId", None) == sessionId
+			and getattr(candidate, "objectId", None) == objectId
+		):
+			return candidate
 	with _lock:
-		obj = _liveObjects.get((sessionId, objectId))
-		if obj is not None:
-			return obj
-	return None
+		return _liveObjects.get((sessionId, objectId))
 
 
 def _makeWineObject(sessionId: int, objectId: str, snap: dict[str, Any] | None = None) -> Any | None:
@@ -696,6 +683,69 @@ def getRelationKwargs(relation: Any) -> dict[str, Any] | None:
 	}
 
 
+def _takeOver(obj: Any, snap: dict[str, Any]) -> dict[str, Any] | None:
+	"""Move an object whose bridge has ended to the bridge that replaced it and now reports its window
+	as *snap*, so that this window is not news. Returns the object's earlier snapshot, or None if the
+	object is not in that window, or its bridge still runs.
+
+	The match must be confirmed, not merely plausible: every child of a window shares its
+	window, process and program, and siblings can share a role and a name too. The two
+	snapshots must also agree on everything that tells one object from another in the same
+	window, and the object's own place in it (its location, or its position among its
+	siblings) must be on record in both: two different same-named children are told apart
+	by that alone, and without it there is no confirmed match to substitute."""
+	from NVDAObjects.Wine import WineObject
+
+	if not isinstance(obj, WineObject) or not isSessionClosed(obj.sessionId):
+		return None
+	previous = obj._snapshot
+	if not previous.get("hwnd") or any(
+		previous.get(key) != snap.get(key)
+		for key in (
+			"hwnd",
+			"winPid",
+			"linuxPid",
+			"exeName",
+			"role",
+			"name",
+			"value",
+			"states",
+			"description",
+			"windowClassName",
+			"controlId",
+			"location",
+			"positionInfo",
+		)
+	):
+		return None
+	if (
+		previous.get("location") is None
+		and previous.get("positionInfo") is None
+		and (previous.get("parentId") or snap.get("parentId"))
+	):
+		# Nothing records where in the window the object is, and it is not the window
+		# itself, which has no parent in it: the window match alone does not confirm it.
+		return None
+	obj.sessionId, obj.objectId = snap["sessionId"], snap["id"]
+	obj._applySnapshot(snap)
+	registerLiveObject(obj)
+	return {**previous, "id": snap["id"]}
+
+
+def _isRepeatedFocus(focus: Any, snap: dict[str, Any], previous: dict[str, Any] | None) -> bool:
+	"""Whether a focus event only repeats what has the focus already. Games send such events again and
+	again for their window; as on Windows, they are not a new focus, and its name is not said again."""
+	from NVDAObjects.Wine import WineObject
+
+	return (
+		previous is not None
+		and isinstance(focus, WineObject)
+		and focus.sessionId == snap["sessionId"]
+		and focus.objectId == snap["id"] == previous.get("id")
+		and all(snap.get(key) == previous.get(key) for key in ("name", "value", "role", "states"))
+	)
+
+
 def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> None:
 	global _lastActiveSessionId
 	_resetBatchCache()
@@ -705,6 +755,7 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		return
 	with _lock:
 		st = _sessions.get(session.sessionId)
+		previous = st.focusedSnapshot if st is not None else None
 		if st is not None:
 			st.focusedSnapshot = snap
 		_lastActiveSessionId = session.sessionId
@@ -726,15 +777,17 @@ def _onFocusEvent(session: WineSession, method: str, params: dict[str, Any]) -> 
 		import eventHandler
 		from NVDAObjects.Wine import WineObject
 
+		focus = eventHandler.lastQueuedFocusObject or api.getFocusObject()
+		if _isRepeatedFocus(focus, snap, _takeOver(focus, snap) or previous):
+			return
 		if arbitrator.recentlyClosedOwnGui():
 			focus = api.getFocusObject()
-			ti = getattr(focus, "treeInterceptor", None)
 			if (
 				isinstance(focus, WineObject)
 				and focus.sessionId == session.sessionId
 				and focus.objectId == snap["id"]
-				and ti is not None
-				and not getattr(ti, "passThrough", True)
+				and focus.treeInterceptor is not None
+				and not focus.treeInterceptor.passThrough
 			):
 				return
 
@@ -782,9 +835,15 @@ def _onForegroundWindowEvent(session: WineSession, method: str, params: dict[str
 
 	arbitrator.onWineForegroundWindow(session.sessionId, params)
 	if active and snap is not None and arbitrator.isWineForeground():
+		import api
+
+		if (previous := _takeOver(api.getForegroundObject(), snap)) is not None:
+			state.focusedSnapshot = previous
+			for obj in (api.getFocusObject(), *api.getFocusAncestors()):
+				_takeOver(obj, snap)
+			return
 		if wasActive and isinstance(hwnd, int) and prevHwnd == hwnd:
 			try:
-				import api
 				from NVDAObjects.Wine import WineObject
 
 				curFg = api.getForegroundObject()

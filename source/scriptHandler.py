@@ -297,7 +297,7 @@ def executeScript(script, gesture):
 		_lastScriptTime = scriptTime
 		script(gesture)
 	except:  # noqa: E722
-		log.exception("error executing script: %s with gesture %r" % (script, gesture.displayName))  # noqa: UP031
+		log.exception("Error executing script")
 	finally:
 		_isScriptRunning = False
 		if resumeSayAllMode is not None:

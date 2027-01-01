@@ -54,8 +54,6 @@ def validateWineAssetDir(candidate: Path) -> WineAssetPaths | None:
 	Supports both a ``wine/`` root directory containing ``bin/``, ``bin64/``, and ``bin32/``,
 	and a direct ``bin/`` directory whose parent holds ``bin64/`` and ``bin32/``.
 	"""
-	if not candidate.is_dir():
-		return None
 	if (candidate / "linda_wine_bridge64.exe").is_file():
 		binDir = candidate
 		rootDir = candidate.parent

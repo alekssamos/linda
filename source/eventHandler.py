@@ -3,7 +3,8 @@
 # See the file COPYING for more details.
 # Copyright (C) 2007-2025 NV Access Limited, Babbage B.V., Joseph Lee
 
-import threading  # noqa: I001
+import sys  # noqa: I001
+import threading
 import typing
 
 import garbageHandler
@@ -303,6 +304,13 @@ def doPreGainFocus(obj: "NVDAObjects.NVDAObject", sleepMode: bool = False) -> bo
 		if not api.setForegroundObject(newForeground):
 			return False
 		executeEvent("foreground", newForeground)
+	elif sys.platform == "linux" and not sleepMode and oldFocus != obj:
+		from linuxPlatform import session
+
+		if session.isRestrictedGreeter():
+			# The greeter gets navigation keys directly. This focus change is the
+			# first chance to interrupt old speech before announcing the newly focused control.
+			speech.cancelSpeech()
 	if sleepMode:
 		return True
 	# Fire focus entered events for all new ancestors of the focus if this is a gainFocus event

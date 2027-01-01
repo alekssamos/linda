@@ -31,14 +31,28 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
+from typing import TYPE_CHECKING
 
 from logHandler import log
 
 from . import VIRTUAL_KEYBOARD, CaptureMode, GestureKey, KeyEvent, KeySource, keydClient
 
+if TYPE_CHECKING:
+	from .desktopLayout import LayoutSnapshot
+	from .kernel import KernelKeySource
+
 #: The routes the configuration names: the helper when it admits NVDA, and the X display otherwise; the
 #: X display alone.
 ROUTES = ("auto", "x11")
+#: What the route asks the helper for. The helper grants those it knows, so this never has to change
+#: as it learns more.
+FEATURES = (
+	keydClient.FEATURE_WAIT
+	| keydClient.FEATURE_TYPING
+	| keydClient.FEATURE_LATE_PASS
+	| keydClient.FEATURE_VIRTUAL_SEEN
+	| keydClient.FEATURE_CONTROLLER
+)
 #: Seconds between looks for the helper while it is not in use and may be.
 RETRY_INTERVAL = 2.0
 #: Seconds the route's own thread waits for the helper's answer: beyond the five the helper allows
@@ -66,6 +80,10 @@ class RoutedKeySource:
 	#: stay so: a route that reads them otherwise words its own.
 	_withoutKernel = "Keys are read from the X display"
 	_staysWithout = "Keys stay with the X display"
+	#: Whether a key sent to the programs goes anywhere, as one sent through the X display does.
+	canSend = True
+	#: The desktop's keyboard layout, where NVDA follows the desktop's settings and not the X display's.
+	layout: "LayoutSnapshot | None" = None
 
 	def __init__(
 		self,
@@ -94,7 +112,7 @@ class RoutedKeySource:
 		self._x: KeySource | None = None
 		#: The kernel source from its start until it is given up, whether or not the helper holds a
 		#: keyboard for it yet.
-		self._kernel: KeySource | None = None
+		self._kernel: KernelKeySource | None = None
 		self._kernelWhy = ""
 		#: Whether the helper holds a keyboard for that kernel source, and the X display takes what it
 		#: passes on.
@@ -119,6 +137,9 @@ class RoutedKeySource:
 		#: .source: the source whose key NVDA has on this thread, for what NVDA asks while it has it.
 		self._from = threading.local()
 		self._consumed: tuple[int, bool] | None = None
+		#: (virtual-key code, extended): the source a key typed by the computer controlling this one went
+		#: down through, whose release must go through the same source.
+		self._typedDown: dict[tuple[int, bool], KeySource] = {}
 		self._gestures: tuple[frozenset[GestureKey], frozenset[GestureKey]] | None = None
 		self._bound: frozenset[GestureKey] = frozenset()
 		self._capture: tuple[CaptureMode, int | None] = ("off", None)
@@ -127,7 +148,7 @@ class RoutedKeySource:
 		self._stopping = False
 		self._thread: threading.Thread | None = None
 		#: (source, why, whether by the emergency chord) of each kernel source that gave the helper up.
-		self._lost: list[tuple[KeySource, str, bool]] = []
+		self._lost: list[tuple[KernelKeySource, str, bool]] = []
 		#: The emergency chord was pressed: no helper until the user asks for it.
 		self._letGo = False
 		self._takingBack = False
@@ -150,10 +171,14 @@ class RoutedKeySource:
 		return self._isKernel
 
 	@property
+	def holdsNvdaChord(self) -> bool:
+		return getattr(self._x, "holdsNvdaChord", False)
+
+	@property
 	def isWatchingControllers(self) -> bool:
 		"""Whether the connected kernel source is watching game controllers."""
 		kernel = self._kernel
-		return kernel is not None and getattr(kernel, "isWatchingControllers", False)
+		return kernel is not None and kernel.isWatchingControllers
 
 	def start(
 		self,
@@ -187,6 +212,15 @@ class RoutedKeySource:
 			self._replay(source)
 		log.info(f"{self._withoutKernel}: {why}")
 
+	def pointerSource(self) -> "KernelKeySource | None":
+		"""The kernel source that moves the pointer; None where the X display does."""
+		return None
+
+	def setExternalForeground(self, processID: int | None) -> None:
+		"""Take processID's application as the one in front, though AT-SPI never says so, as of Wine's;
+		None for no such application. Only a route that captures a document's keys by AT-SPI's window
+		events needs telling."""
+
 	def stop(self) -> None:
 		self._stopping = True
 		self._wake.set()
@@ -199,6 +233,7 @@ class RoutedKeySource:
 			self._kernel = self._x = None
 			self._isKernel = False
 			self._decidedUntil = 0.0
+			self._typedDown.clear()
 		for source in sources:
 			source.stop()
 
@@ -220,7 +255,7 @@ class RoutedKeySource:
 			self._say(_("NVDA is set to read keys from the X display"))
 			return
 		kernel = self._kernel
-		if self._isKernel and getattr(kernel, "isHolding", True):
+		if kernel is not None and self._isKernel and kernel.isHolding:
 			# Translators: Said on Linux when the user asks NVDA to take the keyboard back, and it already
 			# takes keys from the kernel.
 			self._say(_("NVDA has the keyboard already"))
@@ -271,7 +306,7 @@ class RoutedKeySource:
 		"""Forward controller speech-interrupt settings to the connected kernel source."""
 		with self._lock:
 			self._controllerConfig = (mode, deadzone)
-			if self._kernel is not None and hasattr(self._kernel, "setControllerInterrupt"):
+			if self._kernel is not None:
 				self._kernel.setControllerInterrupt(mode, deadzone)
 
 	def holdKeyboard(self, hold: bool) -> None:
@@ -295,11 +330,7 @@ class RoutedKeySource:
 	def _sender(self) -> KeySource | None:
 		if self._gamescope:
 			kernel = self._kernel
-			if (
-				kernel is not None
-				and getattr(kernel, "canType", False)
-				and (self._isKernel or getattr(kernel, "isVirtualReady", False))
-			):
+			if kernel is not None and kernel.canType and (self._isKernel or kernel.isVirtualReady):
 				return kernel
 		return self._x
 
@@ -314,31 +345,67 @@ class RoutedKeySource:
 		if (source := self._sender()) is not None:
 			source.inject(vkCode, scanCode, extended, isUp)
 
+	def _typer(self) -> KeySource | None:
+		"""The source a key typed by the computer controlling this one goes out through: the kernel
+		source where the helper holds the keyboard and can type, so that the key comes back to NVDA as
+		any key does and NVDA's grabs take it, as on Windows the hook has a key another program sends;
+		the X source otherwise."""
+		kernel = self._kernel
+		if (
+			kernel is not None
+			and kernel.canType
+			and (self._isKernel or (self._gamescope and kernel.isVirtualReady))
+		):
+			return kernel
+		return self._x
+
+	def _typingSource(self, source: KeySource) -> bool:
+		"""Whether source can still take the release of a key typed down through it."""
+		if source is self._x:
+			return True
+		return source is self._kernel and source.canType
+
 	def typeKey(self, vkCode: int, extended: bool, isUp: bool, scanCode: int | None = None) -> None:
-		if (source := self._sender()) is not None:
+		key = (vkCode, extended)
+		source = None
+		with self._lock:
+			held = self._typedDown.get(key)
+			if held is not None and not self._typingSource(held):
+				# The helper it went down through has let go: it released the key itself, and a new press
+				# after that goes through whichever source types now.
+				del self._typedDown[key]
+				held = None
+			if isUp:
+				if held is not None:
+					source = held
+					del self._typedDown[key]
+			else:
+				source = held
+				if source is None:
+					source = self._typer()
+					if source is not None:
+						self._typedDown[key] = source
+		if source is not None:
 			source.typeKey(vkCode, extended, isUp, scanCode)
 
 	def releaseTypedKeys(self) -> None:
-		if self._gamescope:
-			for source in self._both():
-				source.releaseTypedKeys()
-			return
-		if (source := self._sender()) is not None:
+		# Both sources: a key typed while the route was on one may outlive the switch to the other.
+		with self._lock:
+			self._typedDown.clear()
+			sources = self._both()
+		for source in sources:
 			source.releaseTypedKeys()
 
 	def keyState(self, vkCode: int) -> int:
 		x = self._x
 		kernel = self._kernel if self._isKernel else None
-		if kernel is None or not getattr(kernel, "isHolding", True):
+		if kernel is None or not kernel.isHolding:
 			# While the helper holds nothing, as while this session is not the one in front, the locks it
 			# last reported may be stale; the X display's are the keyboards'.
 			state = x.keyState(vkCode) if x is not None else 0
-			if (
-				self._gamescope
-				and self._kernel is not None
-				and getattr(self._kernel, "isVirtualReady", False)
-			):
-				state |= self._kernel.keyState(vkCode) & 0x8000
+			virtual = self._kernel if self._gamescope else None
+			if virtual is not None and virtual.isVirtualReady:
+				state |= virtual.keyState(vkCode) & 0x8000
 			return state
 		# The locks as the kernel source has them, which knows a lock the helper passed before the X
 		# display does; a key down on any keyboard as the X display has it.
@@ -430,12 +497,7 @@ class RoutedKeySource:
 
 		:raise keydClient.Refused: When the helper does not admit NVDA.
 		"""
-		features = keydClient.FEATURE_WAIT | keydClient.FEATURE_CONTROLLER
-		if self._gamescope:
-			features |= (
-				keydClient.FEATURE_TYPING | keydClient.FEATURE_LATE_PASS | keydClient.FEATURE_VIRTUAL_SEEN
-			)
-		return keydClient.connect(self._socketPath, wait, features)
+		return keydClient.connect(self._socketPath, wait, FEATURES)
 
 	def _refused(self, error: keydClient.Refused) -> None:
 		"""The helper did not admit NVDA. The X display has the keys meanwhile and the log says why; only
@@ -453,7 +515,7 @@ class RoutedKeySource:
 			),
 		)
 
-	def _newKernel(self, connection, welcome) -> KeySource:
+	def _newKernel(self, connection, welcome) -> "KernelKeySource":
 		"""A kernel source on a connection the helper admitted, reporting to this route."""
 		from .. import controllerInterrupt
 		from . import kernel
@@ -478,15 +540,13 @@ class RoutedKeySource:
 				source.setCapture(*self._capture)
 			if self._hold:
 				source.holdKeyboard(True)
-			if self._controllerConfig[0] != keydClient.CONTROLLER_OFF and hasattr(
-				source, "setControllerInterrupt"
-			):
-				source.setControllerInterrupt(*self._controllerConfig)
 
-	def _startKernel(self, kernel: KeySource, why: str) -> bool:
+	def _startKernel(self, kernel: "KernelKeySource", why: str) -> bool:
 		"""Start a kernel source beside the X source, its keys NVDA's once the helper holds a keyboard."""
 		with self._lock:
 			self._replay(kernel)
+			if self._controllerConfig[0] != keydClient.CONTROLLER_OFF:
+				kernel.setControllerInterrupt(*self._controllerConfig)
 			self._kernel, self._kernelWhy = kernel, why
 		try:
 			kernel.start(partial(self._deliverFrom, kernel), self._modeNow)
@@ -511,7 +571,7 @@ class RoutedKeySource:
 				self._heldAt = time.monotonic()
 				self._wake.set()
 
-	def _onKernelLost(self, kernel: KeySource, why: str, emergency: bool) -> None:
+	def _onKernelLost(self, kernel: "KernelKeySource", why: str, emergency: bool) -> None:
 		if kernel is self._kernel:
 			self._decidedUntil = min(self._decidedUntil, time.monotonic() + DECIDED_GRACE)
 		self._lost.append((kernel, why, emergency))
@@ -546,7 +606,7 @@ class RoutedKeySource:
 			return
 		# Let go for a console switch, the helper holds nothing, and the X display may take its devices
 		# away meanwhile.
-		if ready or not getattr(kernel, "isHolding", True):
+		if ready or not kernel.isHolding:
 			self._unreadySince = None
 		elif self._unreadySince is None:
 			self._unreadySince = now
@@ -580,6 +640,9 @@ class RoutedKeySource:
 			wasKernel, self._isKernel = self._isKernel, False
 			self._heldAt = self._unreadySince = None
 			self._decidedUntil = min(self._decidedUntil, time.monotonic() + DECIDED_GRACE)
+			for key, source in list(self._typedDown.items()):
+				if source is kernel:
+					del self._typedDown[key]
 		if kernel is not None:
 			kernel.stop()
 			self._releaseLeft(kernel)
@@ -688,7 +751,7 @@ class RoutedKeySource:
 				continue
 			self._nextTry = time.monotonic() + RETRY_INTERVAL
 			log.info(f"{self._withoutKernel}: linda-keyd was given up: {why}")
-			self._lostReplaced = getattr(kernel, "lostReason", None) == keydClient.GOODBYE_REPLACED
+			self._lostReplaced = kernel.lostReason == keydClient.GOODBYE_REPLACED
 			self._sayFellBack()
 		# After what the lost sources said, so that an emergency chord is the last word on them.
 		self._watchVirtual()

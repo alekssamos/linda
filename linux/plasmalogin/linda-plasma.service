@@ -1,0 +1,17 @@
+[Unit]
+Description=Linda screen reader for Plasma Login Manager
+ConditionUser=plasmalogin
+ConditionEnvironment=XDG_SESSION_CLASS=greeter
+ConditionEnvironment=XDG_SESSION_TYPE=wayland
+ConditionPathExists=/etc/linda-plasma-enabled
+RefuseManualStart=yes
+PartOf=plasma-login-wayland.target
+Requisite=plasma-login-kwin_wayland.service plasma-login.service
+After=plasma-login-kwin_wayland.service plasma-login.service
+OnFailure=linda-plasma-orca.service
+
+[Service]
+Type=exec
+Slice=session.slice
+TimeoutStopSec=3s
+ExecStart=/usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py --session-greeter

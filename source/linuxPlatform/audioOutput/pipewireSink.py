@@ -1,4 +1,4 @@
-"""A sink that plays through PipeWire, by way of libpwsink from engine/crates/pwsink.
+"""A sink that plays through PipeWire, by way of libpwsink from engine/pwsink.
 
 libpwsink keeps one PipeWire connection for the process and gives each player a stream, which its
 real-time callback fills from a ring on PipeWire's own thread; no Python ever runs there. Nothing
@@ -172,9 +172,7 @@ class PipewireSink(Sink):
 		import config
 
 		self.lib, self._silencers = _load()
-		self.lib.pwsink_set_restore_volume(
-			config.conf is not None and config.conf["audio"]["rememberPipeWireVolume"]
-		)
+		self.lib.pwsink_set_restore_volume(config.conf["audio"]["rememberPipeWireVolume"])
 		result = self.lib.pwsink_init()
 		if result < 0:
 			raise OSError(-result, f"libpwsink could not start: {os.strerror(-result)}")

@@ -1,16 +1,19 @@
 """The Meson build as a distribution would run it: configured with prefix /usr, built, installed into a
 DESTDIR, and the installed copy started from there.
 
-The build takes what the dev shell names as its options: the CLDR data, NVDA's pinned eSpeak NG, ICU's
-library directory and openevv's driver. Nothing is compiled in the rig, which has no compilers'
-environment, so the native libraries, MathCAT's rules and the key capture helper are the dev shell's, which the
-same build made with program=false, installed through prebuilt_libraries; the rest of the build, the
-catalogues, the CLDR dictionaries and the braille tables, runs here. The start unsets every LINDA_ variable
-an installation fixes, so that the installed copy finds its pieces through linuxPlatform.installPaths,
-and names only the libraries, which an installation keeps under /usr, where the rig has none of
-them. It speaks through eSpeak NG on the PipeWire fixture.
+The build takes its CLDR data, eSpeak NG, ICU, openevv and the external MathCATForC runtime from the
+dev shell. The rig has no compiler environment, so prebuilt_libraries supplies Linda's three native
+libraries and key capture helper. The catalogues, CLDR dictionaries and braille tables are built here.
+The start unsets every LINDA_ variable the installation fixes, so the installed copy finds its
+dependencies through linuxPlatform.installPaths. Redirect only the staged paths under /usr to
+DESTDIR. The installed reader speaks through eSpeak NG on the PipeWire fixture.
 
-	nix develop . -c tests/linux/rig --bind SCRATCH python3 -m pytest --basetemp=SCRATCH/NAME tests/linux/test_mesonInstall.py
+Run inside the development shell with a compiled build. Meson supplies the reference documentation.
+Add LINDA_RIG_COMPOSITOR=sway for the Wayland greeter test.
+
+	scratch=$(mktemp -d)
+	meson devenv -C build --workdir "$PWD" tests/linux/rig --bind "$scratch" \
+		python3 -m pytest --basetemp="$scratch/install" tests/linux/test_mesonInstall.py
 """
 
 import json
@@ -20,6 +23,7 @@ import runpy
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +38,8 @@ OPTIONS = {
 	"cldr_data": "LINDA_NVDA_CLDR_DIR",
 	"cldr_annotations": "LINDA_CLDR_ANNOTATIONS_DIR",
 	"louis_tables": "LINDA_LOUIS_TABLES_DIR",
+	"mathcat_library": "LINDA_MATHCAT_LIB",
+	"mathcat_data": "LINDA_MATHCAT_DIR",
 	"espeak_library": "LINDA_ESPEAK_LIB",
 	"espeak_data": "LINDA_ESPEAK_DATA_DIR",
 	"icu_lib_dir": "LINDA_ICU_LIB_DIR",
@@ -44,12 +50,7 @@ LIBRARIES = {
 	"libnvdaVbuf.so": "LINDA_VBUF_LIB",
 	"libpwsink.so": "LINDA_PWSINK_LIB",
 	"libbre_vbuf.so": "LINDA_VBUF_ENGINE",
-	"liblinda_mathcat.so": "LINDA_MATHCAT_LIB",
 }
-#: MathCAT's speech and braille rules, which the libraries' build installs beside them, and the program
-#: in its own tree, where NVDA looks; MathCAT's own test language is left out.
-MATHCAT_RULE = "mathcatAssets/Rules/Languages/en/SimpleSpeak_Rules.yaml"
-MATHCAT_TEST_LANGUAGE = "mathcatAssets/Rules/Languages/zz"
 #: The key capture helper, which the same build makes and installs beside the PipeWire sink.
 HELPERS = ("linda-keyd",)
 #: Seconds for a whole build; it takes about twenty.
@@ -85,7 +86,6 @@ def options(work: Path, *leftOut: str) -> list[str]:
 		libraries.mkdir()
 		for name, path in builtFiles().items():
 			(libraries / name).symlink_to(path)
-		(libraries / "mathcatAssets").symlink_to(os.environ["LINDA_MATHCAT_DIR"])
 	given = [
 		f"-D{name}={value}"
 		for name, variable in OPTIONS.items()
@@ -155,6 +155,17 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		f"{PREFIX}/share/metainfo/io.github.mudb0y.linda.metainfo.xml",
 		f"{PREFIX}/share/man/man1/linda.1",
 		f"{PREFIX}/share/man/man1/linda-say.1",
+		f"{PREFIX}/lib/linda-gdm/launch.py",
+		f"{PREFIX}/lib/linda-gdm/lightdm/50-linda.conf",
+		f"{PREFIX}/lib/linda-gdm/lightdm/linda-lightdm",
+		f"{PREFIX}/lib/linda-gdm/linda-set-gdm-autostart",
+		f"{PREFIX}/lib/systemd/user/linda-gdm.service",
+		f"{PREFIX}/lib/systemd/user/linda-plasma.service",
+		f"{PREFIX}/lib/systemd/user/linda-plasma-orca.service",
+		f"{PREFIX}/lib/systemd/user/plasma-login-wayland.target.d/50-linda.conf",
+		f"{PREFIX}/lib/systemd/user/gnome-session@gnome-login.target.d/50-linda.conf",
+		f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop",
+		f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.gdm.policy",
 		*(f"{installed.libDir}/linda/{name}" for name in LIBRARIES),
 		f"{PREFIX}/libexec/linda/linda-keyd",
 	}
@@ -177,11 +188,16 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 		assert not path.is_symlink() and path.read_bytes() == built.read_bytes(), name
 	for name in HELPERS:
 		assert os.access(installed.path(f"{PREFIX}/libexec/linda/{name}"), os.X_OK), name
-	assert (installed.appDir / MATHCAT_RULE).is_file()
-	assert not (installed.appDir / MATHCAT_TEST_LANGUAGE).exists()
+	assert not (installed.appDir / "mathcatAssets").exists()
+	values = installed.installPaths()
+	for name in ("LINDA_MATHCAT_LIB", "LINDA_MATHCAT_DIR"):
+		assert values[name] == os.environ[name]
+	assert (Path(values["LINDA_MATHCAT_DIR"]) / "Rules/Languages/en/SimpleSpeak_Rules.yaml").is_file()
 	for relative in (
 		"linda.py",
+		"contentRecog/tesseractOcr.py",
 		"linuxPlatform/installPaths.py",
+		"linuxPlatform/tesseract.py",
 		"cldr/pl.dic",
 		"locale/pl/symbols.dic",
 		"cldr/pt_PT.dic",
@@ -195,6 +211,48 @@ def test_installsTheLayoutAndNothingElse(installed: Installed):
 	assert (appDir / "copying.txt").read_bytes() == (ROOT / "copying.txt").read_bytes()
 	# Nothing generated in the checkout comes along: the build directory is where it was made.
 	assert not (ROOT / "source" / "linuxPlatform" / "installPaths.py").exists()
+
+
+def test_gdmLaunchersAndPolicyUseInstalledPaths(installed: Installed):
+	"""The two GDM startup paths must agree, and polkit must authorize the installed helper."""
+	helper = f"{PREFIX}/lib/linda-gdm/linda-set-gdm-autostart"
+	assert os.access(installed.path(helper), os.X_OK)
+	policy = installed.path(f"{PREFIX}/share/polkit-1/actions/io.github.mudb0y.linda.gdm.policy")
+	action = ET.parse(policy).find("action[@id='io.github.mudb0y.linda.gdm.configure']")
+	assert action is not None
+	assert action.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == helper
+	command = f"{PREFIX}/bin/python3 -ISB {PREFIX}/lib/linda-gdm/launch.py"
+	unit = installed.path(f"{PREFIX}/lib/systemd/user/linda-gdm.service")
+	desktop = installed.path(f"{PREFIX}/share/gdm/greeter/autostart/linda-gdm.desktop")
+	assert f"ExecStart={command}" in unit.read_text().splitlines()
+	assert f"Exec={command}" in desktop.read_text().splitlines()
+
+
+def test_plasmaLoginReadersAreOptionalAndRestrictedToTheGreeter(installed: Installed):
+	"""Only a Plasma greeter can start a reader. Login does not depend on either reader."""
+	units = installed.path(f"{PREFIX}/lib/systemd/user")
+	dropIn = units / "plasma-login-wayland.target.d" / "50-linda.conf"
+	directives = [
+		line for line in dropIn.read_text().splitlines() if "=" in line and not line.startswith("#")
+	]
+	assert directives == ["Wants=linda-plasma.service"]
+	main = (units / "linda-plasma.service").read_text().splitlines()
+	fallback = (units / "linda-plasma-orca.service").read_text().splitlines()
+	for unit in (main, fallback):
+		assert "ConditionUser=plasmalogin" in unit
+		assert "ConditionEnvironment=XDG_SESSION_CLASS=greeter" in unit
+		assert "ConditionEnvironment=XDG_SESSION_TYPE=wayland" in unit
+		assert "ConditionPathExists=/etc/linda-plasma-enabled" in unit
+		assert "PartOf=plasma-login-wayland.target" in unit
+		assert "Requisite=plasma-login-kwin_wayland.service plasma-login.service" in unit
+	assert "ExecStart=/usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py --session-greeter" in main
+	assert "RefuseManualStart=yes" in main
+	assert "OnFailure=linda-plasma-orca.service" in main
+	assert "Conflicts=linda-plasma.service" in fallback
+	assert "After=linda-plasma.service" in fallback
+	command = next(line for line in fallback if line.startswith("ExecStart="))
+	assert "$${WAYLAND_DISPLAY:-wayland-0}" in command
+	assert command.endswith("exec /usr/bin/orca'")
 
 
 def test_installsTheGeneratedDocumentation(installed: Installed):
@@ -226,7 +284,7 @@ def installedEnvironment(installed: Installed) -> dict[str, str]:
 		for name, value in os.environ.items()
 		if name not in values
 		and name not in LIBRARIES.values()
-		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR", "LINDA_MATHCAT_DIR")
+		and name not in ("LINDA_BUILD_CONFIG_DIR", "LINDA_LOCALE_DIR", "LINDA_CLDR_DIR")
 		and name not in ("LINDA_TEST_HOOKS_DIR", "LINDA_AUDIO_CAPTURE_DIR")
 	}
 	environment["LINDA_LIB_DIR"] = str(installed.path(values["LINDA_LIB_DIR"]))
@@ -300,10 +358,65 @@ def test_installedCopyStartsSpeaksAndExits(installed: Installed, pipewire: Pipew
 			process.wait()
 	text = log.read_text(encoding="utf-8")
 	assert not harness.nvdaLogErrorRecords(text), text[-8000:]
-	for name in ("LINDA_ESPEAK_LIB", "LINDA_ICU_LIB_DIR", "LINDA_OPENEVV_DRIVER_DIR"):
+	for name in (
+		"LINDA_ESPEAK_LIB",
+		"LINDA_ICU_LIB_DIR",
+		"LINDA_OPENEVV_DRIVER_DIR",
+		"LINDA_MATHCAT_LIB",
+		"LINDA_MATHCAT_DIR",
+	):
 		assert name not in environment
 	assert "Loaded synthDriver espeak" in text, text[-8000:]
 	assert harness.changedPaths(before, harness.treeState(installed.destDir)) == []
+
+
+@pytest.mark.parametrize(
+	("option", "pattern"),
+	[
+		pytest.param("--gdm-greeter", "linda-gdm-*", marks=pytest.mark.rigSession("wayland")),
+		("--session-greeter", "linda-greeter-*"),
+	],
+)
+def test_installedGreeterSoundsAndRemovesItsProfile(
+	installed: Installed, pipewire: PipewireFixture, tmp_path: Path, option: str, pattern: str
+):
+	"""Start the staged reader in the rig and stop it as a greeter supervisor does."""
+	# The rig has neither a system GDM preference nor a root-owned installation. Use a private flag
+	# and the import paths Meson recorded, leaving the administrator helper out of this test.
+	guard = runpy.run_path(str(installed.path(f"{PREFIX}/lib/linda-gdm/launch.py")))
+	flag = tmp_path / "linda-gdm-enabled"
+	if option == "--gdm-greeter":
+		flag.touch()
+	code = f"""
+import sys
+sys.path[:] = {[str(installed.appDir), *guard["IMPORTS"]]!r}
+from linuxPlatform import gdmAutostart
+gdmAutostart._FLAG = {str(flag)!r}
+import linda
+linda.main()
+"""
+	environment = installedEnvironment(installed)
+	environment["XDG_SESSION_CLASS"] = "greeter"
+	runtime = Path(environment["XDG_RUNTIME_DIR"])
+	before = set(runtime.glob(pattern))
+	monitor = pipewire.monitor()
+	started = time.monotonic_ns()
+	process = subprocess.Popen(
+		[sys.executable, "-ISB", "-c", code, option],
+		env=environment,
+	)
+	try:
+		heard = monitor.soundAfter(started, timeout=STARTUP_BOUND)
+		monitor.silenceAfter(heard, timeout=STARTUP_BOUND)
+		(profile,) = set(runtime.glob(pattern)) - before
+		assert profile.is_dir() and profile.stat().st_mode & 0o777 == 0o700
+		process.terminate()
+		assert process.wait(SHUTDOWN_BOUND) == 0
+		assert not profile.exists()
+	finally:
+		if process.poll() is None:
+			process.kill()
+			process.wait()
 
 
 def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: PipewireFixture, tmp_path: Path):
@@ -327,6 +440,19 @@ def test_installedSayIsHeardThroughPipewire(installed: Installed, pipewire: Pipe
 	assert done.returncode == 0, done
 	assert "espeak" in done.stderr and "through PipeWire" in done.stderr, done.stderr
 	assert monitor.soundAfter(started) >= started
+
+
+@pytest.mark.parametrize("option", ["mathcat_library", "mathcat_data"])
+def test_configureRejectsMissingMathcatDependency(tmp_path: Path, option: str):
+	done = meson(
+		"setup",
+		str(tmp_path / "build"),
+		str(ROOT),
+		*options(tmp_path, option),
+		f"-D{option}={tmp_path / 'missing'}",
+	)
+	assert done.returncode != 0
+	assert f"-D{option}" in done.stdout, done.stdout[-3000:]
 
 
 def test_systemEspeakIsTheLibraryBySonameAndItsOwnData(tmp_path: Path):
@@ -519,10 +645,7 @@ def test_keydServiceInstallsTheHelpersUnitUserAndAction(tmp_path: Path):
 	found = {"/" + str(p.relative_to(destDir)) for p in destDir.rglob("*") if p.is_file()}
 	native = {f"{PREFIX}/{libDir}/linda/{name}" for name in LIBRARIES}
 	native.add(f"{PREFIX}/libexec/linda/linda-keyd")
-	assets = f"{PREFIX}/{libDir}/linda/mathcatAssets/"
-	rules = {path for path in found if path.startswith(assets)}
-	assert f"{PREFIX}/{libDir}/linda/{MATHCAT_RULE}" in rules
-	assert found - rules == service | native, found
+	assert found == service | native, found
 	unit = destDir / PREFIX.lstrip("/") / "lib/systemd/system/linda-keyd.service"
 	assert f"ExecStart={PREFIX}/libexec/linda/linda-keyd" in unit.read_text(encoding="utf-8").splitlines()
 
@@ -549,3 +672,37 @@ def test_manualPagesNameEveryOptionTheHelpDoes(installed: Installed, tmp_path: P
 		# NVDA's help mentions --loglevel in passing, a spelling no option has.
 		missing = sorted(option for option in options - {"--loglevel"} if option not in manual)
 		assert not missing, (page, missing)
+
+
+def test_installedSessionReaderChecksContextAndRuntime(installed: Installed, monkeypatch: pytest.MonkeyPatch):
+	"""Use the staged launcher without root or a login session on the host."""
+	guard = runpy.run_path(str(installed.path(f"{PREFIX}/lib/linda-gdm/launch.py")))
+	start = guard["main"]
+	argv = ["launch.py", "--session-greeter"]
+	monkeypatch.setattr(sys, "argv", argv)
+	monkeypatch.setenv("XDG_SESSION_CLASS", "user")
+	with pytest.raises(SystemExit) as failure:
+		start()
+	assert failure.value.code == 2
+	monkeypatch.setenv("XDG_SESSION_CLASS", "greeter")
+	with monkeypatch.context() as root:
+		root.setattr(os, "geteuid", lambda: 0)
+		with pytest.raises(SystemExit) as failure:
+			start()
+		assert failure.value.code == 2
+	# The staged files aren't root-owned. The real trust check must reject them.
+	with pytest.raises(SystemExit) as failure:
+		start()
+	assert "not owned by root" in str(failure.value) or "writable by its group" in str(failure.value)
+	calls = []
+	monkeypatch.setitem(start.__globals__, "verify", lambda **kwargs: [])
+	monkeypatch.setattr(os, "execve", lambda *args: calls.append(args))
+	monkeypatch.setenv("LINDA_TEST_HOOKS_DIR", "/unused")
+	monkeypatch.setenv("PYTHONPATH", "/unused")
+	start()
+	((python, arguments, env),) = calls
+	assert python == guard["PYTHON"]
+	assert arguments[1:3] == ["-ISB", "-c"]
+	assert arguments[4:] == ["--session-greeter"]
+	assert env["DBUS_SESSION_BUS_ADDRESS"] == os.environ["DBUS_SESSION_BUS_ADDRESS"]
+	assert "LINDA_TEST_HOOKS_DIR" not in env and "PYTHONPATH" not in env

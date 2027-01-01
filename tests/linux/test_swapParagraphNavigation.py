@@ -47,7 +47,7 @@ def _turnSwapOnInDocumentNavigation(desktop: DesktopSession) -> None:
 		"Return",
 		"Linda Settings: General (normal configuration) dialog",
 		"Categories: list",
-		"General 1 of 19",
+		"General 1 of 20",
 	)
 	for index, category in enumerate(
 		(
@@ -67,7 +67,7 @@ def _turnSwapOnInDocumentNavigation(desktop: DesktopSession) -> None:
 		),
 		start=2,
 	):
-		_step(desktop, "Down", f"{category} {index} of 19")
+		_step(desktop, "Down", f"{category} {index} of 20")
 	_step(desktop, "Tab", "Paragraph style: combo box…")
 	_step(desktop, "Tab", "Swap line and paragraph navigation check box not checked Alt plus S")
 	_step(desktop, "space", "checked")

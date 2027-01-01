@@ -1,3 +1,8 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2006-2026 NV Access Limited, Google LLC, Leonard de Ruijter, Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
+
 """Live regions and alerts on web pages, spoken as NVDA's in-process hook speaks them for Gecko on
 Windows (nvdaHelper/remote/ia2LiveRegions.cpp and textFromIAccessible.cpp).
 
@@ -131,7 +136,10 @@ class _Gatherer:
 
 	def __init__(self) -> None:
 		self.parts: list[str] = []
-		self.visited = 0
+		self.seen: set[Node] = set()
+		# The root is already known. Count attempts, even if a link has gone
+		# or leads to content excluded from the announcement.
+		self.remaining = TEXT_NODE_LIMIT - 1
 
 	def text(self) -> str:
 		return " ".join("".join(self.parts).split())[:TEXT_LIMIT]
@@ -158,9 +166,9 @@ class _Gatherer:
 
 		:return: Whether anything but white space was added.
 		"""
-		self.visited += 1
-		if self.visited > TEXT_NODE_LIMIT:
+		if node in self.seen:
 			return False
+		self.seen.add(node)
 		c = _client()
 		useNewText = text is not None
 		gotText = False
@@ -169,6 +177,9 @@ class _Gatherer:
 		if text is not None:
 			for index, character in enumerate(text):
 				if character == EMBEDDED and recurse:
+					if not self.remaining:
+						continue
+					self.remaining -= 1
 					child = _linkedObject(node, start + index)
 					if child is not None:
 						if not _isOff(child):
@@ -179,9 +190,14 @@ class _Gatherer:
 					if character != EMBEDDED and not character.isspace():
 						gotText = True
 			self.parts.append(" ")
-		elif recurse:
-			for child in c.children(node, limit=TEXT_NODE_LIMIT):
-				if not _isOff(child):
+		elif recurse and self.remaining and "manages-descendants" not in c.states(node):
+			# Fetch one child at a time. Its subtree can use up the rest of the budget.
+			for index in range(c.childCount(node)):
+				if not self.remaining:
+					break
+				self.remaining -= 1
+				child = c.childAt(node, index)
+				if child is not None and not _isOff(child):
 					gotText |= self.gather(child)
 		if not gotText and not useNewText:
 			gotText = self._nameAndDescription(node)
@@ -262,7 +278,7 @@ def _textInserted(event) -> None:
 			return
 		global _lastLiveText
 		_lastLiveText = (source.busName, text, time.monotonic())
-		log.debug(f"Live region, {politeness}: {text!r}")
+		log.debug(f"Live region, {politeness}")
 		_report(text, politeness)
 
 
@@ -324,7 +340,7 @@ def _alertShown(source: Node) -> None:
 	)
 	if text and text != name:
 		sequence.append(text)
-	log.debug(f"Alert on a page: {sequence!r}")
+	log.debug("Alert on a page")
 	speech.speak(sequence, priority=Spri.NOW)
 
 

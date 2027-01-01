@@ -91,3 +91,54 @@ def test_aBatchKeepsItsTimeLimitAndTellsWhatWentUnanswered(tmp_path: Path):
 	assert set(replies) == {"UNANSWERED"}, replies
 	_elapsed, replies = done.value["answered"]
 	assert set(replies) == {"str"}, replies
+
+
+BUFFER_ROLE_CHILD = r"""
+from types import SimpleNamespace
+
+from linuxPlatform.atspi import accessibleFor, batch, client
+from linuxPlatform.atspi.client import Atspi, NodeGone
+
+c = client.client
+node = accessibleFor.nodeFor(*TARGET)
+
+def unsafeGetRole(*args):
+	raise AssertionError("libatspi dereferences the proxy's application after GetRole")
+
+Atspi.Accessible.get_role = unsafeGetRole
+assert c.role(node) == "application"
+for reply in (None, batch.UNANSWERED, Atspi.Role.INVALID, 0xFFFFFFFF):
+	batch.roles = lambda targets, timeout: [reply]
+	try:
+		c.role(node)
+	except NodeGone:
+		continue
+	raise AssertionError("accepted a missing or invalid role")
+
+# Model disposal after sending GetRole, before a successful reply is read.
+node = c.node(SimpleNamespace(app=SimpleNamespace(bus_name=TARGET[0]), path=TARGET[1]), fromBuffer=True)
+
+def removeDuringCall(targets, timeout):
+	node.ref.app = None
+	return [Atspi.Role.APPLICATION]
+
+batch.roles = removeDuringCall
+try:
+	c.role(node)
+except NodeGone:
+	result = c.node(node.ref) is None
+else:
+	raise AssertionError("accepted a role for a disposed accessible")
+"""
+
+
+def test_bufferRoleDoesNotDependOnAProxySurvivingTheCall(tmp_path: Path):
+	"""A buffer can name an object removed while Linda is waiting for its role."""
+	with DesktopSession(tmp_path / "desktop") as desktop:
+		app = desktop.startApp(desktop.fixture("gtkFixture"), title=TITLE)
+		assert app.stdout.readline() == "ready\n"
+		target = _targets(app.pid)[0]
+		code = f"TARGET = {target!r}\n" + BUFFER_ROLE_CHILD
+		done = harness.runChild(tmp_path, code, prepare="bootstrap", timeout=60)
+		done.assertClean()
+		assert done.value is True

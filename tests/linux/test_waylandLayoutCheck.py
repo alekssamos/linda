@@ -247,8 +247,8 @@ def test_theInputMethodGuardReadsTheSourcesPublicLayout(tmp_path: Path):
 	"""By default the check asks the key source's public layout whether an input method makes the
 	characters: a WaylandRoute's follows its environment, and with none, or a layout that says no, the
 	check compares; a source whose public layout says yes is believed over whatever it keeps inside; and
-	a source that has no layout property, the X route's or none at all, says no input method makes the
-	characters, without an error, whatever it keeps inside."""
+	the X route, which has no layout of its own, or no source at all, says no input method makes the
+	characters, whatever it keeps inside."""
 	value = runCheck(
 		tmp_path,
 		SNAPSHOT_CHILD
@@ -286,9 +286,8 @@ insert("y")
 cases["public"] = [counts(), len(check._pending)]
 xRoute = route.RoutedKeySource("auto", "/nonexistent")
 xRoute._environment = types.SimpleNamespace(layout=snapshot(True))
-for name, source in (("X route", xRoute), ("no source", None), ("bare", object())):
+for name, source in (("X route", xRoute), ("no source", None)):
 	inputHook._source = source
-	cases[name + " has layout"] = hasattr(source, "layout")
 	key("x")
 	insert("y")
 	cases[name] = counts()
@@ -302,12 +301,8 @@ result["said"] = said
 		"no input method": [1, 0],
 		"no layout yet": [2, 0],
 		"public": [[2, 0], 0],
-		"X route has layout": False,
 		"X route": [2, 1],
-		"no source has layout": False,
 		"no source": [2, 2],
-		"bare has layout": False,
-		"bare": [2, 3],
 	}
 	assert value["said"] == []
 

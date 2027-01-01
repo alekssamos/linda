@@ -15,28 +15,43 @@
 let
   static = pkgs.pkgsStatic;
 
-  helper = static.rustPlatform.buildRustPackage {
+  # The helper only uses the system bus, including on X11.
+  dbus = static.dbus.override {
+    x11Support = false;
+    enableSystemd = false;
+  };
+
+  helper = static.stdenv.mkDerivation {
     pname = "linda-keyd";
-    inherit ((lib.importTOML ../engine/Cargo.toml).workspace.package) version;
-    # Without engine/.cargo, whose runner would put the tests in the rig.
+    inherit version;
     src = lib.fileset.toSource {
-      root = ../engine;
+      root = ../.;
       fileset = lib.fileset.unions [
-        ../engine/Cargo.toml
-        ../engine/Cargo.lock
-        ../engine/crates
+        ../meson.build
+        ../meson.options
+        ../source/buildVersion.py
+        ../engine/keyd
       ];
     };
-    cargoLock.lockFile = ../engine/Cargo.lock;
-    cargoBuildFlags = [
-      "--package"
-      "linda-keyd"
+    nativeBuildInputs = [
+      pkgs.meson
+      pkgs.ninja
+      pkgs.pkg-config
+      pkgs.python3
     ];
-    # Its logic, socket and watchdog against the mocked device layer, as the Meson build runs them.
-    cargoTestFlags = [
-      "--package"
-      "linda-keyd"
+    buildInputs = [ dbus static.libevdev ];
+    mesonFlags = [
+      "-Dprogram=false"
+      "-Dkeyd_only=true"
+      "-Dprefer_static=true"
     ];
+    doCheck = true;
+    mesonCheckFlags = [ "--suite" "engine" ];
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 engine/keyd/linda-keyd "$out/bin/linda-keyd"
+      runHook postInstall
+    '';
 
     # Static: no program interpreter and no shared library named, so no distribution's loader or
     # libraries are asked for.

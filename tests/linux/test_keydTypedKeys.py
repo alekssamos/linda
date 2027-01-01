@@ -1,6 +1,6 @@
-"""The codes linda-keyd types for a client, TYPEABLE in engine/crates/keyd/src/keys.rs, held to the keys
+"""The codes linda-keyd types for a client, TYPEABLE in engine/keyd/keys.hpp, held to the keys
 Linda knows, the FIXED, NUMPAD and LAYOUT tables of source/linuxPlatform/keys/keyMap.py, without
-KEY_SLEEP, so that the two cannot drift apart. Run as a script, it prints the Rust constant those tables
+KEY_SLEEP, so that the two cannot drift apart. Run as a script, it prints the C++ constant those tables
 make. Run under the rig:
 
 	nix develop . -c tests/linux/rig python3 -m pytest tests/linux/test_keydTypedKeys.py
@@ -13,7 +13,7 @@ import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-KEYS_RS = ROOT / "engine" / "crates" / "keyd" / "src" / "keys.rs"
+KEYS_HPP = ROOT / "engine" / "keyd" / "keys.hpp"
 KEY_MAP = ROOT / "source" / "linuxPlatform" / "keys" / "keyMap.py"
 
 KEY_SLEEP = 142
@@ -35,22 +35,24 @@ def typeable() -> list[int]:
 	return sorted(tableCodes() - {KEY_SLEEP, *POWER_KEYS})
 
 
-def rustConstant(codes: list[int]) -> str:
+def helperConstant(codes: list[int]) -> str:
 	numbers = textwrap.fill(", ".join(str(code) for code in codes) + ",", width=96)
-	return f"pub const TYPEABLE: [u16; {len(codes)}] = [\n{textwrap.indent(numbers, '    ')}\n];"
+	return (
+		f"constexpr std::array<uint16_t, {len(codes)}> TYPEABLE = {{\n{textwrap.indent(numbers, '    ')}\n}};"
+	)
 
 
-def rustTypeable() -> tuple[int, list[int]]:
+def helperTypeable() -> tuple[int, list[int]]:
 	"""The length TYPEABLE declares, and its codes in the order written."""
 	match = re.search(
-		r"^pub const TYPEABLE: \[u16; (\d+)\] = \[([^\]]*)\];$", KEYS_RS.read_text(), re.MULTILINE
+		r"^constexpr std::array<uint16_t, (\d+)> TYPEABLE = \{([^}]*)\};$", KEYS_HPP.read_text(), re.MULTILINE
 	)
-	assert match, "keys.rs has no TYPEABLE constant"
+	assert match, "keys.hpp has no TYPEABLE constant"
 	return int(match.group(1)), [int(code, 0) for code in re.findall(r"0x[0-9a-fA-F]+|\d+", match.group(2))]
 
 
 def test_theHelperTypesExactlyTheKeysLindaKnowsButSleep():
-	declared, codes = rustTypeable()
+	declared, codes = helperTypeable()
 	assert declared == len(codes)
 	assert codes == sorted(set(codes)), (
 		"TYPEABLE must be in rising order, each code once, for its binary search"
@@ -60,11 +62,11 @@ def test_theHelperTypesExactlyTheKeysLindaKnowsButSleep():
 
 
 def test_theHelperTypesNoPowerKey():
-	_declared, codes = rustTypeable()
+	_declared, codes = helperTypeable()
 	assert KEY_SLEEP in tableCodes(), "the tables no longer name KEY_SLEEP, so leaving it out proves nothing"
 	for code in (KEY_SLEEP, *POWER_KEYS):
 		assert code not in codes, code
 
 
 if __name__ == "__main__":
-	print(rustConstant(typeable()))
+	print(helperConstant(typeable()))

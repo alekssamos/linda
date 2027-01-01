@@ -621,7 +621,6 @@ class InputManager(baseObject.AutoPropertyObject):
 
 		if log.isEnabledFor(log.IO) and not gesture.isModifier:
 			self._lastInputTime = time.time()
-			log.io("Input: %s" % gesture.identifiers[0])  # noqa: UP031
 
 		if self._captureFunc:
 			try:
@@ -683,6 +682,10 @@ class InputManager(baseObject.AutoPropertyObject):
 		return bypass
 
 	def _handleInputHelp(self, gesture: InputGesture, onlyLog: bool = False) -> None:
+		# Keep the upstream argument for callers that request no speech or braille.
+		# Gesture identifiers can contain typed text, even outside the keyboard hook.
+		if onlyLog:
+			return
 		displayName = gesture.displayName
 		inputHelpCharacter = gesture.inputHelpCharacter
 		reportInputHelpCharacter = False
@@ -690,23 +693,14 @@ class InputManager(baseObject.AutoPropertyObject):
 		script = gesture.script
 		scriptDescription = None
 		runScript = False
-		logMsg = "Input help: gesture %s" % gesture.identifiers[0]  # noqa: UP031
 		if script:
 			scriptName = scriptHandler.getScriptName(script)
-			logMsg += ", bound to script %s" % scriptName  # noqa: UP031
-			scriptLocation = scriptHandler.getScriptLocation(script)
-			if scriptLocation:
-				logMsg += " on %s" % scriptLocation  # noqa: UP031
 			if scriptName == "toggleInputHelp":
 				runScript = True
 			else:
 				desc = script.__doc__
 				if desc:
 					scriptDescription = desc
-
-		log.info(logMsg)
-		if onlyLog:
-			return
 
 		locale = speech.getCurrentLanguage()
 		if inputHelpCharacter is not None:

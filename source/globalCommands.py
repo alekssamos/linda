@@ -299,9 +299,9 @@ class GlobalCommands(ScriptableObject):
 	)
 	def script_leftMouseClick(self, gesture):
 		# Translators: Reported when left mouse button is clicked.
-		ui.message(_("Left click"))
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_LEFTDOWN, 0, 0)
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_LEFTUP, 0, 0)
+		mouseHandler.executeButtonCommand(
+			_("Left click"), winUser.MOUSEEVENTF_LEFTDOWN, winUser.MOUSEEVENTF_LEFTUP
+		)
 
 	@script(
 		# Translators: Input help mode message for right mouse click command.
@@ -311,9 +311,9 @@ class GlobalCommands(ScriptableObject):
 	)
 	def script_rightMouseClick(self, gesture):
 		# Translators: Reported when right mouse button is clicked.
-		ui.message(_("Right click"))
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_RIGHTDOWN, 0, 0)
-		mouseHandler.executeMouseEvent(winUser.MOUSEEVENTF_RIGHTUP, 0, 0)
+		mouseHandler.executeButtonCommand(
+			_("Right click"), winUser.MOUSEEVENTF_RIGHTDOWN, winUser.MOUSEEVENTF_RIGHTUP
+		)
 
 	@script(
 		# Translators: Input help mode message for left mouse lock/unlock toggle command.
@@ -3529,6 +3529,117 @@ class GlobalCommands(ScriptableObject):
 		wx.CallAfter(gui.mainFrame.onVisionSettingsCommand, None)
 
 	@script(
+		# Translators: Input help mode message for go to OCR settings command.
+		description=_("Shows NVDA's Tesseract OCR settings"),
+		category=SCRCAT_CONFIG,
+	)
+	@gui.blockAction.when(gui.blockAction.Context.MODAL_DIALOG_OPEN)
+	def script_activateOcrSettingsDialog(self, gesture: "inputCore.InputGesture"):
+		wx.CallAfter(gui.mainFrame.onOcrSettingsCommand, None)
+
+	@script(
+		# Translators: Describes a command.
+		description=_("Recognizes the content of the current navigator object with Tesseract OCR"),
+		gesture="kb:NVDA+r",
+	)
+	def script_recognizeWithTesseractOcr(self, gesture: "inputCore.InputGesture"):
+		from contentRecog import recogUi, tesseractOcr
+		from linuxPlatform import tesseract
+
+		try:
+			recognizer = tesseractOcr.TesseractOcr()
+		except LookupError:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		from linuxPlatform import displayServer
+
+		if displayServer.saysWayland():
+			recogUi.recognizeWayland(recognizer)
+		else:
+			recogUi.recognizeNavigatorObject(recognizer)
+
+	@script(
+		# Translators: Describes the foreground window OCR command.
+		description=_("Recognizes the foreground window with Tesseract OCR on KDE Wayland"),
+		category=SCRCAT_TOOLS,
+		gesture="kb:NVDA+shift+r",
+		speakOnDemand=True,
+	)
+	def script_recognizeWaylandForeground(self, gesture):
+		from contentRecog import recogUi, tesseractOcr
+		from linuxPlatform import displayServer, tesseract
+
+		if not displayServer.saysWayland() or displayServer.compositor() != "kde":
+			ui.message(_("This command requires KDE Wayland"))
+			return
+		try:
+			recognizer = tesseractOcr.TesseractOcr()
+		except LookupError:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		recogUi.recognizeWayland(recognizer, foreground=True)
+
+	@script(
+		# Translators: Describes the Wayland desktop OCR command.
+		description=_("Recognizes the Wayland desktop with Tesseract OCR"),
+		category=SCRCAT_TOOLS,
+		gesture="kb:NVDA+control+shift+r",
+		speakOnDemand=True,
+	)
+	def script_recognizeWaylandDesktop(self, gesture):
+		from contentRecog import recogUi, tesseractOcr
+		from linuxPlatform import displayServer, tesseract
+
+		if not displayServer.saysWayland():
+			ui.message(_("This command is only available on Wayland"))
+			return
+		try:
+			recognizer = tesseractOcr.TesseractOcr()
+		except LookupError:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		recogUi.recognizeWayland(recognizer, desktop=True)
+
+	@script(
+		# Translators: Describes a command.
+		description=_("Cycles through the available languages for Tesseract OCR"),
+	)
+	def script_cycleOcrLanguage(self, gesture: "inputCore.InputGesture"):
+		from linuxPlatform import tesseract
+
+		languages = tesseract.getLanguages()
+		if not languages:
+			ui.message(tesseract.getUnavailableReason())
+			return
+		try:
+			index = languages.index(config.conf["tesseractOcr"]["language"]) + 1
+		except ValueError:
+			index = 0
+		lang = languages[index % len(languages)]
+		config.conf["tesseractOcr"]["language"] = lang
+		ui.message(tesseract.getLanguageDescription(lang))
+
+	@script(
+		# Translators: Describes a command.
+		description=_("Toggle periodical refresh of an OCR result"),
+	)
+	def script_toggleAutomaticRefreshOfRecogResult(self, gesture: "inputCore.InputGesture"):
+		toggleBooleanValue(
+			configSection="tesseractOcr",
+			configKey="autoRefresh",
+			# Translators: The message announced when toggling automatic refresh of recognized content
+			enabledMsg=_("Automatic refresh enabled"),
+			# Translators: The message announced when toggling automatic refresh of recognized content
+			disabledMsg=_("Automatic refresh disabled"),
+		)
+		from contentRecog.recogUi import RefreshableRecogResultNVDAObject
+
+		focus = api.getFocusObject()
+		if config.conf["tesseractOcr"]["autoRefresh"] and isinstance(focus, RefreshableRecogResultNVDAObject):
+			focus._scheduleRecognize()
+			focus.startMonitoring()
+
+	@script(
 		# Translators: Input help mode message for go to keyboard settings command.
 		description=_("Shows NVDA's keyboard settings"),
 		category=SCRCAT_CONFIG,
@@ -5257,10 +5368,6 @@ platformFeatures.hideUnsupportedScripts(
 		"toggleScreenCurtain": Feature.SCREEN_CURTAIN,
 		"reportScreenCurtainState": Feature.SCREEN_CURTAIN,
 		"activateVisionSettingsDialog": Feature.VISUAL_HIGHLIGHT,
-		"leftMouseClick": Feature.POINTER,
-		"rightMouseClick": Feature.POINTER,
-		"toggleLeftMouseButton": Feature.POINTER,
-		"toggleRightMouseButton": Feature.POINTER,
 		"mouseScrollUp": Feature.POINTER,
 		"mouseScrollDown": Feature.POINTER,
 		"mouseScrollLeft": Feature.POINTER,
@@ -5270,10 +5377,19 @@ platformFeatures.hideUnsupportedScripts(
 		"toggleMouseTracking": Feature.MOUSE_TRACKING,
 		"toggleMouseAudioCoordinates": Feature.MOUSE_TRACKING,
 		"toggleMouseTextResolution": Feature.MOUSE_TRACKING,
+		"recognizeWithTesseractOcr": Feature.CONTENT_RECOGNITION,
+		"cycleOcrLanguage": Feature.CONTENT_RECOGNITION,
+		"toggleAutomaticRefreshOfRecogResult": Feature.CONTENT_RECOGNITION,
+		"activateOcrSettingsDialog": Feature.CONTENT_RECOGNITION,
 	},
 	# A key a person knows for one of these says why nothing happens, rather than reaching the program:
 	# numpad slash would type a slash.
-	keepGestures={Feature.POINTER, Feature.MOUSE_TRACKING, Feature.SCREEN_CURTAIN},
+	keepGestures={
+		Feature.POINTER,
+		Feature.MOUSE_TRACKING,
+		Feature.SCREEN_CURTAIN,
+		Feature.CONTENT_RECOGNITION,
+	},
 )
 
 #: The single global commands instance.

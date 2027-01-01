@@ -698,8 +698,8 @@ class BrowseModeTreeInterceptor(treeInterceptorHandler.TreeInterceptor):
 			gui.mainFrame.prePopup()
 			d = self.ElementsListDialog(self)
 			d.ShowModal()
-			pendingActivate = getattr(d, "_pendingActivate", None)
-			pendingMove = getattr(d, "_pendingMove", None)
+			pendingActivate = d._pendingActivate
+			pendingMove = d._pendingMove
 			d.Destroy()
 			gui.mainFrame.postPopup()
 			if pendingActivate is not None:
@@ -1524,6 +1524,11 @@ class ElementsListDialog(
 
 	shouldSuspendConfigProfileTriggers = True
 
+	#: What to do once the dialog has closed, when it was shown as a modal one: activate the element
+	#: chosen, or move to it.
+	_pendingActivate = None
+	_pendingMove = None
+
 	def __init__(self, document):
 		super().__init__(
 			parent=gui.mainFrame,
@@ -2263,6 +2268,10 @@ class BrowseModeDocumentTreeInterceptor(
 		@type obj: L{NVDAObjects.NVDAObject}
 		"""
 
+	def _cacheFocusSpeech(self, obj, focusInfo):
+		"""Remember the browse mode context of a control that spoke for itself in focus mode."""
+		speech.speakTextInfo(focusInfo, reason=OutputReason.ONLYCACHE)
+
 	def _replayFocusEnteredEvents(self):
 		# We blocked the focusEntered events because we were in browse mode,
 		# but now that we've switched to focus mode, we need to fire them.
@@ -2377,7 +2386,7 @@ class BrowseModeDocumentTreeInterceptor(
 				# #17750: It's important that we do this *after* speaking the object.
 				# Otherwise, the cached info would prevent NVDA from detecting things like
 				# row and column changes.
-				speech.speakTextInfo(focusInfo, reason=OutputReason.ONLYCACHE)
+				self._cacheFocusSpeech(obj, focusInfo)
 			focusInfo.collapse()
 			if self._focusEventMustUpdateCaretPosition:
 				self._set_selection(focusInfo, reason=OutputReason.FOCUS)

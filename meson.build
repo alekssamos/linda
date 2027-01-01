@@ -23,12 +23,9 @@ prefix = get_option('prefix')
 pkglibdir = prefix / get_option('libdir') / 'linda'
 pkglibexecdir = prefix / get_option('libexecdir') / 'linda'
 appdir = prefix / get_option('datadir') / 'linda'
-# MathCAT's speech and braille rules: the program has them where NVDA looks, in its own tree; the
-# libraries alone, beside them, for a later build's -Dprebuilt_libraries.
-mathcat_assets_dir = get_option('program') ? appdir : pkglibdir
 docsdir = prefix / get_option('datadir') / 'doc' / 'linda'
 localedir = prefix / get_option('localedir')
-libraries = ['libnvdaVbuf.so', 'libpwsink.so', 'libbre_vbuf.so', 'liblinda_mathcat.so']
+libraries = ['libnvdaVbuf.so', 'libpwsink.so', 'libbre_vbuf.so']
 # The key capture helper runs as a system service independently of the screen reader.
 helper = 'linda-keyd'
 
@@ -68,8 +65,14 @@ endif
 # renderer; and the engine's key capture helper.
 prebuilt = get_option('prebuilt_libraries')
 native_targets = []
-if not get_option('program') and prebuilt == '' and get_option('prebuilt_helpers') != ''
-  # Standalone keyd packages have no screen reader libraries or MathCAT rules.
+if get_option('keyd_only')
+  if get_option('program') or prebuilt != '' or get_option('prebuilt_helpers') != ''
+    error('Use -Dkeyd_only=true with -Dprogram=false and no prebuilt binaries')
+  endif
+  add_languages('cpp', native: false, required: true)
+  subdir('engine/keyd')
+elif not get_option('program') and prebuilt == '' and get_option('prebuilt_helpers') != ''
+  # Standalone keyd packages have no screen reader libraries.
   install_data(get_option('prebuilt_helpers') / helper, install_dir: pkglibexecdir,
     install_mode: 'rwxr-xr-x', install_tag: 'keyd')
 elif prebuilt != ''
@@ -79,11 +82,6 @@ elif prebuilt != ''
     endif
     install_data(prebuilt / name, install_dir: pkglibdir, install_mode: 'rwxr-xr-x', install_tag: 'runtime')
   endforeach
-  # MathCAT's rules, which the libraries' own build installs beside them.
-  if not fs.is_dir(prebuilt / 'mathcatAssets' / 'Rules')
-    error('-Dprebuilt_libraries names @0@, which holds no mathcatAssets/Rules'.format(prebuilt))
-  endif
-  install_subdir(prebuilt / 'mathcatAssets', install_dir: mathcat_assets_dir, install_tag: 'runtime')
   helper_dir = get_option('prebuilt_helpers')
   keyd_path = (helper_dir == '' ? prebuilt : helper_dir) / helper
   if not fs.is_file(keyd_path)
@@ -92,9 +90,11 @@ elif prebuilt != ''
   install_data(keyd_path, install_dir: pkglibexecdir, install_mode: 'rwxr-xr-x', install_tag: 'keyd')
 else
   add_languages('cpp', native: false, required: true)
-  dependency('libpipewire-0.3')
-  cargo = find_program('cargo')
-  subdir('engine')
+  subdir('engine/pwsink')
+  subdir('engine/keyd')
+  subdir('engine/mirror')
+  subdir('engine/vbufengine')
+  subdir('engine/bench')
 
   # Virtual buffer storage with the C interface in engine/vbuf. compat/ comes first on the
   # include path, so that its log.h stands in for common/log.h.
@@ -116,49 +116,8 @@ else
     install_dir: pkglibdir,
   )
 
-  vendor = get_option('cargo_vendor_dir')
-  vendor_args = vendor == '' ? [] : ['--vendor-dir', vendor]
-  cargo_target = meson.current_build_dir() / 'cargo-target'
-  engine = custom_target('engine',
-    output: ['libpwsink.so', 'libbre_vbuf.so', helper, 'liblinda_mathcat.so'],
-    command: [python, src / 'tools' / 'cargo-libraries', vendor_args, cargo, cargo_target, '@OUTDIR@'],
-    console: true,
-    depend_files: cargo_sources,
-    build_by_default: true,
-    install: true,
-    install_dir: [pkglibdir, pkglibdir, pkglibexecdir, pkglibdir],
-    install_tag: ['runtime', 'runtime', 'keyd', 'runtime'],
-    install_mode: 'rwxr-xr-x',
-  )
-  # MathCAT's rules, from the crate the engine built it with.
-  mathcat_assets = custom_target('mathcat-assets',
-    output: 'mathcatAssets',
-    command: [python, src / 'tools' / 'cargo-libraries', '--rules', vendor_args, cargo, cargo_target, '@OUTDIR@'],
-    depends: engine,
-    depend_files: cargo_sources,
-    build_by_default: true,
-    install: true,
-    install_dir: mathcat_assets_dir,
-    install_tag: 'runtime',
-  )
-  native_targets = [vbuf, engine, mathcat_assets]
-  keyd_path = engine[2].full_path()
-  test('engine core', python,
-    args: [src / 'tools' / 'cargo-libraries', '--test', vendor_args, cargo.full_path(), cargo_target],
-    suite: 'engine',
-    timeout: 1800,
-  )
-  pwmon = custom_target('pwmon',
-    output: 'pwmon',
-    command: [
-      python, src / 'tools' / 'cargo-libraries',
-      '--pwmon', vendor_args, cargo, cargo_target, '@OUTDIR@',
-    ],
-    console: true,
-    depend_files: cargo_sources,
-    depends: engine,
-    build_by_default: get_option('program') and fs.is_file(src / 'tests/linux/rig'),
-  )
+  native_targets = [vbuf, pwsink, keyd, vbuf_engine]
+  keyd_path = keyd.full_path()
 endif
 
 wine_dir = pkglibdir / 'wine'
@@ -348,6 +307,34 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
     error('@0@ holds no liblouis tables; name them with -Dlouis_tables'.format(tables))
   endif
 
+  # MathCATForC owns its library and rules. Probe them together before recording
+  # their paths, including when Linda's other libraries were built separately.
+  mathcat_library = get_option('mathcat_library')
+  mathcat_data = get_option('mathcat_data')
+  if mathcat_library == ''
+    mathcat_library = prefix / get_option('libdir') / 'libmathcat_c.so.0.7.2'
+  endif
+  if mathcat_data == ''
+    mathcat_data = prefix / get_option('datadir') / 'mathcat'
+  endif
+  if not fs.is_absolute(mathcat_library) or not fs.is_file(mathcat_library)
+    error('Install MathCATForC 0.7.2 or set -Dmathcat_library to its absolute shared library path. Tried ' + mathcat_library)
+  endif
+  if not fs.is_absolute(mathcat_data) or not fs.is_file(mathcat_data / 'Rules' / 'prefs.yaml')
+    error('Set -Dmathcat_data to the absolute directory containing MathCATForC rules. Tried ' + mathcat_data)
+  endif
+  mathcat_probe = run_command(python, '-I', '-B', '-c', '''
+import os, sys
+sys.path.insert(0, sys.argv[1])
+os.environ['LINDA_MATHCAT_LIB'] = sys.argv[2]
+os.environ.pop('LINDA_BUILD_CONFIG_DIR', None)
+import libmathcat_py as mathcat
+mathcat.SetRulesDir(sys.argv[3])
+''', src / 'source', mathcat_library, mathcat_data / 'Rules', check: false)
+  if mathcat_probe.returncode() != 0
+    error('Cannot load MathCATForC 0.7.2 and its rules: ' + mathcat_probe.stderr().strip())
+  endif
+
   espeak_library = get_option('espeak_library')
   espeak_data = get_option('espeak_data')
   if espeak_library == ''
@@ -386,16 +373,102 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
     error('-Dopenevv_driver names @0@, which holds no openevv.py'.format(openevv))
   endif
 
+  gdm_helper = ''
+  # polkit loads action definitions from its system data directory, including on systems with
+  # Linda installed elsewhere. Keep the greeter entry points in the distribution's /usr tree.
+  if prefix == '/usr' and (prefix / get_option('datadir')) == '/usr/share'
+    gdm_dir = '/usr/lib/linda-gdm'
+    gdm_helper = gdm_dir / 'linda-set-gdm-autostart'
+    user_units = '/usr/lib/systemd/user'
+    install_data(
+      'linux/plasmalogin/linda-plasma.service',
+      'linux/plasmalogin/linda-plasma-orca.service',
+      install_dir: user_units,
+      install_tag: 'runtime',
+    )
+    install_data('linux/plasmalogin/50-linda.conf',
+      install_dir: user_units / 'plasma-login-wayland.target.d',
+      install_tag: 'runtime',
+    )
+    install_data('linux/gdm/linda-gdm.service', install_dir: user_units, install_tag: 'runtime')
+    install_data('linux/gdm/linda-gdm.desktop',
+      install_dir: '/usr/share/gdm/greeter/autostart', install_tag: 'runtime',
+    )
+    install_data('linux/gdm/50-linda.conf',
+      install_dir: user_units / 'gnome-session@gnome-login.target.d',
+      install_tag: 'runtime',
+    )
+    # LightDM caches the wrapper path. Administrators copy these templates into
+    # /etc so an already running display manager still has a wrapper after removal.
+    install_data('linux/lightdm/50-linda.conf', 'linux/lightdm/linda-lightdm',
+      install_dir: gdm_dir / 'lightdm', install_tag: 'runtime',
+    )
+    install_data('linux/gdm/linda-set-gdm-autostart',
+      install_dir: gdm_dir,
+      install_tag: 'runtime',
+      install_mode: 'rwxr-xr-x',
+    )
+    configure_file(
+      input: 'linux/gdm/io.github.mudb0y.linda.gdm.policy.in',
+      output: 'io.github.mudb0y.linda.gdm.policy',
+      configuration: {'HELPER': gdm_helper},
+      install_dir: '/usr/share/polkit-1/actions',
+      install_tag: 'runtime',
+    )
+    # Capture the dependency paths of the selected Python, then use them explicitly at runtime
+    # without processing site customization or .pth files in GDM.
+    path_probe = 'import json, sys; print(json.dumps(sys.argv[1:] or sys.path))'
+    path_literal = 'import json, sys; print(json.dumps(sys.argv[1]))'
+    imports = run_command(python, '-I', '-c', path_probe, check: true).stdout().strip()
+    resources = [pkglibdir, espeak_data, tables, mathcat_library, mathcat_data]
+    if private_modules != ''
+      resources += private_modules
+    endif
+    if espeak_library.startswith('/')
+      resources += espeak_library
+    endif
+    if openevv != ''
+      resources += openevv
+    endif
+    if icu_lib_dir != ''
+      foreach lib : ['libicuuc.so.', 'libicudata.so.', 'libicui18n.so.']
+        resources += icu_lib_dir / (lib + icu_major)
+      endforeach
+    endif
+    resource_paths = run_command(python, '-I', '-c', path_probe, resources, check: true).stdout().strip()
+    configure_file(
+      input: 'linux/gdm/launch.py.in',
+      output: 'launch.py',
+      configuration: {
+        'PYTHON': run_command(python, '-I', '-c', path_literal, python.full_path(), check: true).stdout().strip(),
+        'APP': run_command(python, '-I', '-c', path_literal, appdir, check: true).stdout().strip(),
+        'IMPORTS': imports,
+        'RESOURCES': resource_paths,
+      },
+      install_dir: gdm_dir,
+      install_tag: 'runtime',
+    )
+  endif
+
+  tesseract = get_option('tesseract')
+  if tesseract != '' and not fs.is_file(tesseract)
+    error('-Dtesseract names @0@, which is not a file'.format(tesseract))
+  endif
+
   install_config = configuration_data({
     'ESPEAK_LIB': espeak_library,
     'ESPEAK_DATA_DIR': espeak_data,
     'ICU_LIB_DIR': icu_lib_dir,
     'ICU_VERSION_MAJOR': icu_major,
     'OPENEVV_DRIVER_DIR': openevv,
+    'TESSERACT': tesseract,
     'LOUIS_TABLES_DIR': tables,
     'PRIVATE_MODULES_DIR': private_modules,
   })
+  install_config.set_quoted('GDM_HELPER', gdm_helper)
   install_config.set_quoted('LIB_DIR', pkglibdir)
+  install_config.set_quoted('MATHCAT_LIB', mathcat_library)
+  install_config.set_quoted('MATHCAT_DIR', mathcat_data)
   install_config.set_quoted('DATA_DIR', appdir)
   install_config.set_quoted('DOC_DIR', docsdir)
   install_config.set_quoted('LOCALE_DIR', localedir)
@@ -476,6 +549,8 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
     'LINDA_RIG_PYTHON': python.full_path(),
     'LINDA_TEST_KEYD': keyd_path,
     'LINDA_LIB_DIR': prebuilt == '' ? meson.current_build_dir() : prebuilt,
+    'LINDA_MATHCAT_LIB': mathcat_library,
+    'LINDA_MATHCAT_DIR': mathcat_data,
     'LINDA_ESPEAK_LIB': espeak_library,
     'LINDA_ESPEAK_DATA_DIR': espeak_data,
     'LINDA_ICU_LIB_DIR': icu_lib_dir,
@@ -491,10 +566,8 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
   # exports them for its own build, which would otherwise be loaded in place of this one.
   lib_dir = prebuilt == '' ? meson.current_build_dir() : prebuilt
   build_env.set('LINDA_VBUF_LIB', lib_dir / 'libnvdaVbuf.so')
-  build_env.set('LINDA_VBUF_ENGINE', lib_dir / 'libbre_vbuf.so')
-  build_env.set('LINDA_PWSINK_LIB', lib_dir / 'libpwsink.so')
-  build_env.set('LINDA_MATHCAT_LIB', lib_dir / 'liblinda_mathcat.so')
-  build_env.set('LINDA_MATHCAT_DIR', lib_dir / 'mathcatAssets')
+  build_env.set('LINDA_VBUF_ENGINE', prebuilt == '' ? vbuf_engine.full_path() : lib_dir / 'libbre_vbuf.so')
+  build_env.set('LINDA_PWSINK_LIB', prebuilt == '' ? pwsink.full_path() : lib_dir / 'libpwsink.so')
   if private_modules != ''
     build_env.set('LINDA_PRIVATE_MODULES_DIR', private_modules)
   endif
@@ -503,6 +576,7 @@ print("ok" if hasattr(louis, "getTableInfo") and hasattr(louis.liblouis, "lou_fr
   endif
   if prebuilt == ''
     build_env.set('LINDA_PWMON', pwmon.full_path())
+    build_env.set('LINDA_BENCH_BIN', bench.full_path())
   endif
   python_bin = fs.parent(python.full_path())
   build_env.prepend('PATH', [dev_bin_dir, python_bin])
@@ -556,7 +630,7 @@ endif
 ruff = find_program('ruff', required: false)
 if ruff.found()
   # As the dev shell checks the tree, with the scripts in tools/, which have no .py suffix.
-  tools = ['tools/build-artifacts', 'tools/cargo-libraries', 'tools/install-tree']
+  tools = ['tools/build-artifacts', 'tools/install-tree']
   if fs.is_file(src / 'tests/linux/rig-build-mounts')
     tools += ['tests/linux/rig-build-mounts']
   endif

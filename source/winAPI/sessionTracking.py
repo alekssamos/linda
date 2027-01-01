@@ -1,3 +1,8 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2022-2026 NV Access Limited, Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
+
 """Linux replacement for winAPI.sessionTracking: whether the session is locked.
 
 Upstream's policy is kept as it is: the lock state is read once each core cycle and a change is

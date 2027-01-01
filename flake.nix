@@ -100,8 +100,8 @@
           python = pythonInterpreter.withPackages pythonPackages;
 
           louisTables = "${pkgs.liblouis}/share/liblouis/tables";
-          cargoVendorDir = pkgs.rustPlatform.importCargoLock { lockFile = ./engine/Cargo.lock; };
           nvdaCldr = pkgs.callPackage ./nix/nvda-cldr.nix { };
+          mathcatForC = pkgs.callPackage ./nix/mathcat-for-c.nix { };
           espeak = pkgs.callPackage ./nix/espeak-ng.nix { };
 
           # What git describe says of the locked revision, which a flake input
@@ -130,6 +130,8 @@
             LINDA_ICU_LIB_DIR = "${lib.getLib pkgs.icu}/lib";
             # ICU exports every C symbol with this suffix, as in ubrk_open_78.
             LINDA_ICU_VERSION_MAJOR = lib.versions.major pkgs.icu.version;
+            LINDA_MATHCAT_LIB = "${mathcatForC}/lib/libmathcat_c.so.${mathcatForC.version}";
+            LINDA_MATHCAT_DIR = "${mathcatForC}/share/mathcat";
             LINDA_ESPEAK_LIB = "${espeak}/lib/libespeak-ng.so.1";
             LINDA_ESPEAK_DATA_DIR = "${espeak}/share/espeak-ng-data";
             # linuxPlatform.synthDriverPaths puts it on NVDA's driver search path.
@@ -141,7 +143,6 @@
           # names as well; the program installs them from it, so that a change to the Python tree
           # rebuilds neither them nor the shell.
           libraries = pkgs.callPackage ./nix/linda.nix {
-            inherit cargoVendorDir;
             python = pythonInterpreter.withPackages pythonPackages;
             librariesOnly = true;
             keydService = true;
@@ -149,7 +150,6 @@
           linda = pkgs.callPackage ./nix/linda.nix {
             inherit
               python
-              cargoVendorDir
               runtimeEnv
               louisTables
               nvdaCldr
@@ -158,6 +158,9 @@
               wineBridge
               ;
             inherit openevvDriver;
+            # callPackage would otherwise supply pkgs.tesseract and all its language data.
+            # The default package looks for the system's tesseract on PATH.
+            tesseract = null;
           };
           # linda-keyd for other distributions. Its version is the reader's with the commit's date and
           # short hash, so that each format orders a later commit's package after an earlier one's.
@@ -172,24 +175,6 @@
             type = "app";
             program = "${linda}/bin/${name}";
             meta = { inherit description; };
-          };
-
-          bench = pkgs.rustPlatform.buildRustPackage {
-            pname = "linda-bench";
-            inherit ((lib.importTOML ./engine/Cargo.toml).workspace.package) version;
-            src = lib.fileset.toSource {
-              root = ./engine;
-              fileset = lib.fileset.unions [
-                ./engine/Cargo.toml
-                ./engine/Cargo.lock
-                ./engine/crates
-              ];
-            };
-            cargoLock.lockFile = ./engine/Cargo.lock;
-            cargoBuildFlags = [ "--package" "linda-bench" ];
-            # The engine's tests speak D-Bus and refuse to run outside tests/linux/rig,
-            # which a Nix build cannot enter; cargo test in engine/ runs them there.
-            doCheck = false;
           };
 
           # Cross-compilers and static mcfgthread libraries for Wine-side 32-bit and 64-bit PE targets.
@@ -221,6 +206,10 @@
           packages = {
             default = linda;
             inherit linda;
+            # Linda with nixpkgs' tesseract, for OCR on a system that has none of its own. It has the
+            # data for every language: linda.override { tesseract = pkgs.tesseract.override {
+            # enableLanguages = [ "eng" ]; }; } has fewer.
+            linda-tesseract = linda.override { tesseract = pkgs.tesseract; };
             inherit (pythonInterpreter.pkgs)
               brlapi
               configobj
@@ -232,7 +221,8 @@
               mdx-gh-links
               ;
             nvda-cldr = nvdaCldr;
-            linda-bench = bench;
+            mathcat-for-c = mathcatForC;
+            linda-bench = libraries.bench;
             espeak-ng = espeak;
             openevv-libeci = openevvLibeci;
             openevv-driver = openevvDriver;
@@ -254,11 +244,6 @@
             nativeBuildInputs = with pkgs; [
               # The program's own; a let binding takes precedence over with.
               python
-              cargo
-              rustc
-              clippy
-              rustfmt
-              maturin
               # The pinned ruff: a let binding takes precedence over with.
               ruff
               pkg-config
@@ -282,6 +267,8 @@
               # programs and a Qt editor to read.
               marco
               xdotool
+              # OCR's engine, which Linda takes from the system, with English alone for the tests.
+              (tesseract.override { enableLanguages = [ "eng" ]; })
               wmctrl
               setxkbmap
               caja
@@ -310,8 +297,6 @@
               iproute2
               util-linux
               git
-              # libclang, for crates whose bindings bindgen generates.
-              rustPlatform.bindgenHook
               # Wine-side 32-bit and 64-bit PE cross-compilers and WoW64 Wine runtime.
               mingw64Cc
               mingw32Cc
@@ -319,14 +304,13 @@
               pkgs.wineWow64Packages.stable
             ];
 
-            # PipeWire's headers and pkg-config file, for crates that link
-            # libpipewire, and those of the libraries the Meson build looks for. Named here rather than listed as an input, because
+            # Header and pkg-config paths for Meson. Listed here because
             # stdenv puts every input's bin directory on PATH. Audio fixtures
             # get a separate search path so the program under test doesn't get
             # the daemon tools on its PATH.
             PKG_CONFIG_PATH = lib.makeSearchPath "lib/pkgconfig" (
-              map lib.getDev (with pkgs; [ pipewire icu liblouis at-spi2-core ])
-            );
+              map lib.getDev (with pkgs; [ pipewire glib dbus libevdev icu liblouis at-spi2-core ])
+            ) + ":${pkgs.nlohmann_json}/share/pkgconfig";
             LINDA_PULSE_LIB = "${pkgs.pulseaudio}/lib/libpulse.so.0";
             # The library the PipeWire sink loads, the same file the package's wrappers name, and the
             # recorder its tests listen with. The shell does not choose the sink: a run that wants
@@ -366,18 +350,13 @@
 
             # Linda uses these tables and builds dictionaries from the CLDR inputs.
             LINDA_LOUIS_TABLES_DIR = "${louisTables}";
-            # The crates engine/Cargo.lock names, for a Meson build that must not fetch them.
-            LINDA_CARGO_VENDOR_DIR = "${cargoVendorDir}";
             LINDA_NVDA_CLDR_DIR = "${nvdaCldr}";
             # A distribution's CLDR data, a later release than nvda-cldr's, which
             # tools/cldrDictionaries.py generates the dictionaries from in its tests.
             LINDA_CLDR_ANNOTATIONS_DIR = "${pkgs.cldr-annotations}/share/unicode/cldr/common";
             LINDA_LIBLOUIS_VERSION = pkgs.liblouis.version;
 
-            # Where tests/linux/bench/run finds the bench once nix build
-            # .#linda-bench has built it. Stripped of its dependency on the
-            # package, so that entering the shell never builds the engine.
-            LINDA_BENCH_BIN = builtins.unsafeDiscardStringContext "${bench}/bin/linda-bench";
+            LINDA_BENCH_BIN = "${libraries.bench}/bin/linda-bench";
 
             # The Qt fixture sets QT_PLUGIN_PATH from it, so that a test needs no
             # rig env to give Qt its X platform plugin. PyQt6's own Qt.
@@ -479,13 +458,16 @@
               # library built in the checkout keeps it.
               export LINDA_VBUF_LIB=''${LINDA_VBUF_LIB:-${libraries}/lib/linda/libnvdaVbuf.so}
               export LINDA_VBUF_ENGINE=''${LINDA_VBUF_ENGINE:-${libraries}/lib/linda/libbre_vbuf.so}
-              # MathCAT, with its rules beside it, which libmathcat_py loads in place of a Python module.
-              export LINDA_MATHCAT_LIB=''${LINDA_MATHCAT_LIB:-${libraries}/lib/linda/liblinda_mathcat.so}
-              export LINDA_MATHCAT_DIR=''${LINDA_MATHCAT_DIR:-${libraries}/lib/linda/mathcatAssets}
               ${lib.optionalString (wineBridge != null) ''
                 export LINDA_WINE_DIR=''${LINDA_WINE_DIR:-${wineBridge}}
               ''}
             '';
+          });
+
+          # Only the separate upstream MathCATForC package needs Cargo to
+          # prepare its offline sources for the openSUSE Build Service.
+          devShells.obs = self.devShells.${system}.default.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.cargo pkgs.curl pkgs.zstd ];
           });
 
           devShells.python314 = devShellOn pkgs.python314 pythonPackages;

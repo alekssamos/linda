@@ -1,4 +1,4 @@
-"""The engine's document renderer (engine/crates/vbufengine), loaded into NVDA's process.
+"""The engine's document renderer (engine/vbufengine), loaded into NVDA's process.
 
 It walks a document over its own peer-to-peer connection to the application and returns the render
 stream libnvdaVbuf builds, as UTF-16 code units in the engine's memory, which linuxPlatform.vbufLib
@@ -66,12 +66,10 @@ def _load() -> ctypes.CDLL:
 			lib.bre_vbuf_next.argtypes = (ctypes.c_uint32, *out)
 			lib.bre_vbuf_unwatch.restype = None
 			lib.bre_vbuf_unwatch.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-			if hasattr(lib, "bre_vbuf_reconcile"):
-				lib.bre_vbuf_reconcile.restype = None
-				lib.bre_vbuf_reconcile.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-			if hasattr(lib, "bre_vbuf_resync"):
-				lib.bre_vbuf_resync.restype = None
-				lib.bre_vbuf_resync.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+			lib.bre_vbuf_reconcile.restype = None
+			lib.bre_vbuf_reconcile.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+			lib.bre_vbuf_resync.restype = None
+			lib.bre_vbuf_resync.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
 			lib.bre_vbuf_shutdown.restype = None
 			lib.bre_vbuf_shutdown.argtypes = ()
 			lib.bre_vbuf_free_stream.restype = None
@@ -176,6 +174,17 @@ def render(
 	return Rendered(Stream(pointer.value, length.value), details)
 
 
+def infoForLog(info: dict) -> dict:
+	"""Keep engine measurements and the calls and signals behind them. The full metadata
+	includes the document URL, which browse mode needs but which can contain private data.
+	"""
+	return {
+		key: value
+		for key, value in info.items()
+		if isinstance(value, (int, float)) or key in ("signals", "slowestCall")
+	}
+
+
 def logTransport(log, busName: str, info: dict) -> None:
 	"""Say in log how the engine reaches the application, when info, of a render or a batch, says the
 	engine has just decided it: once for each application, and again if it moves to the bus. Reading
@@ -248,18 +257,14 @@ def reconcile(busName: str, docPath: str) -> None:
 	"""Schedule a fast structural reconciliation check on a watched Chromium/Electron document."""
 	if _lib is None:
 		return
-	fn = getattr(_lib, "bre_vbuf_reconcile", None)
-	if fn is not None:
-		fn(busName.encode(), docPath.encode())
+	_lib.bre_vbuf_reconcile(busName.encode(), docPath.encode())
 
 
 def resync(busName: str, docPath: str) -> None:
 	"""Request a full re-walk replacement for a watched document after an unapplied update batch."""
 	if _lib is None:
 		return
-	fn = getattr(_lib, "bre_vbuf_resync", None)
-	if fn is not None:
-		fn(busName.encode(), docPath.encode())
+	_lib.bre_vbuf_resync(busName.encode(), docPath.encode())
 
 
 def shutdown() -> None:

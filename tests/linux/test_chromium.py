@@ -209,17 +209,13 @@ class _SpaTabsHandler(http.server.BaseHTTPRequestHandler):
 		pass
 
 
-def _waitForReconcileUpdate(nvda: harness.Launch, url: str, previousCount: int, timeout: float = 10.0) -> int:
-	"""Wait until nvda.log records a newer reconcile-triggered update for url."""
+def _waitForReconcileUpdate(nvda: harness.Launch, start: int, timeout: float = 10.0) -> None:
+	"""Wait for a reconcile-triggered update after the tab switch."""
 	deadline = time.monotonic() + timeout
 	while True:
-		lines = [
-			line
-			for line in nvda.text("nvda.log").splitlines()
-			if "Update for " in line and "'reconcile" in line and url in line
-		]
-		if len(lines) > previousCount:
-			return len(lines)
+		lines = nvda.text("nvda.log")[start:].splitlines()
+		if any("Update for " in line and "'reconcile" in line for line in lines):
+			return
 		assert time.monotonic() < deadline, nvda.describe()
 		time.sleep(0.05)
 
@@ -361,12 +357,12 @@ class TestChromium:
 
 			# 2. Switch to Live tab (class-based wrapper div toggled via display:none/block;
 			#    Chromium emits zero ChildrenChanged signals for the swapped subtree).
-			reconcileCount = 0
 			step(session, "ctrl+Home", "heading level 1 Creator channel")
 			step(session, "b", "navigation landmark Home tab button")
 			step(session, "b", "Live tab button")
+			start = len(nvda.text("nvda.log"))
 			session.desktop.press("Return")
-			reconcileCount = _waitForReconcileUpdate(nvda, url, reconcileCount)
+			_waitForReconcileUpdate(nvda, start)
 			step(session, "2", "Live tab heading heading level 2")
 			step(session, "Down", "Live tab paragraph.")
 
@@ -375,10 +371,14 @@ class TestChromium:
 			step(session, "b", "navigation landmark Home tab button")
 			step(session, "b", "Live tab button")
 			step(session, "b", "Async panel button")
+			start = len(nvda.text("nvda.log"))
 			session.desktop.press("Return")
-			reconcileCount = _waitForReconcileUpdate(nvda, url, reconcileCount)
+			_waitForReconcileUpdate(nvda, start)
 			step(session, "2", "Async panel heading heading level 2")
 			step(session, "Down", "Async panel paragraph.")
+			for line in nvda.text("nvda.log").splitlines():
+				if "Buffer rendered by the engine" in line or "Update for " in line:
+					assert "docURL" not in line and url not in line
 		finally:
 			server.shutdown()
 			server.server_close()

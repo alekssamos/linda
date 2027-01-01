@@ -86,6 +86,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 	pass
 """
 
+TOUCH_PLUGIN = """
+import globalPluginHandler
+import touchHandler
+
+class GlobalPlugin(globalPluginHandler.GlobalPlugin):
+	hasTouch = touchHandler.touchSupported()
+"""
+
 PARTIAL_APPMODULE = """
 import appModuleHandler
 from comtypes.client import CreateObject
@@ -177,6 +185,26 @@ def test_packagesAreSortedByHowMuchTheyDependOnWindows(tmp_path: Path):
 
 	assert found["forLinux"]["portability"] == "supported"
 	assert found["forLinux"]["platforms"] == ["windows", "linux"]
+
+
+def test_addOnAskingWhetherThereIsTouchLoads(tmp_path: Path):
+	"""ObjPad imports touchHandler only to ask whether NVDA takes touch input. That must not keep such an
+	add-on from loading, nor have it listed as depending on Windows."""
+	bundle = tmp_path / "touch.nvda-addon"
+	makeBundle(bundle, "touch", {"globalPlugins/touch.py": TOUCH_PLUGIN})
+	done = runStarted(
+		tmp_path,
+		f"""
+		from linuxPlatform import addonPortability
+
+		plugin = {{}}
+		exec({TOUCH_PLUGIN!r}, plugin)
+		report = addonPortability.analyseBundle({str(bundle)!r})
+		result = {{"hasTouch": plugin["GlobalPlugin"].hasTouch, "portability": report.portability.value}}
+		""",
+	)
+	done.assertClean()
+	assert done.value == {"hasTouch": False, "portability": "portable"}
 
 
 STORE_ENTRY = {

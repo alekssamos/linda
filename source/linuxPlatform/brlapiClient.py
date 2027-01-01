@@ -40,6 +40,10 @@ DISCONNECT_TIMEOUT = 1.0
 POLL_INTERVAL = 2000
 RETRY_INTERVAL = 5.0
 
+# A timed-out connection can still be blocked inside BrlAPI.
+# Keep its guard until the worker and any abandoned cleanup finish.
+_connectionAttempt = threading.Lock()
+
 
 class NoDisplayError(RuntimeError):
 	"""BRLTTY's server answers, but BRLTTY drives no braille display."""
@@ -90,12 +94,18 @@ def isReachable() -> bool:
 	return _socketIdentity() is not None
 
 
-def callWithin[T](timeout: float, call: Callable[[], T], abandoned: Callable[[T], Any] | None = None) -> T:
+def callWithin[T](
+	timeout: float,
+	call: Callable[[], T],
+	abandoned: Callable[[T], Any] | None = None,
+	inFlight: threading.Lock | None = None,
+) -> T:
 	"""What call returns, from a thread of its own that is waited for at most timeout seconds.
 
 	:param abandoned: Given what call returns if it returns after the wait has given up, so that a
 		connection made too late can be closed.
-	:raise TimeoutError: If call has not finished within timeout.
+	:param inFlight: Optional guard held until the worker and abandoned cleanup finish.
+	:raise TimeoutError: If the call times out or another guarded call remains outstanding.
 	"""
 	lock = threading.Lock()
 	finished = threading.Event()
@@ -103,19 +113,30 @@ def callWithin[T](timeout: float, call: Callable[[], T], abandoned: Callable[[T]
 
 	def run() -> None:
 		try:
-			outcome["result"] = call()
-		except BaseException as error:  # noqa: BLE001
-			outcome["error"] = error
-		with lock:
-			finished.set()
-			if not outcome.get("waited", True) and abandoned and "result" in outcome:
-				try:
-					abandoned(outcome["result"])
-				except Exception:  # noqa: BLE001
-					log.debugWarning("Could not clean up after an abandoned BrlAPI call", exc_info=True)
+			try:
+				outcome["result"] = call()
+			except BaseException as error:  # noqa: BLE001
+				outcome["error"] = error
+			with lock:
+				finished.set()
+				if not outcome.get("waited", True) and abandoned and "result" in outcome:
+					try:
+						abandoned(outcome["result"])
+					except Exception:  # noqa: BLE001
+						log.debugWarning("Could not clean up after an abandoned BrlAPI call", exc_info=True)
+		finally:
+			if inFlight is not None:
+				inFlight.release()
 
 	thread = threading.Thread(target=run, name=f"{__name__}.callWithin", daemon=True)
-	thread.start()
+	if inFlight is not None and not inFlight.acquire(blocking=False):
+		raise TimeoutError("A previous BRLTTY call is still running")
+	try:
+		thread.start()
+	except BaseException:
+		if inFlight is not None:
+			inFlight.release()
+		raise
 	finished.wait(timeout)
 	with lock:
 		if not finished.is_set():
@@ -216,7 +237,10 @@ def connect(setUp: Callable[[Any], None], onLost: Callable[[], None]) -> Link:
 			raise
 
 	connection, displaySize, driverName = callWithin(
-		CONNECT_TIMEOUT, openConnection, abandoned=lambda opened: _close(opened[0])
+		CONNECT_TIMEOUT,
+		openConnection,
+		abandoned=lambda opened: _close(opened[0]),
+		inFlight=_connectionAttempt,
 	)
 	return Link(connection, displaySize, driverName, onLost)
 

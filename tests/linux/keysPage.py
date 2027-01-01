@@ -24,9 +24,11 @@ BLOCK_SECONDS = 5
 #: Windows' default sound for a key browse mode traps, a log record.
 PROBE_PLUGIN = f"""
 import time
+from pathlib import Path
 
 import browseMode
 import globalPluginHandler
+import inputCore
 import virtualBuffers.atspi
 from logHandler import log
 from scriptHandler import script
@@ -42,12 +44,33 @@ virtualBuffers.atspi.AtSpiBuffer.script_trapNonCommandGesture = _trap
 
 
 class GlobalPlugin(globalPluginHandler.GlobalPlugin):
+	def __init__(self):
+		super().__init__()
+		self.count = 0
+		inputCore.decide_executeGesture.register(self._count)
+
+	def terminate(self):
+		inputCore.decide_executeGesture.unregister(self._count)
+
+	def _count(self, gesture):
+		# Only the number of test commands matters. Keep it out of Linda's log.
+		if gesture.identifiers[-1] in ("kb:space", "kb:NVDA+f5", "kb:NVDA+control+f", "kb:control+NVDA+f"):
+			self.count += 1
+			Path(__file__).with_suffix(".count").write_text(str(self.count))
+		return True
+
 	@script(gesture="kb:NVDA+shift+f11")
 	def script_blockMainThread(self, gesture):
 		log.info("Blocking the main thread")
 		time.sleep({BLOCK_SECONDS})
 		log.info("The main thread is free again")
 """
+
+
+def commandCount(directory: Path) -> int:
+	"""How many of the synthetic commands the probe has seen so far."""
+	path = directory / "hooks" / "globalPlugins" / "browseKeysProbe.count"
+	return int(path.read_text()) if path.exists() else 0
 
 
 def browseConfig(directory: Path) -> Path:

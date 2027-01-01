@@ -16,6 +16,17 @@ def isGreeter() -> bool:
 	return os.environ.get("XDG_SESSION_CLASS") == "greeter"
 
 
+@functools.cache
+def isGdmGreeter() -> bool:
+	"""The dedicated Linda instance started by the GNOME login session target."""
+	return isGreeter() and os.environ.get("LINDA_GDM_GREETER") == "1"
+
+
+def isRestrictedGreeter() -> bool:
+	"""Dedicated readers use a private profile and leave input to the login screen."""
+	return isGdmGreeter() or (isGreeter() and os.environ.get("LINDA_SESSION_GREETER") == "1")
+
+
 def _systemdKeyValues(path: str) -> dict[str, str]:
 	with open(path, encoding="utf-8") as handle:
 		values: dict[str, str] = {}

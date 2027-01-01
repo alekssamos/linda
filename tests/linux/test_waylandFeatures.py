@@ -123,9 +123,14 @@ SWITCHED_OFF = {
 	"refreshSaid": [WAYLAND],
 	"keyState": 0,
 	"buttonsSwapped": False,
-	"refusals": dict.fromkeys(
-		["position", "moveTo", "mouseEvent", "processAt", "captureImage"], "this is a Wayland session"
-	),
+	"refusals": {
+		**dict.fromkeys(["position", "processAt", "captureImage"], "this is a Wayland session"),
+		# What linda-keyd would send, with no helper to send it.
+		**dict.fromkeys(
+			["moveTo", "mouseEvent"],
+			"this is a Wayland session, and linda-keyd does not move the pointer here",
+		),
+	},
 	"highlightStarts": False,
 	"providerStarts": False,
 }
@@ -154,6 +159,7 @@ def assertWaylandAnswers(done: harness.ChildResult, kind: str) -> None:
 	assert not value["pointerAvailable"]
 	assert {name: value[name] for name in SWITCHED_OFF} == SWITCHED_OFF
 	assert "VisionSettingsPanel" not in value["categories"], value["categories"]
+	assert "TesseractOcrPanel" in value["categories"], value["categories"]
 	assert "PrivacyAndSecuritySettingsPanel" in value["categories"], value["categories"]
 
 
@@ -231,26 +237,27 @@ os.unlink(FAKE_X)
 	assert done.value == {"kind": kind, "highlightStarts": False, "xConnections": 0}
 
 
-#: The settings' categories with Visual Highlight's gone.
+#: Visual Highlight remains unavailable on Wayland.
 CATEGORIES = [
-	"General 1 of 18",
-	"Speech 2 of 18",
-	"Braille 3 of 18",
-	"Audio 4 of 18",
-	"Sound Themes 5 of 18",
-	"Privacy and Security 6 of 18",
-	"Keyboard 7 of 18",
-	"Mouse 8 of 18",
-	"Review Cursor 9 of 18",
-	"Object Presentation 10 of 18",
-	"Browse Mode 11 of 18",
-	"Document Formatting 12 of 18",
-	"Document Navigation 13 of 18",
-	"Remote Access 14 of 18",
-	"Resource Monitor 15 of 18",
-	"Math 16 of 18",
-	"Add-on Store 17 of 18",
-	"Advanced 18 of 18",
+	"General 1 of 19",
+	"Speech 2 of 19",
+	"Braille 3 of 19",
+	"Audio 4 of 19",
+	"Sound Themes 5 of 19",
+	"Privacy and Security 6 of 19",
+	"Keyboard 7 of 19",
+	"Mouse 8 of 19",
+	"Review Cursor 9 of 19",
+	"Object Presentation 10 of 19",
+	"Browse Mode 11 of 19",
+	"Document Formatting 12 of 19",
+	"Document Navigation 13 of 19",
+	"Remote Access 14 of 19",
+	"Resource Monitor 15 of 19",
+	"Math 16 of 19",
+	"Add-on Store 17 of 19",
+	"Tesseract OCR 18 of 19",
+	"Advanced 19 of 19",
 ]
 
 

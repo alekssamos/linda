@@ -21,6 +21,8 @@ class Feature(Enum):
 	POINTER = auto()
 	#: Following the pointer as it moves, and the audio coordinates it plays.
 	MOUSE_TRACKING = auto()
+	#: Optical character recognition using the current display session.
+	CONTENT_RECOGNITION = auto()
 
 
 # These work through the X server, which in a Wayland session is Xwayland, if there is one: it sees

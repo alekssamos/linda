@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+[ "$#" -eq 1 ] || exit 2
+case "$1" in
+	enable|disable)
+		exec /usr/bin/python3 -ISB /usr/lib/linda-gdm/launch.py "--$1"
+		;;
+	*)
+		exit 2
+		;;
+esac

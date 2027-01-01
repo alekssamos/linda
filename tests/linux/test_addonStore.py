@@ -307,7 +307,7 @@ def openStoreCategory(desktop: DesktopSession) -> None:
 	"""Open the settings dialog and arrow down its categories to the store's."""
 	step(desktop, "Insert+n", "Preferences sub Menu P 1 of 9")
 	step(desktop, "Return", "Settings... S 1 of 4")
-	step(desktop, "Return", "Categories: list", "General 1 of 19")
+	step(desktop, "Return", "Categories: list", "General 1 of 20")
 	for _ in range(30):
 		mark = step(desktop, "Down", "…")
 		if any(text.startswith(STORE_NAME) for text in desktop.spokenSince(mark)):
@@ -472,6 +472,51 @@ def test_addOnsInstalledBeforePlatformsStayAndNewOnesWait(launches, tmp_path: Pa
 	assert sorted(state["blocked"]) == ["newforwindows", "turnedoff"]
 	assert state["overrideCompatibility"] == ["inuse"]
 	assert state["pendingInstallsSet"] == []
+
+
+@pytest.mark.parametrize("pendingFirst", [True, False])
+def test_updateReplacesTheInstalledAddOnInOneStart(tmp_path: Path, pendingFirst: bool):
+	configDir = tmp_path / "xdgConfig" / "linda"
+	addons = configDir / "addons"
+	makeAddOn(addons / "probe", "probe", platforms="linux", summary="Old")
+	makeAddOn(addons / "probe.pendingInstall", "probe", platforms="linux", summary="Updated")
+	stateFile = configDir / "addonsState.json"
+	stateFile.write_text(
+		json.dumps({"pendingRemovesSet": ["probe"], "pendingInstallsSet": ["probe"]}),
+		encoding="utf-8",
+	)
+
+	done = runStarted(
+		tmp_path,
+		f"""
+		import os
+		from unittest.mock import patch
+
+		import addonHandler
+		import languageHandler
+		from addonStore import dataManager
+
+		languageHandler.setLanguage("en")
+		dataManager.initialize()
+		listdir = os.listdir
+
+		def ordered(path="."):
+			names = listdir(path)
+			if path == WritePaths.addonsDir:
+				return sorted(names, reverse={pendingFirst!r})
+			return names
+
+		with patch("os.listdir", ordered):
+			addonHandler.initialize()
+		result = [a.manifest["summary"] for a in addonHandler.getRunningAddons()]
+		""",
+	)
+	done.assertClean()
+	assert done.value == ["Updated"]
+	assert list(addons.iterdir()) == [addons / "probe"]
+	state = json.loads(stateFile.read_text(encoding="utf-8")) if stateFile.exists() else {}
+	assert not state.get("pendingRemovesSet")
+	assert not state.get("pendingInstallsSet")
 
 
 def test_platformsAreReadFromTheManifestAndDecideCompatibility(tmp_path: Path):

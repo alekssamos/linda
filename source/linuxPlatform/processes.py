@@ -29,7 +29,7 @@ def _unwrap(name: str) -> str:
 #: until it is ported and named here. Add-on app modules are not limited, since their authors chose the
 #: program and the platform they serve.
 #: marco's and caja's were written for MATE's programs, not for Windows programs of those names.
-#: chromium's, electron's and discord's serve those programs on Linux only.
+#: The Chromium, Electron, Discord, Pidgin and Telegram modules serve those programs on Linux only.
 portedAppModules: frozenset[str] = frozenset(
 	{
 		"nvda",
@@ -43,6 +43,9 @@ portedAppModules: frozenset[str] = frozenset(
 		"wnck_applet",
 		"soffice",
 		"poedit",
+		"pidgin",
+		"konversation",
+		"telegram",
 	},
 )
 #: The app modules for the desktops' own shells, written for Wayland sessions and proven only there: in
@@ -302,10 +305,7 @@ def _wineProcessInfo(processID: int | None):
 	mod = sys.modules.get("linuxPlatform.wine.manager")
 	if mod is None:
 		return None
-	info = mod.getWineProcessInfo(processID)
-	if info is not None and not getattr(info, "alive", True):
-		return None
-	return info
+	return mod.getWineProcessInfo(processID)
 
 
 def _isWineProcessAlive(processID: int | None) -> bool:

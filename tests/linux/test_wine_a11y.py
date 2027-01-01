@@ -343,6 +343,42 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 '''
 
 # Wine setup can show a progress dialog with no keyboard focus.
+REPEATED_FOCUS_C = r"""
+#include <windows.h>
+#include <stdio.h>
+static HWND other;
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+	static int step;
+	if (m == WM_TIMER) {
+		SetTimer(h, 1, 1200, NULL);
+		switch (++step) {
+		case 2: NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT, 0); break;
+		case 3: SetFocus(NULL); SetFocus(h); break;
+		case 4: NotifyWinEvent(EVENT_SYSTEM_FOREGROUND, h, OBJID_WINDOW, 0); break;
+		case 5: ShowWindow(other, SW_SHOW); SetForegroundWindow(other); SetFocus(other); break;
+		case 6: SetForegroundWindow(h); SetFocus(h); KillTimer(h, 1); break;
+		}
+		printf("%d\n", step);
+		fflush(stdout);
+		return 0;
+	}
+	if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+	return DefWindowProcW(h, m, w, l);
+}
+int wmain(void) {
+	WNDCLASSW c = {.lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"QuietGame"};
+	RegisterClassW(&c);
+	HWND h = CreateWindowExW(0, L"QuietGame", L"Quiet Game", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, c.hInstance, NULL);
+	other = CreateWindowExW(0, L"QuietGame", L"Second Window", WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, NULL, NULL, c.hInstance, NULL);
+	SetForegroundWindow(h);
+	SetFocus(h);
+	SetTimer(h, 1, 12000, NULL);
+	MSG m;
+	while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+	return 0;
+}
+"""
+
 SETUP_DIALOG_C = r"""
 #include <windows.h>
 #include <commctrl.h>
@@ -1314,6 +1350,14 @@ static LRESULT CALLBACK uia_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 		return 0;
 	}
 	if (msg == WM_KEYDOWN && wp == VK_F3) {
+		// Prism stops speech with an explicitly empty notification before its next message.
+		BSTR stop = SysAllocString(L"");
+		BSTR activity = SysAllocString(L"Inventory");
+		UiaRaiseNotificationEvent(
+			g_root, NotificationKind_ActionCompleted, NotificationProcessing_ImportantMostRecent, stop, activity
+		);
+		SysFreeString(activity);
+		SysFreeString(stop);
 		HANDLE worker = CreateThread(nullptr, 0, notify_without_window, nullptr, 0, nullptr);
 		if (worker) CloseHandle(worker);
 		return 0;
@@ -2117,6 +2161,41 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show) {
 """
 
 
+FOLDER_PICKER_C = r"""
+#define COBJMACROS
+#include <initguid.h>
+#include <windows.h>
+#include <shobjidl.h>
+#include <stdio.h>
+#include <wchar.h>
+
+int wmain(int argc, wchar_t **argv) {
+	IFileOpenDialog *dialog;
+	IShellItem *folder;
+	IShellItem *chosen;
+	wchar_t *path;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog,
+			(void **)&dialog)) ||
+		FAILED(SHCreateItemFromParsingName(argv[1], NULL, &IID_IShellItem, (void **)&folder))) {
+		return 1;
+	}
+	/* With "file" as the second argument the same dialog chooses a file instead of a folder. */
+	if (argc < 3 || wcscmp(argv[2], L"file") != 0) {
+		IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS);
+	}
+	IFileOpenDialog_SetTitle(dialog, L"Select Folder");
+	IFileOpenDialog_SetFolder(dialog, folder);
+	if (FAILED(IFileOpenDialog_Show(dialog, NULL)) || FAILED(IFileOpenDialog_GetResult(dialog, &chosen)) ||
+		FAILED(IShellItem_GetDisplayName(chosen, SIGDN_FILESYSPATH, &path))) {
+		return 1;
+	}
+	printf("%ls\n", path);
+	return 0;
+}
+"""
+
+
 def _compileFixture(
 	src: str,
 	outExe: Path,
@@ -2284,7 +2363,7 @@ class _WineTestHarness:
 			assert time.monotonic() < deadline, "Linda did not write wine-bridge.json"
 			time.sleep(0.05)
 
-	def spawnWine(self, exe: Path) -> subprocess.Popen[str]:
+	def spawnWine(self, exe: Path, *args: str) -> subprocess.Popen[str]:
 		env = {
 			**os.environ,
 			**WINE_ENV_DEFAULTS,
@@ -2292,7 +2371,7 @@ class _WineTestHarness:
 			"LINDA_WINE_BRIDGE_INFO": str(self.infoFile),
 		}
 		proc = subprocess.Popen(
-			["wine", str(exe)],
+			["wine", str(exe), *args],
 			env=env,
 			stdout=subprocess.PIPE,
 			stderr=subprocess.PIPE,
@@ -2385,6 +2464,310 @@ def test_setupDialogWithoutKeyboardFocus(wineRig: _WineTestHarness, tmp_path: Pa
 	children = wineRig.query("inspectChildren")["children"]
 	assert any(c["role"] == "PROGRESSBAR" and c["value"] == "35%" for c in children), children
 	assert any(c["role"] == "BUTTON" and c["name"] == "Install" for c in children), children
+	wineRig.finishClean()
+
+
+def test_repeatedFocusOfAGameIsSaidOnce(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""A game reports the focus of its window again and again; coming back from another window is news."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	assert game.stdout is not None
+	assert game.stdout.readline().strip() == "1"
+	mark = wineRig.desktop.mark()
+	for step in ("2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Second Window")
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
+	wineRig.finishClean()
+
+
+def test_replacedBridgeDoesNotSayTheFocusAgain(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""When a bridge ends and another takes its place, the window it finds had the focus already."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	bridge = wineRig.startBridge()
+	first = wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	time.sleep(0.5)
+	mark = wineRig.desktop.mark()
+	bridge.kill()
+	bridge.wait()
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Quiet Game" and f["sessionId"] != first["sessionId"])
+	assert game.stdout is not None
+	for step in ("1", "2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.desktop.expect("Second Window", since=mark, timeout=5.0)
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
+	wineRig.finishClean()
+
+
+def test_takeOverNeedsAConfirmedMatch(tmp_path: Path) -> None:
+	"""Two different same-named children of one window are not the same object: when a bridge is
+	replaced, the incoming child must not take over the earlier one and swallow its focus move.
+	The window itself, and a child confirmed by its place in the window, still take over."""
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from unittest import mock
+
+		import eventHandler  # noqa: F401  (imported first: NVDAObjects needs it initialized)
+		from NVDAObjects.Wine import WineObject
+		from linuxPlatform.wine import manager
+
+		def make(sessionId, objectId, **overrides):
+			obj = object.__new__(WineObject)
+			obj.sessionId = sessionId
+			obj.objectId = objectId
+			obj._snapshot = {
+				"id": objectId,
+				"hwnd": 100,
+				"winPid": 7,
+				"linuxPid": 8,
+				"exeName": "game.exe",
+				"role": "LISTITEM",
+				"name": "Entry",
+				"value": None,
+				"states": ["FOCUSED"],
+				"description": None,
+				"windowClassName": "SysListView32",
+				"controlId": 0,
+				"location": [10, 20, 100, 16],
+				"positionInfo": {"indexInGroup": 1, "similarItemsInGroup": 2},
+				"parentId": "w:100",
+			} | overrides
+			obj._applySnapshot = lambda snap: setattr(obj, "_snapshot", dict(snap))
+			return obj
+
+		outcomes = []
+		with (
+			mock.patch.object(manager, "isSessionClosed", side_effect=lambda sid: sid == 1),
+			mock.patch.object(manager, "registerLiveObject", lambda obj: None),
+		):
+			# Child 2 of the same window, same name, role, value and states, at the
+			# second position: not a confirmed match for child 1.
+			first = make(1, "m:1")
+			incoming = make(2, "m:9")._snapshot | {"sessionId": 2}
+			incoming["positionInfo"] = {"indexInGroup": 2, "similarItemsInGroup": 2}
+			incoming["location"] = [10, 36, 100, 16]
+			outcomes.append(manager._takeOver(first, incoming))
+			outcomes.append((first.sessionId, first.objectId))
+			# The same child reported by the new bridge: a confirmed match.
+			same = make(2, "m:9")._snapshot | {"sessionId": 2}
+			taken = manager._takeOver(first, same)
+			outcomes.append(taken is not None and taken["id"] == "m:9")
+			outcomes.append((first.sessionId, first.objectId))
+			# The window itself has no parent and no recorded place, and still takes
+			# over on the window match alone.
+			window = make(1, "w:100", role="WINDOW", parentId=None, location=None, positionInfo=None)
+			snap = make(2, "w:100", role="WINDOW", parentId=None, location=None, positionInfo=None)._snapshot
+			snap["sessionId"] = 2
+			outcomes.append(manager._takeOver(window, snap) is not None)
+		result = outcomes
+		""",
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value == [None, [1, "m:1"], True, [2, "m:9"], True]
+
+
+def test_geckoInstallerPresentsDialogTextAndButtons(wineRig: _WineTestHarness) -> None:
+	"""Wine puts the installer explanation and a link in one SysLink pane."""
+	wineRig.startBridge()
+	mark = wineRig.desktop.mark()
+	installer = wineRig.spawnWine(Path("control"), "appwiz.cpl,,install_gecko")
+	deadline = time.monotonic() + 30
+	while time.monotonic() < deadline:
+		focus = wineRig.query("inspectFocus")["focus"]
+		if focus["isWine"] and focus["role"] == "BUTTON" and focus["name"] == "Install":
+			break
+		if installer.poll() == 0:
+			pytest.skip("Wine did not need to ask for Gecko")
+		assert installer.poll() is None
+		time.sleep(0.1)
+	else:
+		raise AssertionError("The Gecko installer did not focus Install")
+	message = "Wine could not find a Gecko package"
+	assert message in (focus["fgDescription"] or "")
+	wineRig.desktop.expect("Install button Alt plus I", since=mark)
+	assert any(message in line for line in wineRig.desktop.spokenSince(mark))
+	mark = wineRig.desktop.mark()
+	wineRig.desktop.press("Tab")
+	wineRig.desktop.expect("Cancel button", since=mark)
+	wineRig.desktop.press("Escape")
+	wineRig.finishClean()
+
+
+@pytest.mark.parametrize("arch", ["x64", "x86"])
+def test_folderPicker(wineRig: _WineTestHarness, tmp_path: Path, arch: str) -> None:
+	"""Every tab stop of Wine's folder picker speaks, and so do the items of its list, tree and toolbar."""
+	folder = tmp_path / "library" / "music"
+	for name in ("Alpha", "Beta"):
+		(folder / name).mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", arch)
+	wineRig.startBridge()
+	wineRig.spawnWine(exe, "Z:" + str(folder).replace("/", "\\"))
+	desktop = wineRig.desktop
+
+	def heard(text: str, mark: int) -> None:
+		deadline = time.monotonic() + 5.0
+		while not any(text in line for line in desktop.spokenSince(mark)):
+			assert time.monotonic() < deadline, (text, desktop.spokenSince(mark))
+			time.sleep(0.1)
+
+	def pressAndExpect(key: str, role: str, name: str, spoken: str) -> None:
+		mark = desktop.mark()
+		desktop.press(key)
+		wineRig.waitUntilFocus(lambda f: f["role"] == role and (f["name"] or "").startswith(name))
+		heard(spoken, mark)
+
+	# It opens on an empty pane that says nothing
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:"
+	)
+	pressAndExpect("shift+Tab", "BUTTON", "Back", "Back")
+	pressAndExpect("Tab", "EDITABLETEXT", "File name:", "File name")
+	pressAndExpect("Tab", "BUTTON", "Open", "Open")
+	pressAndExpect("Tab", "BUTTON", "Cancel", "Cancel")
+	pressAndExpect("Tab", "TABLE", "", "table")
+	pressAndExpect("Down", "TABLEROW", "Alpha", "Alpha")
+	pressAndExpect("Down", "TABLEROW", "Beta", "Beta")
+	# The folder tree is not a tab stop of its own, and neither is the toolbar, whose icons have no name
+	pressAndExpect("Tab", "TREEVIEWITEM", "Favorites", "Favorites")
+	pressAndExpect("Tab", "BUTTON", "Back", "Back")
+	pressAndExpect("Right", "BUTTON", "Forward", "Forward")
+	pressAndExpect("Right", "BUTTON", "Up", "Up")
+	desktop.press("Return")
+	pressAndExpect("Tab", "EDITABLETEXT", "File name:", "File name")
+	pressAndExpect("Tab", "BUTTON", "Open", "Open")
+	pressAndExpect("Tab", "BUTTON", "Cancel", "Cancel")
+	pressAndExpect("Tab", "TABLE", "", "table")
+	pressAndExpect("Down", "TABLEROW", "music", "music")
+	pressAndExpect("Tab", "TREEVIEWITEM", "Favorites", "Favorites")
+	pressAndExpect("Down", "TREEVIEWITEM", "Desktop", "Desktop")
+	mark = desktop.mark()
+	desktop.press("Left")
+	heard("collapsed", mark)
+	# Back past the pane beside the tree, which would return the focus to it
+	desktop.press("shift+Tab")
+	wineRig.waitUntilFocus(lambda f: f["windowClassName"] == "SysListView32")
+	desktop.press("Escape")
+	wineRig.finishClean()
+
+
+@pytest.mark.parametrize(
+	("keys", "chosen"),
+	[
+		((), "music"),
+		# Alpha is selected and in the name, but the dialog has moved to another folder since
+		(("Tab", "Tab", "Tab", "Down", "Tab", "Tab", "Left", "Return"), "."),
+		# The same, on a way that passes through the name, whose text is still the dialog's
+		(("Tab", "Tab", "Tab", "Down", *("shift+Tab",) * 4, "Left", "Return"), "."),
+	],
+)
+def test_folderPickerChoosesTheFolderItShows(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+	keys: tuple[str, ...],
+	chosen: str,
+) -> None:
+	library = tmp_path / "library"
+	(library / "music" / "Alpha").mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(library / "music").replace("/", "\\"))
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:"
+	)
+	for key in keys:
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	# Not communicate(): the programs Wine starts in the background keep the pipe open
+	assert picker.stdout is not None
+	path = picker.stdout.readline().rstrip()
+	assert path == "Z:" + str((library / chosen).resolve()).replace("/", "\\")
+	wineRig.finishClean()
+
+
+def _pressUpInFileDialog(wineRig: _WineTestHarness) -> None:
+	"""From the File name field, go to the toolbar's Up button and press it twice."""
+	for key in ("shift+Tab", "Right", "Right", "Return", "Return"):
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+
+
+@pytest.mark.parametrize(
+	"before",
+	[
+		(),
+		# Alpha is selected, so the dialog fills in the very path that is then typed over it
+		("Tab", "Tab", "Tab", "Down", "shift+Tab", "shift+Tab", "shift+Tab", "ctrl+a"),
+	],
+)
+def test_folderPickerKeepsAPathTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+	before: tuple[str, ...],
+) -> None:
+	"""A folder path the user put in the name is still what Open chooses after moving Up: only
+	the stale path a list selection filled in may be cleared on a move."""
+	library = tmp_path / "library"
+	(library / "music" / "Alpha").mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(library / "music").replace("/", "\\"))
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(library / "music" / "Alpha").replace("/", "\\")
+	for key in before:
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
+	wineRig.finishClean()
+
+
+def test_fileDialogKeepsAFileNameTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+) -> None:
+	"""In the regular file dialog, a full file path the user entered survives moving Up, and
+	Open then chooses that file instead of leaving the dialog open."""
+	library = tmp_path / "library"
+	music = library / "music"
+	music.mkdir(parents=True)
+	(music / "note.txt").write_text("note", encoding="utf-8")
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(music).replace("/", "\\"), "file")
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(music / "note.txt").replace("/", "\\")
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
 	wineRig.finishClean()
 
 
@@ -2978,6 +3361,7 @@ def test_customUiaProviderAndEvents(
 	else:
 		raise AssertionError(f"Expected an Inventory updated notification, got {evs!r}")
 	notifEv = next(e for e in notif if e.get("liveText") == "Inventory updated")
+	assert any(e.get("liveText") == "" and e["notificationProcessing"] == 1 for e in notif), notif
 	assert notifEv["api"] == "uia"
 	assert notifEv["notificationKind"] == 4  # NotificationKind_Other
 	assert notifEv["notificationProcessing"] == 2  # NotificationProcessing_All
@@ -3704,14 +4088,24 @@ def test_notificationDeliveryChecksForegroundAndProcessing(tmp_path: Path) -> No
 		):
 			reading.isRunning.return_value = False
 			obj.event_UIA_notification(4, 1, "Background")
+			obj.event_UIA_notification(2, 1, "")
 			foreground.return_value = True
 			obj.event_UIA_notification(4, 3, " ")
+			obj.event_UIA_notification(2, 1, None)
+			obj.event_UIA_notification(2, 2, "")
 			present.assert_not_called()
 			cancel.assert_not_called()
+			for processing in (1, 3):
+				obj.event_UIA_notification(2, processing, "")
+				cancel.assert_called_once()
+				present.assert_not_called()
+				cancel.reset_mock()
 			obj.event_UIA_notification(4, 3, "Ready")
 			cancel.assert_called_once()
 			present.assert_called_once_with("Ready", speechPriority=None)
 			reading.isRunning.return_value = True
+			obj.event_UIA_notification(2, 1, "")
+			present.assert_called_once()
 			obj.event_UIA_notification(4, 1, "Turn left")
 			present.assert_called_with("Turn left", speechPriority=speech.priorities.Spri.NOW)
 			cancel.assert_called_once()

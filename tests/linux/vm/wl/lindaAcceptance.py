@@ -261,11 +261,10 @@ TYPED_WORD_LINE = "typed word: "
 #: A string item of a speak record, as Python's repr writes a str.
 _STRING_ITEM = re.compile(r"'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\"")
 #: The fault that the IO records above hold what was typed: typing echo speaks each typed character
-#: as a speak record of its own, and inputHook's _TypedKeyMask masks only inputCore's "Input:" records.
+#: as a speak record of its own, independently of the input handler.
 TYPED_IN_IO = (
 	"Linda's log at --debug-logging writes what was typed, in speech.speak's IO-level 'Speaking' records "
-	"(each typed character's echo) and speakTypedCharacters' 'typed word' records, which "
-	"inputHook._TypedKeyMask, masking only inputCore's 'Input:' records, does not cover"
+	"(each typed character's echo) and speakTypedCharacters' 'typed word' records."
 )
 
 

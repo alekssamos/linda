@@ -57,9 +57,7 @@ def test_nvdaChordReachesNVDAAlone(desktop: DesktopSession, tmp_path: Path, layo
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
 	log = launch.text("nvda.log")
-	assert f"Input: kb({keys.layout}):NVDA+t" in log
-	assert f"Input: kb({keys.layout}):(typing key)" in log
-	assert f"Input: kb({keys.layout}):a\n" not in log
+	assert "Input: kb" not in log
 
 
 @pytest.fixture
@@ -67,6 +65,59 @@ def keyboard() -> Iterator[Keyboard]:
 	board = Keyboard()
 	yield board
 	board.close()
+
+
+@pytest.mark.rigSession("x11")
+@pytest.mark.parametrize("layoutName", LAYOUTS)
+@pytest.mark.parametrize(
+	("nvdaFirst", "releaseGap", "holdBoth"),
+	[(False, 0.2, 0), (True, 0.2, 0), (True, 0, 0), (False, 4, 0), (False, 0.2, 1.2), (True, 1.2, 0)],
+	ids=["n-first", "nvda-first", "nvda-first-quick", "nvda-held", "chord-repeats", "n-repeats"],
+)
+def test_nvdaMenuWaitsForChord(
+	desktop: DesktopSession,
+	keyboard: Keyboard,
+	tmp_path: Path,
+	layoutName: str,
+	nvdaFirst: bool,
+	releaseGap: float,
+	holdBoth: float,
+):
+	keys = KeySession(desktop, tmp_path, layoutName)
+	menu = "Preferences sub Menu P 1 of 9"
+	first, last = (keys.nvda, "n") if nvdaFirst else ("n", keys.nvda)
+	previousText = ENTRY_TEXT
+	for text in ("a", "b"):
+		mark = desktop.mark()
+		keyboard.down(keys.nvda)
+		keyboard.down("n")
+		# The long joint hold lets N auto-repeat while the modifier is still down.
+		time.sleep(holdBoth)
+		keyboard.up(first)
+		# Let Linda try to open the menu while the last key still holds its keyboard grab.
+		time.sleep(releaseGap)
+		openedWhileHeld = menu in desktop.spokenSince(mark)
+		keyboard.up(last)
+		assert not openedWhileHeld
+		desktop.expect(menu, since=mark)
+		keyboard.press("Escape")
+		assert entryState()[0] == previousText
+		keyboard.press("control+a", text)
+		waitForEntry(text)
+		previousText = text
+		spoken = desktop.spokenSince(mark)
+		assert spoken.count(menu) == 1
+		assert "n" not in spoken
+	mark = desktop.mark()
+	keyboard.down(keys.nvda)
+	keyboard.down("control")
+	keyboard.down("g")
+	keyboard.up(keys.nvda)
+	keyboard.up("g")
+	keyboard.up("control")
+	desktop.expect("Linda Settings: General (normal configuration) dialog", since=mark)
+	keyboard.press("Escape")
+	keys.quit().assertClean(logNames=("nvda.log",))
 
 
 @pytest.mark.parametrize("layoutName", LAYOUTS)
@@ -103,7 +154,7 @@ def test_nvdaChordWithoutACommandReachesTheApplication(
 	assert entryState()[0].lower() == "zya"
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
-	assert f"Input: kb({keys.layout}):NVDA+z" in launch.text("nvda.log")
+	assert "Input: kb" not in launch.text("nvda.log")
 
 
 def passedTwice(keyboard: Keyboard, key: str) -> None:
@@ -415,7 +466,7 @@ def test_nvdaKeyReleasedWhileNVDAWasStoppedIsReleased(
 	assert "Fixture window" not in desktop.spokenSince(mark)
 	launch = keys.quit()
 	launch.assertClean(logNames=("nvda.log",))
-	assert f"Input: kb({keys.layout}):NVDA+t" not in launch.text("nvda.log")
+	assert "Input: kb" not in launch.text("nvda.log")
 
 
 #: A window with a text field that prints what the field holds each time it changes.
@@ -572,7 +623,9 @@ def test_inputHelpHoldsTheKeyboardFromTheNextKey(desktop: DesktopSession, keyboa
 	desktop.expect(on, "b", "input help off", since=mark)
 	keyboard.press("c")
 	waitForEntry("c")
-	keys.quit().assertClean(logNames=("nvda.log",))
+	launch = keys.quit()
+	launch.assertClean(logNames=("nvda.log",))
+	assert "Input help: gesture" not in launch.text("nvda.log")
 
 
 def test_keysTypedWhileNVDATakesTheKeyboardAreNotLeftForTheApplication(
@@ -634,7 +687,7 @@ def test_polishAltGrLettersAreTyping(desktop: DesktopSession, tmp_path: Path):
 		launch = keys.quit()
 		launch.assertClean(logNames=("nvda.log",))
 		log = launch.text("nvda.log")
-		assert log.count("Input: kb(desktop):(typing key)") >= 2
+		assert "Input: kb" not in log
 		assert "alt+a" not in log and "alt+l" not in log
 	finally:
 		subprocess.run(["setxkbmap", "us"], check=True)
@@ -642,7 +695,7 @@ def test_polishAltGrLettersAreTyping(desktop: DesktopSession, tmp_path: Path):
 
 def test_deadKeysAreTyping(desktop: DesktopSession, tmp_path: Path):
 	"""A dead key, as the apostrophe of us(intl), types nothing itself but puts its accent into the next
-	character, and is masked in the log as typing, as that character is."""
+	character. Neither should appear in the input log."""
 	subprocess.run(["setxkbmap", "us", "-variant", "intl"], check=True)
 	try:
 		keys = KeySession(desktop, tmp_path, "desktop")
@@ -651,11 +704,7 @@ def test_deadKeysAreTyping(desktop: DesktopSession, tmp_path: Path):
 		assert entryState()[0] == "éô"
 		launch = keys.quit()
 		launch.assertClean(logNames=("nvda.log",))
-		inputs = [line for line in launch.text("nvda.log").splitlines() if "Input: kb(" in line]
-		# Tab, which the session presses to reach the field, is a command and is named.
-		typed = [line for line in inputs if line.endswith("Input: kb(desktop):(typing key)")]
-		named = [line for line in inputs if line not in typed and not line.endswith(":tab")]
-		assert named == [] and len(typed) >= 4, inputs
+		assert "Input: kb" not in launch.text("nvda.log")
 	finally:
 		subprocess.run(["setxkbmap", "us"], check=True)
 
@@ -870,6 +919,43 @@ def reaches(key, timeout=3.0):
 		time.sleep(0.05)
 	return False
 """
+
+#: A list window with no _NET_WM_PID. Its X client still has a host PID. The second window
+#: advertises a different process, as in the other tests that model two programs on one client.
+MISSING_WINDOW_PID_CHILD = r"""
+import os
+
+def capture(mode, pid=None):
+	source.setCapture(mode, pid)
+	source._post(source._publishCapture)
+	assert source.awaitCommands(3)
+	return source.captureState
+
+first = makeWindow()
+first.delete_property(pidAtom)
+app.sync()
+state = capture("list", os.getpid())
+assert state.windowProcess is None
+assert state.clientProcess == os.getpid()
+
+second = makeWindow()
+assert not source.captureState.focused
+# Keyboard focus moved first. Stale list mode must not intercept the new application's input.
+state = capture("list", os.getpid())
+assert state.window == first.id and not state.focused
+capture("off")
+state = capture("browse", 1)
+result = [state.window == second.id, state.focused, state.mode]
+source.stop()
+"""
+
+
+def test_captureFollowsDocumentAfterWindowWithoutPid(tmp_path: Path):
+	with DesktopSession(tmp_path / "desktop", windowManager=False):
+		done = harness.runChild(tmp_path, SOURCE_CHILD + MISSING_WINDOW_PID_CHILD, timeout=30)
+	done.assertClean()
+	assert done.value == [True, True, "browse"]
+
 
 #: Put python-xlib's request number one ahead of the server's on this connection alone. The
 #: next property reply then fails the same sequence check as in issue 219.
@@ -1373,3 +1459,49 @@ def test_aBusyThreadKeepsItsWakePipe(tmp_path: Path):
 		"watcherWhileBusy": [True, True],
 		"sourceWhenDone": [False, False],
 	}, done.value
+
+
+#: The NVDA keys grabbed on a window that has just closed, then on one where another program has Insert.
+REFUSED_GRAB_CHILD = (
+	SOURCE_CHILD
+	+ r"""
+import threading
+
+from Xlib.ext import xinput
+
+warnings = []
+x11.log.warning = x11.log.debugWarning = lambda message, *args, **kwargs: warnings.append(message)
+# A key bound in every program is grabbed along with the NVDA keys.
+source._boundSet = {38: {0}}
+
+def grabOn(window):
+	warnings.clear()
+	done = threading.Event()
+	source._post(lambda: (source._grabKeys(window), done.set()))
+	assert done.wait(5)
+	return list(warnings)
+
+closed = makeWindow()
+closed.destroy()
+app.sync()
+result = {"closed": grabOn(closed)}
+held = root.create_window(0, 0, 50, 50, 0, app.screen().root_depth)
+app.xinput_query_version()
+for master in source._masterKeyboards:
+	held.xinput_grab_keycode(
+		master, X.CurrentTime, x11.INSERT_KEY + 8, xinput.GrabModeAsync, xinput.GrabModeAsync, False,
+		xinput.KeyPressMask, [x11.XI_ANY_MODIFIER],
+	)
+app.sync()
+result["held"] = grabOn(held)
+source.stop()
+"""
+)
+
+
+def test_aWindowThatClosedIsNotAnotherProgramHoldingTheKeys(tmp_path: Path):
+	"""A window that closes as the focus reaches it refuses the grabs of the NVDA keys, which is not
+	reported as another screen reader's doing; a key another program does hold still is."""
+	done = harness.runChild(tmp_path, REFUSED_GRAB_CHILD, prepare="config", timeout=60)
+	assert len(done.value["closed"]) == 1 and "may have closed" in done.value["closed"][0], done.value
+	assert len(done.value["held"]) == 1 and "the Insert key" in done.value["held"][0], done.value

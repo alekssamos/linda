@@ -20,6 +20,7 @@ writes the limitation down after "AT limitation".
 
 import json
 import shlex
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ground import KERNEL_ROUTE, USER, VIRTUAL_KEYBOARD, WINDOW_TITLE, Mark, keyEvents
@@ -492,9 +493,12 @@ def menu(ground: "Ground", keyboard: "FakeKeyboard", figures: dict) -> None:
 			reachRefused(ground, keyboard, MENU_TITLE)
 			return
 		waitHeard(ground, mark, f"{MENU_TITLE} dialog", "Preferences collapsed 1 of 9")
+		# The x86-64 package adds Wine prefix setup to the Tools submenu.
+		hasWine = (Path(ground.linda) / "lib/linda/wine/bin/linda_wine_bridge64.exe").is_file()
+		toolsCount = 7 if hasWine else 6
 		for key, text in (
 			("KEY_DOWN", "Tools collapsed 2 of 9"),
-			("KEY_RIGHT", "View log 1 of 6"),
+			("KEY_RIGHT", f"View log 1 of {toolsCount}"),
 			("KEY_LEFT", "Tools collapsed 2 of 9"),
 			("KEY_UP", "Preferences collapsed 1 of 9"),
 		):

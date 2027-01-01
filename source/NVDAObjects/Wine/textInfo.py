@@ -264,7 +264,7 @@ class WineOffsetsTextInfo(OffsetsTextInfo):
 		return (field, (start, end))
 
 	def activate(self) -> None:
-		if getattr(self.obj, "actionCount", 0) > 0:
+		if self.obj.actionCount > 0:
 			raise NotImplementedError
 		super().activate()
 
@@ -519,7 +519,7 @@ class WineUIATextInfo(textInfos.TextInfo):
 		return bm
 
 	def activate(self) -> None:
-		if getattr(self.obj, "actionCount", 0) > 0:
+		if self.obj.actionCount > 0:
 			raise NotImplementedError
 		super().activate()
 

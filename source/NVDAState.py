@@ -116,10 +116,10 @@ class _ReadPaths:
 		"""
 		Base directory for MathCAT assets (rules etc.).
 		"""
-		# Meson names a build directory's rules; an installation has them in its own tree.
+		# The MathCATForC runtime owns the matching Rules directory.
 		from linuxPlatform import installSettings
 
-		return installSettings.get("LINDA_MATHCAT_DIR") or os.path.join(globalVars.appDir, "mathcatAssets")
+		return installSettings.get("LINDA_MATHCAT_DIR") or "/usr/share/mathcat"
 
 
 WritePaths = _WritePaths()

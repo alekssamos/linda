@@ -937,6 +937,9 @@ FRAME_AND_FIELD = """
 
 
 	class Client:
+		def processID(self, node):
+			return 0
+
 		def parent(self, node):
 			return parents[node.key]
 

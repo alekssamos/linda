@@ -1,3 +1,4 @@
+option('keyd_only', type: 'boolean', value: false, description: 'Build only the standalone key capture helper')
 option('program', type: 'boolean', value: true,
   description: 'Install the program; false builds and installs only the three native libraries and the key capture helper')
 option('python', type: 'string', value: '',
@@ -10,8 +11,9 @@ option('prebuilt_helpers', type: 'string', value: '',
   description: 'Directory holding prebuilt linda-keyd; alone with -Dprogram=false installs only the helper; defaults to prebuilt_libraries when using prebuilt native artifacts')
 option('keyd_service', type: 'boolean', value: false,
   description: 'Install the system service that runs the key capture helper: its systemd unit, its system user, the module load of uinput and its polkit action')
-option('cargo_vendor_dir', type: 'string', value: '',
-  description: 'The crates engine/Cargo.lock names, as cargo vendor writes them; given, cargo builds offline')
+# Meson rejects existing build directories if a saved command-line option disappears.
+option('cargo_vendor_dir', type: 'string', value: '', deprecated: true,
+  description: 'Unused compatibility option for existing build directories')
 option('cldr_data', type: 'string', value: '',
   description: 'A checkout of nvaccess/nvda-cldr at the revision NVDA pins, on its main-out branch, which holds locale/LANG/cldr.dic; empty generates the dictionaries from cldr_annotations')
 option('cldr_annotations', type: 'string', value: '/usr/share/unicode/cldr/common',
@@ -20,10 +22,16 @@ option('louis_tables', type: 'string', value: '',
   description: 'The liblouis tables directory; empty takes the tables of the liblouis pkg-config finds')
 option('icu_lib_dir', type: 'string', value: '',
   description: 'The directory holding ICU\'s libicuuc.so.MAJOR; empty takes the library directory pkg-config gives for icu-uc')
+option('mathcat_library', type: 'string', value: '',
+  description: 'Absolute path to the MathCATForC 0.7.2 shared library; defaults to libdir/libmathcat_c.so.0.7.2')
+option('mathcat_data', type: 'string', value: '',
+  description: 'Absolute path to the matching MathCATForC data directory containing Rules; defaults to datadir/mathcat')
 option('espeak_library', type: 'string', value: '',
   description: 'The eSpeak NG library to load, by path; empty loads the system libespeak-ng.so.1 by its soname, which is unproven')
 option('espeak_data', type: 'string', value: '',
   description: 'The espeak-ng-data directory of that library; empty looks for the system library\'s own')
+option('tesseract', type: 'string', value: '',
+  description: 'The tesseract program OCR runs, by its path; empty uses the first one on PATH')
 option('openevv_driver', type: 'string', value: '',
   description: 'openevv\'s NVDA driver directory, as nix/openevv-driver.nix lays it out; empty leaves openevv out')
 option('prebuilt_docs', type: 'string', value: '',

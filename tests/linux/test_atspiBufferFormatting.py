@@ -25,11 +25,14 @@ import NVDAHelper  # noqa: F401
 import config
 import languageHandler
 import textInfos
+from controlTypes import OutputReason
+from controlTypes.formatFields import TextPosition
 from linuxPlatform.atspi.client import NodeGone
+from NVDAObjects.AtSpi.chromium import ChromiumRichTextEditor
 from NVDAObjects.AtSpi.textInfo import formatField
 from speech.commands import LangChangeCommand
 from speech.languageHandling import getSpeechSequenceWithLangs
-from virtualBuffers.atspi import AtSpiBufferTextInfo
+from virtualBuffers.atspi import AtSpiBuffer, AtSpiBufferTextInfo
 
 languageHandler.setLanguage("en")
 
@@ -46,6 +49,18 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		info._startOffset = start
 		info._endOffset = end
 		return info
+
+	def test_focusModeCachesTheEditorsContextAtTheBrowseCaret(self):
+		buffer = object.__new__(AtSpiBuffer)
+		editor = object.__new__(ChromiumRichTextEditor)
+		with patch("browseMode.speech.speakTextInfo") as speak:
+			for obj, end, expectedEnd in ((editor, 50000, 5), (editor, 3, 3), (object(), 50000, 50000)):
+				info = self._makeInfo(3, end)
+				# The first character takes two buffer offsets.
+				info._getCharacterOffsets = lambda offset: (offset, offset + 2)
+				buffer._cacheFocusSpeech(obj, info)
+				speak.assert_called_with(info, reason=OutputReason.ONLYCACHE)
+				self.assertEqual((info._startOffset, info._endOffset), (3, expectedEnd))
 
 	def test_singleCharacterInjectsFormatField(self):
 		info = self._makeInfo(0, 1)
@@ -218,6 +233,22 @@ class TestAtSpiBufferFormatting(unittest.TestCase):
 		):
 			self.assertEqual(info.getTextWithFields({"reportFontName": True}), ["H"])
 
+	def test_malformedNumbersDoNotInterruptReading(self):
+		for bad in ("²", "--2", "9" * 500, "9" * 5000):
+			with self.subTest(length=len(bad)):
+				field = formatField({"weight": bad, "size": bad, "rise": bad, "style": "italic"})
+				self.assertTrue(field["italic"])
+				self.assertFalse(field["bold"])
+				self.assertNotIn("font-size", field)
+				self.assertNotIn("text-position", field)
+		field = formatField({"weight": "700", "size": "12288", "rise": "-2"})
+		self.assertTrue(field["bold"])
+		self.assertEqual(field["font-size"], "12pt")
+		self.assertEqual(field["text-position"], TextPosition.SUBSCRIPT)
+		self.assertEqual(formatField({"rise": "0"})["text-position"], TextPosition.BASELINE)
+		self.assertEqual(formatField({"size": "11.5pt"})["font-size"], "11.5pt")
+		self.assertEqual(formatField({"font-size": "20px"})["font-size"], "20px")
+
 	def test_metaLanguageTagsAreIgnoredWithoutError(self):
 		self.assertNotIn("language", formatField({"language": "x-western"}, None))
 		self.assertEqual(formatField({"language": "fr-CA"}, None)["language"], "fr_CA")
@@ -263,7 +294,7 @@ result = res.testsRun
 def test_atspiBufferFormattingUnitTests(tmp_path: Path):
 	done = harness.runChild(tmp_path, UNIT_TESTS_CHILD, timeout=60)
 	done.assertClean()
-	assert done.value == 6
+	assert done.value == 8
 
 
 def _step(desktop: DesktopSession, chord: str, *expected: str, timeout: float = STEP_BOUND) -> int:
