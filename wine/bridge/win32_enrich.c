@@ -338,7 +338,7 @@ bool win32_is_known_control(HWND hwnd) {
 	}
 	char cls[BRIDGE_CLASS_MAX];
 	normalize_cls_w(hwnd, cls, sizeof(cls));
-	return is_known_cls_name(cls);
+	return is_known_cls_name(cls) || bridge_is_file_dialog_toolbar(hwnd);
 }
 
 static void set_parent_id_from_hwnd(HWND hwnd, bridge_snapshot_t *snap) {
@@ -1020,6 +1020,40 @@ static bool enrich_listview(HWND hwnd, LONG child_id, bridge_snapshot_t *snap) {
 	return true;
 }
 
+static bool enrich_file_dialog_toolbar(HWND hwnd, LONG child_id, bridge_snapshot_t *snap) {
+	static const wchar_t *const names[FILE_DIALOG_BUTTON_COUNT] = {L"Back", L"Forward", L"Up"};
+	if (child_id <= 0) {
+		snprintf(snap->role, sizeof(snap->role), "%s", "TOOLBAR");
+		return true;
+	}
+	if (child_id > FILE_DIALOG_BUTTON_COUNT) {
+		return false;
+	}
+	int idx = (int)(child_id - 1);
+	snprintf(snap->role, sizeof(snap->role), "%s", "BUTTON");
+	set_container_parent_id(hwnd, snap);
+	wcscpy(snap->name, names[idx]);
+	snap->has_name = true;
+	bridge_snapshot_add_state(snap, "FOCUSABLE");
+	LRESULT hot = -1;
+	send_msg_timeout(hwnd, TB_GETHOTITEM, 0, 0, &hot);
+	if (hot != idx) {
+		for (size_t i = 0; i < snap->state_count; ++i) {
+			if (strcmp(snap->states[i], "FOCUSED") == 0) {
+				snap->states[i] = snap->states[--snap->state_count];
+				break;
+			}
+		}
+	}
+	LRESULT size = 0;
+	if (send_msg_timeout(hwnd, TB_GETBUTTONSIZE, 0, 0, &size) && size) {
+		RECT rect = {idx * LOWORD(size), 0, (idx + 1) * LOWORD(size), HIWORD(size)};
+		set_client_rect(hwnd, &rect, snap);
+	}
+	bridge_snapshot_add_action(snap, "press");
+	return true;
+}
+
 static bool enrich_header(HWND hwnd, LONG child_id, bridge_snapshot_t *snap) {
 	LRESULT count = 0;
 	send_msg_timeout(hwnd, HDM_GETITEMCOUNT, 0, 0, &count);
@@ -1309,6 +1343,9 @@ bool win32_enrich_snapshot(HWND hwnd, LONG obj_id, LONG child_id, uint64_t htree
 	if (strcmp(cls, "SysListView32") == 0) {
 		return enrich_listview(hwnd, child_id, snap);
 	}
+	if (bridge_is_file_dialog_toolbar(hwnd)) {
+		return enrich_file_dialog_toolbar(hwnd, child_id, snap);
+	}
 	if (strcmp(cls, "SysHeader32") == 0) {
 		return enrich_header(hwnd, child_id, snap);
 	}
@@ -1423,6 +1460,8 @@ bool win32_navigate(const bridge_cached_obj_t *obj, const char *direction, bridg
 		LRESULT cnt = 0;
 		send_msg_timeout(hwnd, SB_GETPARTS, 0, 0, &cnt);
 		virtual_count = (LONG)cnt;
+	} else if (bridge_is_file_dialog_toolbar(hwnd)) {
+		virtual_count = FILE_DIALOG_BUTTON_COUNT;
 	}
 
 	if (virtual_count > 0) {
@@ -1507,6 +1546,10 @@ bool win32_do_action(const bridge_cached_obj_t *obj, int32_t action_index, const
 		int idx = (int)(obj->child_id - 1);
 		send_msg_timeout(hwnd, TCM_SETCURFOCUS, (WPARAM)idx, 0, NULL);
 		return send_msg_timeout(hwnd, TCM_SETCURSEL, (WPARAM)idx, 0, NULL);
+	}
+	if (bridge_is_file_dialog_toolbar(hwnd) && obj->child_id > 0) {
+		WPARAM command = (WPARAM)(FILE_DIALOG_BACK_COMMAND + obj->child_id - 1);
+		return PostMessageW(GetParent(hwnd), WM_COMMAND, command, (LPARAM)hwnd) != 0;
 	}
 	if (strcmp(cls, "SysTreeView32") == 0 && obj->htree_item != 0) {
 		return send_msg_timeout(hwnd, TVM_EXPAND, TVE_TOGGLE, (LPARAM)(uintptr_t)obj->htree_item, NULL);
@@ -1593,6 +1636,9 @@ bool win32_set_focus(const bridge_cached_obj_t *obj) {
 	} else {
 		SetFocus(hwnd);
 	}
+	if (bridge_is_file_dialog_toolbar(hwnd) && obj->child_id > 0) {
+		send_msg_timeout(hwnd, TB_SETHOTITEM, (WPARAM)(obj->child_id - 1), 0, NULL);
+	}
 	return true;
 }
 
@@ -1645,6 +1691,11 @@ bool win32_get_focused_in_hwnd(HWND hwnd, bridge_snapshot_t *out_snap) {
 		}
 		if (sel >= 0) {
 			return win32_enrich_snapshot(hwnd, OBJID_CLIENT, (LONG)sel + 1, 0, out_snap);
+		}
+	} else if (bridge_is_file_dialog_toolbar(hwnd)) {
+		LRESULT hot = -1;
+		if (send_msg_timeout(hwnd, TB_GETHOTITEM, 0, 0, &hot) && hot >= 0) {
+			return win32_enrich_snapshot(hwnd, OBJID_CLIENT, (LONG)hot + 1, 0, out_snap);
 		}
 	}
 	return win32_enrich_snapshot(hwnd, OBJID_CLIENT, 0, 0, out_snap);

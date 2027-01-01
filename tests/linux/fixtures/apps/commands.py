@@ -96,6 +96,7 @@ TEXT = {
 	"expanderChild": "Extra",
 	"disabled": "Disabled",
 	"blinker": "Blinker",
+	"switchLabel": "Wi-Fi:",
 	"contextItems": ("Cut", "Copy", "Paste"),
 	"toolbarBold": "Bold",
 	"toolbarItalic": "Italic",

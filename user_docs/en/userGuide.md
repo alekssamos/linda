@@ -994,6 +994,30 @@ Although a physical mouse or trackpad should be used to navigate with the mouse,
 
 <!-- KC:endInclude -->
 
+## Desktop Notification History {#DesktopNotificationHistory}
+
+On Linux, Linda can retain the most recent 100 accessible desktop notifications for later review.
+Notification history is stored in memory and is not retained when Linda closes.
+
+The notification history dialog allows you to review notifications, copy their text, clear the history, and activate actions that remain available.
+Some notification actions may expire or become unavailable after the notification changes or disappears.
+Linda checks that the selected action is still available before invoking it.
+
+KDE Plasma additionally supports native notification actions when the notification service makes them available.
+
+Notification history cannot be reviewed while the session is locked.
+
+<!-- KC:beginInclude -->
+
+| Name | Key | Description |
+|---|---|---|
+| Open notification history | NVDA+control+shift+n | Opens the desktop notification history dialog |
+| Previous notification | NVDA+alt+leftArrow | Reports an older desktop notification |
+| Next notification | NVDA+alt+rightArrow | Reports a newer desktop notification |
+| Latest notification | NVDA+alt+upArrow | Reports the latest desktop notification |
+
+<!-- KC:endInclude -->
+
 ## Browse Mode {#BrowseMode}
 
 Complex read-only documents such as web pages are browsed in NVDA using browse mode.

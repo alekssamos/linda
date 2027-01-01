@@ -53,6 +53,8 @@ class Keep(logging.Handler):
 		self.records.append((record.levelno, text))
 
 source = x11.X11KeySource()
+# As the route that stands between inputHook and this source has it.
+source.canSend = True
 source.start(lambda event: True)
 deadline = time.monotonic() + 20
 while source._translator is None and time.monotonic() < deadline:

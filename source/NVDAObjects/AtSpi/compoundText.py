@@ -1,3 +1,8 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2015-2026 NV Access Limited, Mozilla Corporation, Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
+
 """The text of a rich text editor in Firefox, read as one across the objects it is made of.
 
 Firefox exposes an editable element of a page, such as the prompt field of a chat site, as an object
@@ -23,7 +28,7 @@ from linuxPlatform.atspi.client import NodeGone, call
 from logHandler import log
 from textInfos import offsets
 
-from NVDAObjects import NVDAObjectTextInfo
+from NVDAObjects import NVDAObject, NVDAObjectTextInfo
 
 from .textInfo import AtspiTextInfo
 
@@ -185,7 +190,7 @@ class AtspiCompoundTextInfo(CompoundTextInfo):
 					tempTi,
 					position,
 				)
-		elif hasattr(position, "node"):
+		elif isinstance(position, NVDAObject):
 			try:
 				self._start, self._startObj = self._findContentDescendant(position, textInfos.POSITION_FIRST)
 				self._end, self._endObj = self._findContentDescendant(position, textInfos.POSITION_LAST)

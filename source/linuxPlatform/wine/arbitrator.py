@@ -103,26 +103,14 @@ def isXWaylandFrameHelperPid(pid: int | None) -> bool:
 def isXWaylandFrameNode(node: Any, pid: int | None = None) -> bool:
 	"""Whether AT-SPI *node* belongs to a compositor XWayland decoration frame helper (issue #108)."""
 	if node is not None:
-		path = getattr(node, "path", "")
-		if isinstance(path, str) and path.startswith(_XWAYLAND_FRAME_PATH_PREFIX):
+		from linuxPlatform.atspi import handler as atspiHandler
+
+		if node.path.startswith(_XWAYLAND_FRAME_PATH_PREFIX):
 			return True
-		try:
-			from linuxPlatform.atspi import handler as atspiHandler
-
-			busName = getattr(node, "busName", "")
-			if busName:
-				appName = atspiHandler._applicationNames.get(busName, "")
-				if appName.lower() in _XWAYLAND_FRAME_APP_NAMES:
-					return True
-		except Exception:  # noqa: BLE001, S110
-			pass
-	if pid is None and node is not None:
-		try:
-			from linuxPlatform.atspi import handler as atspiHandler
-
+		if atspiHandler._applicationNames.get(node.busName, "").lower() in _XWAYLAND_FRAME_APP_NAMES:
+			return True
+		if pid is None:
 			pid = atspiHandler.processIDOf(node)
-		except Exception:  # noqa: BLE001
-			pid = None
 	return isXWaylandFrameHelperPid(pid)
 
 
@@ -173,9 +161,7 @@ def unbridgedSetupDialog(pid: int | None, classes: tuple[str, ...]) -> str | Non
 
 def _getXDisplay(*, allowXWayland: bool = False) -> Any | None:
 	global _xDisplay
-	if displayServer.kind() != "x11" and not (
-		allowXWayland and displayServer.compositor() == "sway" and displayServer.xDisplayName()
-	):
+	if displayServer.kind() != "x11" and not (allowXWayland and displayServer.xDisplayName()):
 		return None
 	with _x11Lock:
 		if _xDisplay is not None:
@@ -270,6 +256,71 @@ def _x11ActiveWindowInfo() -> tuple[int | None, tuple[str, ...]] | None:
 			if not winId:
 				return 0, ()
 			return _x11WindowInfo(winId)
+		except Exception:  # noqa: BLE001
+			return None
+
+
+def _xwaylandFocusedWinePid() -> int | None:
+	"""Identify Wine through matching XWayland activation and keyboard focus."""
+	if not displayServer.isWayland() or not displayServer.xDisplayName():
+		return None
+
+	with _x11Lock:
+		d = _getXDisplay(allowXWayland=True)
+		if d is None:
+			return None
+		try:
+			from Xlib import X, Xatom
+
+			root = d.screen().root
+			activeAtom = d.intern_atom("_NET_ACTIVE_WINDOW")
+			active = root.get_full_property(activeAtom, Xatom.WINDOW)
+			if not active or not active.value:
+				return None
+
+			xid = int(active.value[0])
+			if xid in (0, root.id):
+				return None
+
+			window = d.create_resource_object("window", xid)
+			if window.get_attributes().map_state != X.IsViewable:
+				return None
+
+			focus = d.get_input_focus().focus
+			if isinstance(focus, int):
+				return None
+
+			focusId = focus.id
+
+			# The focused X window may be a child of the active window.
+			for _ in range(32):
+				if focus.id == xid:
+					break
+				if focus.id == root.id:
+					return None
+				focus = focus.query_tree().parent
+			else:
+				return None
+
+			pidAtom = d.intern_atom("_NET_WM_PID")
+			prop = window.get_full_property(pidAtom, Xatom.CARDINAL)
+			if not prop or not prop.value:
+				return None
+
+			pid = int(prop.value[0])
+			if not isWineLinuxPid(pid):
+				return None
+
+			# Make sure the active window did not change during the lookup.
+			active = root.get_full_property(activeAtom, Xatom.WINDOW)
+			if not active or not active.value or int(active.value[0]) != xid:
+				return None
+
+			currentFocus = d.get_input_focus().focus
+			if isinstance(currentFocus, int) or currentFocus.id != focusId:
+				return None
+
+			return pid
 		except Exception:  # noqa: BLE001
 			return None
 
@@ -381,21 +432,14 @@ def _atspiActiveOwnerPid() -> tuple[bool, int]:
 
 def _isOwnGuiAtspiObject(obj: Any) -> tuple[bool, bool]:
 	"""Return (is_own_gui_atspi, is_live)."""
-	if obj is None:
-		return False, False
-	try:
-		from NVDAObjects.AtSpi import AtSpi
+	from NVDAObjects.AtSpi import AtSpi
 
-		from linuxPlatform.atspi import handler as atspiHandler
-	except Exception:  # noqa: BLE001
+	from linuxPlatform.atspi import handler as atspiHandler
+
+	if not isinstance(obj, AtSpi) or obj.processID != os.getpid():
 		return False, False
-	if not isinstance(obj, AtSpi) or getattr(obj, "processID", None) != os.getpid():
-		return False, False
-	node = getattr(obj, "node", None)
-	if node is None:
-		return True, False
 	try:
-		states = atspiHandler.client().states(node)
+		states = atspiHandler.client().states(obj.node)
 		if "defunct" in states or "showing" not in states:
 			return True, False
 		return True, bool(states & {"focused", "selected", "active", "showing"})
@@ -475,6 +519,9 @@ def isWineForeground() -> bool:
 		# Generic Wayland compositor (e.g. Mutter/KWin): active native AT-SPI window wins over Wine,
 		# except compositor XWayland decoration frame helpers (mutter-x11-frames) which only wrap
 		# XWayland client windows (including Wine) and never own application focus (issue #108).
+		# Verified XWayland focus overrides stale native AT-SPI ownership.
+		if _xwaylandFocusedWinePid() is not None:
+			return True
 		hasWin, pid, winNode = _atspiActiveOwner()
 		if (
 			hasWin
@@ -898,8 +945,6 @@ def _onGamescopeFocusPid(pid: int, winId: int) -> None:
 		from ..atspi import handler as atspiHandler
 
 		client = atspiHandler.client()
-		if client is None:
-			return
 		for app in atspiHandler.applications():
 			try:
 				if atspiHandler.processIDOf(app) != pid:

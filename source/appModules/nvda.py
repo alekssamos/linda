@@ -160,8 +160,10 @@ class NvdaGtkWxList(NVDAObject):
 def _wxListRowOf(item: NVDAObject) -> int:
 	"""Which item of its wx list control the row object item now holds, as wxGTK says; -1 when it
 	does not say."""
-	position = getattr(item, "atspiAttributes", {}).get("posinset", "")
-	return int(position) - 1 if position.isdigit() else -1
+	try:
+		return int(item.atspiAttributes["posinset"]) - 1
+	except (KeyError, ValueError):
+		return -1
 
 
 class NvdaGtkWxListItem(NVDAObject):

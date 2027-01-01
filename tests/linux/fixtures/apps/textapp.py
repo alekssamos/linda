@@ -34,11 +34,12 @@ RICH_RUNS = (
 )
 
 
-def gtk3():
+def gtk3(*, delayed=False):
 	import gi
 
 	gi.require_version("Gtk", "3.0")
-	from gi.repository import Gtk, Pango
+	gi.require_version("Gdk", "3.0")
+	from gi.repository import Gdk, GLib, Gtk, Pango
 
 	win = Gtk.Window(title="TextFixture")
 	win.set_default_size(260, 400)
@@ -51,6 +52,18 @@ def gtk3():
 
 	entry = named(Gtk.Entry(), "entry")
 	entry.set_text(TEXTS["entry"])
+	if delayed:
+		# Keep answering AT-SPI while the application has yet to act on the arrow.
+		def deferArrow(widget, event):
+			if event.keyval not in (Gdk.KEY_Left, Gdk.KEY_Right):
+				return False
+			step = -1 if event.keyval == Gdk.KEY_Left else 1
+			GLib.timeout_add(
+				135, lambda: widget.emit("move-cursor", Gtk.MovementStep.VISUAL_POSITIONS, step, False)
+			)
+			return True
+
+		entry.connect("key-press-event", deferArrow)
 	box.pack_start(entry, False, False, 0)
 	tv = named(Gtk.TextView(), "multi")
 	tv.set_wrap_mode(Gtk.WrapMode.WORD)
@@ -197,8 +210,8 @@ def qt(version):
 
 if __name__ == "__main__":
 	kind = sys.argv[1]
-	if kind == "gtk3":
-		gtk3()
+	if kind in ("gtk3", "gtk3Delayed"):
+		gtk3(delayed=kind == "gtk3Delayed")
 	elif kind == "gtk4":
 		gtk4()
 	elif kind in ("qt5", "qt6"):

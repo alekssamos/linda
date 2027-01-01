@@ -81,6 +81,11 @@ bool busy(const Objects& objects, const string& path) {
 	return root && hasState(root->states, mirror::STATE_BUSY);
 }
 
+bool defunct(const Objects& objects, const string& path) {
+	auto* root = lookup(objects, path);
+	return root && hasState(root->states, mirror::STATE_DEFUNCT);
+}
+
 void applyMarks(Objects& objects, const vector<Mark>& marks) {
 	for (auto& m : marks) {
 		if (auto* o = lookup(objects, m.path)) {
@@ -169,6 +174,10 @@ Task<bool> Engine::renderDoc(Doc& d, const Request& request, Json& info, bool& s
 			co_await fallback(d, *app, client, why);
 			continue;
 		}
+		// A closed document renders as an empty stream, which is not a buffer.
+		// Firefox still answers calls on a closed page's root, so a walk that
+		// found no gone object must also check the root for STATE_DEFUNCT.
+		if (!sent && (!walk.gone.empty() || defunct(walk.objects, d.root))) throw std::runtime_error("gone");
 		if (app->gecko() && !app->actionsPrimed && walk.firstLink) {
 			auto& link = *walk.firstLink;
 			if (walk.objects.at(link).nActions > 0)

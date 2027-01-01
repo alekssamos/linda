@@ -1,4 +1,11 @@
 /*
+A part of NonVisual Desktop Access (NVDA)
+Copyright (C) 2006-2026 NV Access Limited, Leonard de Ruijter, Ethin Probst, Linda contributors
+This file may be used under the terms of the GNU Lesser General Public License, version 2.1.
+For more details see: https://www.gnu.org/licenses/lgpl-2.1.html
+*/
+
+/*
  * NVDA Controller v1-v3 RPC interface definition for widl 11.0 server stubs.
  * Interface UUIDs, versions, and method opnums match upstream NVDA
  * (nvdaHelper/interfaces/nvdaController/nvdaController.idl).

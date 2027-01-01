@@ -9,13 +9,15 @@ import harness
 
 SETUP = """
 # NVDAObjects needs api imported first, as NVDA imports it, or the two import each other half made.
-import api  # noqa: F401
+import api
 import types
 from NVDAObjects.AtSpi import typeAhead
 
 #: What time.monotonic() says in typeAhead: when NVDA comes to a key, not when it went down.
 clock = [0.0]
 typeAhead.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+# There is no wx application here to have events waiting.
+api.processPendingEvents = lambda processEventQueue=True: None
 
 
 class Client:

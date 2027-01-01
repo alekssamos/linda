@@ -69,26 +69,18 @@ def runAfterSyncSsml(callback: Callable[[], None]) -> bool:
 
 
 def _isSleepFull() -> bool:
-	try:
-		import api
-		import baseObject
+	import api
 
+	try:
 		focus = api.getFocusObject()
-		if focus is None:
-			return False
-		sleepFull = getattr(focus, "SLEEP_FULL", baseObject.ScriptableObject.SLEEP_FULL)
-		return getattr(focus, "sleepMode", None) == sleepFull
+		return focus.sleepMode == focus.SLEEP_FULL
 	except Exception:  # noqa: BLE001
 		return False
 
 
 def _speechWillSkipForMode(speechMod: Any) -> bool:
 	"""Return True if speech.speak() will return early without invoking SpeechManager."""
-	try:
-		state = speechMod.getState()
-	except Exception:  # noqa: BLE001
-		return False
-	mode = getattr(state, "speechMode", None)
+	mode = speechMod.getState().speechMode
 	if mode in (speechMod.SpeechMode.off, speechMod.SpeechMode.beeps):
 		return True
 	if mode == speechMod.SpeechMode.onDemand:
@@ -113,22 +105,11 @@ def _speechWillSkipForMode(speechMod: Any) -> bool:
 
 def _synthSupportsCompletion(synthDriverHandlerMod: Any) -> tuple[bool, bool]:
 	"""Return ``(supportsCompletion, supportsIndexReached)`` for the active synth."""
-	getSynth = getattr(synthDriverHandlerMod, "getSynth", None)
-	if getSynth is None:
-		return (True, False)
-	try:
-		synth = getSynth()
-	except Exception:  # noqa: BLE001
-		return (False, False)
+	synth = synthDriverHandlerMod.getSynth()
 	if synth is None:
 		return (False, False)
-	notifs = getattr(synth, "supportedNotifications", None)
-	if notifs is None:
-		return (False, False)
-	doneNotif = getattr(synthDriverHandlerMod, "synthDoneSpeaking", None)
-	idxNotif = getattr(synthDriverHandlerMod, "synthIndexReached", None)
-	hasDone = doneNotif is not None and doneNotif in notifs
-	hasIdx = idxNotif is not None and idxNotif in notifs
+	hasDone = synthDriverHandlerMod.synthDoneSpeaking in synth.supportedNotifications
+	hasIdx = synthDriverHandlerMod.synthIndexReached in synth.supportedNotifications
 	return (hasDone or hasIdx, hasIdx)
 
 
@@ -179,11 +160,10 @@ def _handleSpeakText(
 				return
 		import synthDriverHandler
 
-		try:
-			speechMode = getattr(speech.getState(), "speechMode", None)
-		except Exception:  # noqa: BLE001
-			speechMode = None
-		if speechMode == speech.SpeechMode.beeps or _synthSupportsCompletion(synthDriverHandler)[0]:
+		if (
+			speech.getState().speechMode == speech.SpeechMode.beeps
+			or _synthSupportsCompletion(synthDriverHandler)[0]
+		):
 			speech.speakText(text)
 
 	queueHandler.queueFunction(queueHandler.eventQueue, runSpeakText)
@@ -233,8 +213,8 @@ def _handleBrailleMessage(
 		import braille
 		import queueHandler
 
-		if braille.handler is not None:
-			queueHandler.queueFunction(queueHandler.eventQueue, braille.handler.message, text)
+		# Looked up on the main thread, as resetting the configuration there leaves none meanwhile.
+		queueHandler.queueFunction(queueHandler.eventQueue, lambda: braille.handler.message(text))
 	respond(True, {"status": _ERROR_SUCCESS}, 0, "")
 
 
@@ -249,11 +229,7 @@ def _handleIsSpeaking(
 		return
 	import speech
 
-	try:
-		speaking = bool(speech.isSpeaking())
-	except Exception:  # noqa: BLE001
-		speaking = False
-	respond(True, {"isSpeaking": speaking, "status": _ERROR_SUCCESS}, 0, "")
+	respond(True, {"isSpeaking": speech.isSpeaking(), "status": _ERROR_SUCCESS}, 0, "")
 
 
 def _handleGetProcessId(
@@ -298,8 +274,7 @@ def _finishDoneOnlyUtterance(doneSynth: Any) -> None:
 	import speech
 	import synthDriverHandler
 
-	getSynth = getattr(synthDriverHandler, "getSynth", None)
-	if getSynth is not None and doneSynth is not None and getSynth() is not doneSynth:
+	if doneSynth is not None and synthDriverHandler.getSynth() is not doneSynth:
 		return
 	supportsCompletion, supportsIndex = _synthSupportsCompletion(synthDriverHandler)
 	if not supportsCompletion or supportsIndex:
@@ -308,41 +283,19 @@ def _finishDoneOnlyUtterance(doneSynth: Any) -> None:
 		activeCmds = dict(_activeDoneOnlyCmds)
 	if not activeCmds:
 		return
-	mgr = getattr(speech, "_manager", None)
-	indexesSpeaking = getattr(mgr, "_indexesSpeaking", None)
-	indexesToCallbacks = getattr(mgr, "_indexesToCallbacks", None)
-	handleIndex = getattr(mgr, "_handleIndex", None)
-	if isinstance(indexesSpeaking, list) and isinstance(indexesToCallbacks, dict) and callable(handleIndex):
-		matching = [idx for idx in indexesSpeaking if indexesToCallbacks.get(idx) in activeCmds]
-		if matching:
-			handleIndex(matching[-1])
-		elif indexesSpeaking:
-			handleIndex(indexesSpeaking[-1])
-		return
-	for signalFn in activeCmds.values():
-		signalFn()
-
-
-def _getPreSpeechCanceledAction(speechMod: Any) -> Any:
-	try:
-		from speech.extensions import pre_speechCanceled
-
-		return pre_speechCanceled
-	except Exception:  # noqa: BLE001
-		return getattr(speechMod, "pre_speechCanceled", None)
+	mgr = speech._manager
+	matching = [idx for idx in mgr._indexesSpeaking if mgr._indexesToCallbacks.get(idx) in activeCmds]
+	if matching:
+		mgr._handleIndex(matching[-1])
+	elif mgr._indexesSpeaking:
+		mgr._handleIndex(mgr._indexesSpeaking[-1])
 
 
 def _isSpeakPauseCancel(speechMod: Any) -> bool:
 	"""Return True when ``cancelSpeech()`` was called directly by ``speech.speak()`` to clear pause."""
-	try:
-		getframe = sys._getframe
-	except AttributeError:
-		return False
 	cancelCodes: set[Any] = set()
 	speakCodes: set[Any] = set()
-	for mod in (speechMod, sys.modules.get("speech.speech")):
-		if mod is None:
-			continue
+	for mod in (speechMod, sys.modules["speech.speech"]):
 		for attrName, codeSet in (("cancelSpeech", cancelCodes), ("speak", speakCodes)):
 			fn = getattr(mod, attrName, None)
 			while fn is not None:
@@ -352,7 +305,7 @@ def _isSpeakPauseCancel(speechMod: Any) -> bool:
 				fn = getattr(fn, "__wrapped__", None)
 	if not cancelCodes or not speakCodes:
 		return False
-	frame = getframe(1)
+	frame = sys._getframe(1)
 	while frame is not None:
 		if frame.f_code in cancelCodes:
 			caller = frame.f_back
@@ -366,13 +319,9 @@ def _isSpeakPauseCancel(speechMod: Any) -> bool:
 def _cleanupAbortedSpeechManager() -> None:
 	import speech
 	import synthDriverHandler
+	from speech.commands import EndUtteranceCommand, IndexCommand
 
-	getSynth = getattr(synthDriverHandler, "getSynth", None)
-	try:
-		currentSynth = getSynth() if getSynth is not None else None
-	except Exception:  # noqa: BLE001
-		currentSynth = None
-
+	currentSynth = synthDriverHandler.getSynth()
 	toAbort: list[Any] = []
 	abortedSets: list[set[int]] = []
 	with _lock:
@@ -381,9 +330,7 @@ def _cleanupAbortedSpeechManager() -> None:
 			if speakingSynth is not None and speakingSynth is not currentSynth and not cs["aborted"]:
 				cs["aborted"] = True
 				abortedSets.append(set(cs["ourAllIndexes"]))
-				abortFn = cs.get("abort")
-				if abortFn is not None:
-					toAbort.append(abortFn)
+				toAbort.append(cs["abort"])
 		if _pendingAbortedIndexSets:
 			abortedSets.extend(_pendingAbortedIndexSets)
 			_pendingAbortedIndexSets.clear()
@@ -397,76 +344,41 @@ def _cleanupAbortedSpeechManager() -> None:
 	if not allAbortedIndexes:
 		return
 
-	mgr = getattr(speech, "_manager", None)
-	if mgr is None:
-		return
-	indexesSpeaking = getattr(mgr, "_indexesSpeaking", None)
-	indexesToCallbacks = getattr(mgr, "_indexesToCallbacks", None)
-	removeCompleted = getattr(mgr, "_removeCompletedFromQueue", None)
-	pushNext = getattr(mgr, "_pushNextSpeech", None)
-	if not (
-		isinstance(indexesSpeaking, list)
-		and isinstance(indexesToCallbacks, dict)
-		and callable(removeCompleted)
-		and callable(pushNext)
-	):
-		return
+	mgr = speech._manager
+	ourSpeaking = [idx for idx in mgr._indexesSpeaking if idx in allAbortedIndexes]
+	for idx in ourSpeaking:
+		mgr._indexesSpeaking.remove(idx)
+		mgr._removeCompletedFromQueue(idx)
 
-	ourSpeaking = [idx for idx in list(indexesSpeaking) if idx in allAbortedIndexes]
-	if ourSpeaking:
-		for idx in ourSpeaking:
-			try:
-				indexesSpeaking.remove(idx)
-			except ValueError:
-				pass
-			indexesToCallbacks.pop(idx, None)
-			removeCompleted(idx)
-
-	priQueues = getattr(mgr, "_priQueues", None)
-	if isinstance(priQueues, dict):
-		from speech.commands import EndUtteranceCommand, IndexCommand
-
-		for priQ in list(priQueues.values()):
-			pending = getattr(priQ, "pendingSequences", None)
-			if not isinstance(pending, list) or not pending:
-				continue
-			filtered: list[Any] = []
-			skipEndUtterance = False
-			for seq in pending:
-				if (
-					skipEndUtterance
-					and isinstance(seq, list)
-					and seq
-					and isinstance(seq[0], EndUtteranceCommand)
-				):
-					skipEndUtterance = False
-					continue
+	for priQ in mgr._priQueues.values():
+		filtered: list[Any] = []
+		skipEndUtterance = False
+		for seq in priQ.pendingSequences:
+			if skipEndUtterance and isinstance(seq[0], EndUtteranceCommand):
 				skipEndUtterance = False
-				lastCmd = seq[-1] if isinstance(seq, list) and seq else None
-				if isinstance(lastCmd, IndexCommand) and lastCmd.index in allAbortedIndexes:
-					skipEndUtterance = True
-					continue
-				filtered.append(seq)
-			if len(filtered) != len(pending):
-				priQ.pendingSequences[:] = filtered
+				continue
+			skipEndUtterance = False
+			if isinstance(seq[-1], IndexCommand) and seq[-1].index in allAbortedIndexes:
+				skipEndUtterance = True
+				continue
+			filtered.append(seq)
+		priQ.pendingSequences[:] = filtered
 
 	for idx in allAbortedIndexes:
-		indexesToCallbacks.pop(idx, None)
+		mgr._indexesToCallbacks.pop(idx, None)
 
-	curPriQ = getattr(mgr, "_curPriQueue", None)
-	if curPriQ is not None and not getattr(curPriQ, "pendingSequences", None):
+	if mgr._curPriQueue is not None and not mgr._curPriQueue.pendingSequences:
 		mgr._curPriQueue = None
 
-	if not indexesSpeaking and _synthSupportsCompletion(synthDriverHandler)[0]:
-		pushNext(False)
+	if not mgr._indexesSpeaking and _synthSupportsCompletion(synthDriverHandler)[0]:
+		mgr._pushNextSpeech(False)
 
 
 def _onDoneOnlySynthSpeaking(synth: Any = None) -> None:
 	import queueHandler
 	import synthDriverHandler
 
-	getSynth = getattr(synthDriverHandler, "getSynth", None)
-	if synth is not None and getSynth is not None and synth is not getSynth():
+	if synth is not None and synth is not synthDriverHandler.getSynth():
 		return
 	try:
 		queueHandler.queueFunction(queueHandler.eventQueue, _finishDoneOnlyUtterance, synth)
@@ -483,14 +395,13 @@ def _drainSyncSsmlMarks(
 	markQueue: queue.SimpleQueue[str | bool | None],
 	callId: Any,
 	onSpeechCanceled: Any,
-	preSpeechCanceled: Any,
 	onSynthChanged: Any,
 	doneCmd: Any,
 	checkMidFlightSynth: Any,
 	callStateId: int,
 ) -> None:
-	import speech
 	import synthDriverHandler
+	from speech.extensions import pre_speechCanceled, speechCanceled
 
 	status = _ERROR_SUCCESS
 	try:
@@ -514,12 +425,9 @@ def _drainSyncSsmlMarks(
 					{"callId": callId, "name": item},
 				)
 	finally:
-		speech.speechCanceled.unregister(onSpeechCanceled)
-		if preSpeechCanceled is not None and preSpeechCanceled is not speech.speechCanceled:
-			preSpeechCanceled.unregister(onSpeechCanceled)
-		synthChanged = getattr(synthDriverHandler, "synthChanged", None)
-		if synthChanged is not None:
-			synthChanged.unregister(onSynthChanged)
+		speechCanceled.unregister(onSpeechCanceled)
+		pre_speechCanceled.unregister(onSpeechCanceled)
+		synthDriverHandler.synthChanged.unregister(onSynthChanged)
 		with _lock:
 			_activeDoneOnlyCmds.pop(doneCmd, None)
 			if not _activeDoneOnlyCmds:
@@ -594,11 +502,10 @@ def _handleSpeakSsml(
 						return
 				import synthDriverHandler
 
-				try:
-					speechMode = getattr(speech.getState(), "speechMode", None)
-				except Exception:  # noqa: BLE001
-					speechMode = None
-				if speechMode == speech.SpeechMode.beeps or _synthSupportsCompletion(synthDriverHandler)[0]:
+				if (
+					speech.getState().speechMode == speech.SpeechMode.beeps
+					or _synthSupportsCompletion(synthDriverHandler)[0]
+				):
 					speech.speak(
 						speechSequence=sequence,
 						symbolLevel=symbolLevel,
@@ -611,11 +518,11 @@ def _handleSpeakSsml(
 
 	import synthDriverHandler
 	from speech.commands import CallbackCommand
+	from speech.extensions import pre_speechCanceled, speechCanceled
 
 	markQueue: queue.SimpleQueue[str | bool | None] = queue.SimpleQueue()
 	doneOnce = threading.Event()
 	canceledEvent = threading.Event()
-	ourCallbacks: set[Any] = set()
 	ourAllIndexes: set[int] = set()
 	callState: dict[str, Any] = {
 		"speakingSynth": None,
@@ -655,8 +562,7 @@ def _handleSpeakSsml(
 			speakingSynth = callState["speakingSynth"]
 		if speakingSynth is None or doneOnce.is_set():
 			return
-		getSynth = getattr(synthDriverHandler, "getSynth", None)
-		if getSynth is not None and getSynth() is not speakingSynth:
+		if synthDriverHandler.getSynth() is not speakingSynth:
 			abortForSynthChange()
 
 	def onSynthChanged(synth: Any = None, **_kwargs: Any) -> None:
@@ -696,11 +602,7 @@ def _handleSpeakSsml(
 
 	doneCmd = CallbackCommand(signalDone)
 	sequence.append(doneCmd)
-	for item in sequence:
-		if isinstance(item, CallbackCommand) or hasattr(item, "run"):
-			ourCallbacks.add(item)
-
-	preSpeechCanceled = _getPreSpeechCanceledAction(speech)
+	ourCallbacks = {item for item in sequence if isinstance(item, CallbackCommand)}
 	callGen = 0
 
 	def runSpeak() -> None:
@@ -710,11 +612,7 @@ def _handleSpeakSsml(
 			with _lock:
 				if _terminated.is_set() or callGen != _lifecycleGen:
 					return
-			try:
-				speechMode = getattr(speech.getState(), "speechMode", None)
-			except Exception:  # noqa: BLE001
-				speechMode = None
-			if speechMode == speech.SpeechMode.beeps:
+			if speech.getState().speechMode == speech.SpeechMode.beeps:
 				speech.speak(
 					speechSequence=sequence,
 					symbolLevel=symbolLevel,
@@ -731,8 +629,7 @@ def _handleSpeakSsml(
 				# IndexCommands to SpeechManager._indexesSpeaking that never complete.
 				signalDone()
 				return
-			getSynth = getattr(synthDriverHandler, "getSynth", None)
-			currentSynth = getSynth() if getSynth is not None else None
+			currentSynth = synthDriverHandler.getSynth()
 			with _lock:
 				if _terminated.is_set() or callGen != _lifecycleGen or canceledEvent.is_set():
 					return
@@ -751,22 +648,17 @@ def _handleSpeakSsml(
 			finally:
 				callState["inOwnSpeak"] = False
 				callState["speakThreadId"] = None
-			mgr = getattr(speech, "_manager", None)
-			if mgr is not None:
-				indexesToCallbacks = getattr(mgr, "_indexesToCallbacks", None)
-				if isinstance(indexesToCallbacks, dict):
-					matched = {idx for idx, cmd in list(indexesToCallbacks.items()) if cmd in ourCallbacks}
-					if doneCmd not in indexesToCallbacks.values():
-						signalDone()
-						return
-					ourAllIndexes.update(matched)
-			if currentSynth is not None:
-				with _lock:
-					if _terminated.is_set() or callGen != _lifecycleGen or canceledEvent.is_set():
-						return
-					callState["speakingSynth"] = currentSynth
-				if getSynth is not None and getSynth() is not currentSynth:
-					abortForSynthChange()
+			indexesToCallbacks = speech._manager._indexesToCallbacks
+			if doneCmd not in indexesToCallbacks.values():
+				signalDone()
+				return
+			ourAllIndexes.update({idx for idx, cmd in indexesToCallbacks.items() if cmd in ourCallbacks})
+			with _lock:
+				if _terminated.is_set() or callGen != _lifecycleGen or canceledEvent.is_set():
+					return
+				callState["speakingSynth"] = currentSynth
+			if synthDriverHandler.getSynth() is not currentSynth:
+				abortForSynthChange()
 		except Exception as exc:  # noqa: BLE001
 			log.debugWarning(f"Wine controller speakSsml runSpeak failed: {exc}")
 			signalDone()
@@ -779,7 +671,6 @@ def _handleSpeakSsml(
 			markQueue,
 			callId,
 			onSpeechCanceled,
-			preSpeechCanceled,
 			onSynthChanged,
 			doneCmd,
 			checkMidFlightSynth,
@@ -788,19 +679,14 @@ def _handleSpeakSsml(
 		name=f"lindaWineController.ssml.{session.sessionId}",
 		daemon=True,
 	)
-	speech.speechCanceled.register(onSpeechCanceled)
-	if preSpeechCanceled is not None and preSpeechCanceled is not speech.speechCanceled:
-		preSpeechCanceled.register(onSpeechCanceled)
-	synthChanged = getattr(synthDriverHandler, "synthChanged", None)
-	if synthChanged is not None:
-		synthChanged.register(onSynthChanged)
+	speechCanceled.register(onSpeechCanceled)
+	pre_speechCanceled.register(onSpeechCanceled)
+	synthDriverHandler.synthChanged.register(onSynthChanged)
 	with _lock:
 		if _terminated.is_set():
-			speech.speechCanceled.unregister(onSpeechCanceled)
-			if preSpeechCanceled is not None and preSpeechCanceled is not speech.speechCanceled:
-				preSpeechCanceled.unregister(onSpeechCanceled)
-			if synthChanged is not None:
-				synthChanged.unregister(onSynthChanged)
+			speechCanceled.unregister(onSpeechCanceled)
+			pre_speechCanceled.unregister(onSpeechCanceled)
+			synthDriverHandler.synthChanged.unregister(onSynthChanged)
 			_respondDisconnected(respond)
 			return
 		callGen = _lifecycleGen
@@ -884,9 +770,9 @@ def terminate() -> None:
 		_activeDoneOnlyCmds.clear()
 		_postSyncCallbacks.clear()
 		if hadDoneOnly:
-			synthDriverHandlerMod = sys.modules.get("synthDriverHandler")
-			if synthDriverHandlerMod is not None:
-				synthDriverHandlerMod.synthDoneSpeaking.unregister(_onDoneOnlySynthSpeaking)
+			import synthDriverHandler
+
+			synthDriverHandler.synthDoneSpeaking.unregister(_onDoneOnlySynthSpeaking)
 
 	if wasInitialized:
 		if bound is not None:

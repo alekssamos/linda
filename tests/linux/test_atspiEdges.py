@@ -946,3 +946,96 @@ def test_webkitFollowsACaretWithoutAnEventOnlyInTheFocusedEditor(tmp_path: Path)
 	queued, probes = done.value
 	assert queued == [["gainFocus", "/paragraph/401"]]
 	assert len(probes) <= 3
+
+
+LATE_CHARACTER_CHILD = """
+	from types import SimpleNamespace
+
+	import api
+	import core
+	import eventHandler
+	from linuxPlatform import inputHook
+	from NVDAObjects.AtSpi import CharacterMovement
+
+	class Base:
+		def event_caret(self):
+			pass
+
+		def event_loseFocus(self):
+			pass
+
+	class Field(CharacterMovement, Base):
+		shouldFireCaretMovementFailedEvents = False
+
+		def makeTextInfo(self, position):
+			return SimpleNamespace(bookmark=caret)
+
+		def _caretScriptPostMovedHelper(self, unit, gesture, info):
+			spoken.append(info.bookmark)
+
+		def await_(self, bookmark):
+			self._lateGesture = gesture
+			self._lateRead = False
+			self._lateUntil = float("inf")
+			self._lateBookmark = bookmark
+
+	field = Field()
+	gesture = SimpleNamespace(_linuxKeyEvent=object())
+	eventHandler.isPendingEvents = lambda name: False
+	api.getFocusObject = lambda: focus
+	inputHook.lastKeyDown = lambda: latest
+	focus, latest = field, gesture._linuxKeyEvent
+	spoken = []
+"""
+
+
+def test_lateCharacterIsDroppedAfterNewInputOrFocusChange(tmp_path: Path):
+	done = harness.runChild(
+		tmp_path,
+		LATE_CHARACTER_CHILD
+		+ """
+	caret = 2
+	for focus, latest in ((field, object()), (object(), gesture._linuxKeyEvent)):
+		field.await_(1)
+		field.event_caret()
+		field._readLateCharacter(gesture)
+	focus, latest = field, gesture._linuxKeyEvent
+	field.await_(1)
+	field.event_loseFocus()
+	field.event_caret()
+	field.await_(1)
+	field._lateUntil = 0.0
+	field.event_caret()
+	assert spoken == [], spoken
+	field.await_(1)
+	field.event_caret()
+	field._readLateCharacter(gesture)
+	result = spoken
+""",
+	)
+	done.assertClean()
+	assert done.value == [2]
+
+
+def test_everyLateLandingIsReadOnce(tmp_path: Path):
+	"""Landings of several arrows are each read, a repeated notification is not, and an arrow that
+	does not move the caret has the character there read once."""
+	done = harness.runChild(
+		tmp_path,
+		LATE_CHARACTER_CHILD
+		+ """
+	field.await_(0)
+	for caret in (0, 1, 1, 2):
+		field.event_caret()
+	field._readLateCharacter(gesture)
+	assert spoken == [1, 2], spoken
+	field.await_(2)
+	field.event_caret()
+	assert spoken == [1, 2], spoken
+	field._readLateCharacter(gesture)
+	field._readLateCharacter(gesture)
+	result = spoken
+""",
+	)
+	done.assertClean()
+	assert done.value == [1, 2, 2]

@@ -33,7 +33,7 @@ def fakeCall(node, func, *args):
 	return False
 
 
-textSource._call = fakeCall
+textSource.call = fakeCall
 source = textSource.TextSource(Node("bus", "/node", object()), "codepoints", TOOLKIT)
 source.setSelection(2, 5)
 result = calls

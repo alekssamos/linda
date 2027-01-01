@@ -9,6 +9,7 @@ and disabled with LINDA_WINE_BRIDGE=off).
 from __future__ import annotations
 
 import collections
+import contextlib
 import hmac
 import json
 import math
@@ -146,9 +147,7 @@ def parseBindOverride(spec: str | None = None) -> tuple[str, int]:
 
 def _defaultRequestPump(immediate: bool = False) -> None:
 	core = sys.modules.get("core")
-	if core is None:
-		return
-	if getattr(core, "_hasShutdownBeenTriggered", False) or getattr(core, "_pump", None) is None:
+	if core is None or core._hasShutdownBeenTriggered or core._pump is None:
 		return
 	try:
 		core.requestPump(immediate=immediate)
@@ -158,9 +157,7 @@ def _defaultRequestPump(immediate: bool = False) -> None:
 
 def _isShuttingDown() -> bool:
 	core = sys.modules.get("core")
-	if core is None:
-		return False
-	return bool(getattr(core, "_hasShutdownBeenTriggered", False))
+	return core is not None and core._hasShutdownBeenTriggered
 
 
 @dataclass
@@ -654,9 +651,7 @@ class WineBridgeServer:
 			},
 			separators=(",", ":"),
 		).encode("utf-8")
-		flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-		if hasattr(os, "O_NOFOLLOW"):
-			flags |= os.O_NOFOLLOW
+		flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
 		tmpPath = f"{self._infoPath}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
 		fd = os.open(tmpPath, flags, 0o600)
 		try:
@@ -895,10 +890,8 @@ class WineBridgeServer:
 				listeners.append(listener)
 
 	def unregisterEventListener(self, method: str | None, listener: EventListener) -> None:
-		with self._handlersLock:
-			listeners = self._eventListeners.get(method)
-			if listeners and listener in listeners:
-				listeners.remove(listener)
+		with self._handlersLock, contextlib.suppress(KeyError, ValueError):
+			self._eventListeners[method].remove(listener)
 
 	def _handlePing(
 		self,
@@ -993,9 +986,7 @@ class WineBridgeServer:
 			return ""
 		self._removeOldShmFiles()
 		directory = lindaRuntimeDir()
-		flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-		if hasattr(os, "O_NOFOLLOW"):
-			flags |= os.O_NOFOLLOW
+		flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW
 		with self._shmLock:
 			self._shmSeq += 1
 			seq = self._shmSeq
@@ -1042,15 +1033,11 @@ class WineBridgeServer:
 			return
 		real = os.path.realpath(path)
 		with self._shmLock:
-			removed = False
-			if path in self._shmPaths:
-				del self._shmPaths[path]
-				removed = True
-			if real in self._shmPaths:
-				del self._shmPaths[real]
-				removed = True
-			if not removed:
+			# The path comes from the bridge, so only a file made here may be deleted.
+			if self._shmPaths.keys().isdisjoint((path, real)):
 				return
+			self._shmPaths.pop(path, None)
+			self._shmPaths.pop(real, None)
 		try:
 			os.unlink(real)
 		except OSError:
@@ -1075,12 +1062,9 @@ _globalEventListeners: dict[str | None, list[EventListener]] = {}
 
 
 def _isSecureMode() -> bool:
-	try:
-		import globalVars
+	import globalVars
 
-		return bool(getattr(getattr(globalVars, "appArgs", None), "secure", False))
-	except Exception:  # noqa: BLE001
-		return False
+	return globalVars.appArgs.secure
 
 
 def start() -> None:
@@ -1209,9 +1193,8 @@ def registerEventListener(method: str | None, listener: EventListener) -> None:
 
 def unregisterEventListener(method: str | None, listener: EventListener) -> None:
 	with _moduleLock:
-		listeners = _globalEventListeners.get(method)
-		if listeners and listener in listeners:
-			listeners.remove(listener)
+		with contextlib.suppress(KeyError, ValueError):
+			_globalEventListeners[method].remove(listener)
 		srv = _server
 	if srv is not None:
 		srv.unregisterEventListener(method, listener)

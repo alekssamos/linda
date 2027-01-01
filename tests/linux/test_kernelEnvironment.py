@@ -125,7 +125,10 @@ class FakeEnvironment:
 	def noteFocusMayMove(self, now):
 		self._note("focusMayMove")
 
-	def noteDevice(self, status):
+	def settled(self, now):
+		return True
+
+	def noteDevice(self, status, detail):
 		self._note("device", status)
 
 	def notePassed(self, keycode, isUp):

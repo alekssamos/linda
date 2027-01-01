@@ -157,7 +157,7 @@ class _Silencers:
 
 
 def _findLibpulse() -> str:
-	path = installSettings.get(LIBRARY_VARIABLE) or os.environ.get(LIBRARY_VARIABLE)
+	path = installSettings.get(LIBRARY_VARIABLE)
 	if path and os.path.exists(path):
 		return path
 	if "LINDA_PULSEAUDIO_BIN" in os.environ:
@@ -620,8 +620,8 @@ class PulseSink(Sink):
 		self.lib.pa_threaded_mainloop_signal(self.mainloop, 0)
 
 	def _cleanup(self) -> None:
-		if getattr(self, "mainloop", None) and self.lib:
-			if getattr(self, "context", None):
+		if self.mainloop:
+			if self.context:
 				self.lib.pa_threaded_mainloop_lock(self.mainloop)
 				try:
 					self.lib.pa_context_set_state_callback(self.context, None, None)
@@ -633,11 +633,6 @@ class PulseSink(Sink):
 			self.lib.pa_threaded_mainloop_stop(self.mainloop)
 			self.lib.pa_threaded_mainloop_free(self.mainloop)
 			self.mainloop = None
-		elif getattr(self, "context", None) and self.lib:
-			self.lib.pa_context_set_state_callback(self.context, None, None)
-			self.lib.pa_context_disconnect(self.context)
-			self.lib.pa_context_unref(self.context)
-			self.context = None
 
 	def openStream(self, deviceId: str, fmt: StreamFormat, wake: Callable[[], None]) -> SinkStream:
 		if deviceId:

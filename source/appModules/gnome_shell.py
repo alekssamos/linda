@@ -109,7 +109,7 @@ SEARCH_STATUS_SETTLE_MS = 300
 
 
 def _isStage(obj: NVDAObject) -> bool:
-	return obj.role == controlTypes.Role.WINDOW and getattr(obj, "atspiParentRole", None) == "application"
+	return obj.role == controlTypes.Role.WINDOW and obj.atspiParentRole == "application"
 
 
 class ShellObject(NVDAObject):
@@ -131,10 +131,7 @@ def _notificationActions(node) -> list[tuple[str, object]]:
 	hovered/expanded, so they are excluded by showing checks and unreachable by Tab. Skip
 	container panels that hold a calendar, entry, menu, or selected switcher item.
 	"""
-	if node is None:
-		return []
 	c = atspiHandler.client()
-	ifacesFn = getattr(c, "interfaces", None)
 	actions: list[tuple[str, object]] = []
 	stack = [(node, 0)]
 	visited = 0
@@ -150,7 +147,7 @@ def _notificationActions(node) -> list[tuple[str, object]]:
 					return []
 				if rawRole == "push button":
 					name = c.name(current).strip()
-					if name and (not callable(ifacesFn) or "Action" in ifacesFn(current)):
+					if name and "Action" in c.interfaces(current):
 						actions.append((name, current))
 					continue
 			if depth < _PANEL_SCAN_DEPTH:
@@ -214,14 +211,14 @@ class NotificationActions(ShellObject):
 		base = super().description
 		if not self._hasNotificationContent():
 			return base
-		actions = _notificationActions(getattr(self, "node", None))
+		actions = _notificationActions(self.node)
 		if not actions:
 			return base
 		countText = _actionCountText(len(actions))
 		return f"{base}, {countText}" if base else countText
 
 	def script_activateNotificationAction(self, gesture) -> None:
-		actions = _notificationActions(getattr(self, "node", None))
+		actions = _notificationActions(self.node)
 		if not actions:
 			if self._hasNotificationContent():
 				# Translators: Spoken when pressing the context-menu key on a notification without actions.
@@ -231,10 +228,7 @@ class NotificationActions(ShellObject):
 			return
 		import wx
 
-		if wx.GetApp() is not None:
-			wx.CallAfter(_showNotificationActionsMenu, actions)
-		else:
-			_showNotificationActionsMenu(actions)
+		wx.CallAfter(_showNotificationActionsMenu, actions)
 
 
 class UnnamedPanel(NotificationActions):
@@ -279,16 +273,14 @@ def _inCalendar(item: NVDAObject) -> bool:
 		ancestor = ancestor.parent
 		if ancestor is None:
 			return False
-		if ancestor.role == controlTypes.Role.CALENDAR or getattr(ancestor, "atspiRole", None) == "calendar":
+		if ancestor.role == controlTypes.Role.CALENDAR or ancestor.atspiRole == "calendar":
 			return True
 	return False
 
 
 def _selectedItemWithin(panel: NVDAObject) -> NVDAObject | None:
 	"""The first showing selected switcher item inside panel, skipping non-switcher container widgets."""
-	node = getattr(panel, "node", None)
-	if node is None:
-		return None
+	node = panel.node
 	c = atspiHandler.client()
 	queue = collections.deque([(node, 0)])
 	visited = 0
@@ -320,9 +312,7 @@ def _selectedItemWithin(panel: NVDAObject) -> NVDAObject | None:
 
 def _switcherLabelWithin(panel: NVDAObject) -> str:
 	"""Title label inside a window-switcher popup outside its item buttons."""
-	node = getattr(panel, "node", None)
-	if node is None:
-		return ""
+	node = panel.node
 	c = atspiHandler.client()
 	queue = collections.deque([(node, 0)])
 	visited = 0
@@ -353,9 +343,7 @@ def _panelMessageText(panel: NVDAObject) -> str:
 	selected switcher item so the overview, run dialog, password prompts, date-menu wrapper and
 	switcher popup stay silent (issue #65).
 	"""
-	node = getattr(panel, "node", None)
-	if node is None:
-		return ""
+	node = panel.node
 	c = atspiHandler.client()
 	texts: list[str] = []
 	seen: set[str] = set()
@@ -471,11 +459,8 @@ def _reportSearchResult(result: NVDAObject) -> None:
 
 
 def _focusIsInApp(appModule: appModuleHandler.AppModule) -> bool:
-	focus = api.getFocusObject()
-	if focus is None:
-		return False
 	try:
-		return focus.appModule is appModule
+		return api.getFocusObject().appModule is appModule
 	except Exception:  # noqa: BLE001
 		return False
 
@@ -589,7 +574,7 @@ class AppModule(appModuleHandler.AppModule):
 				return
 			text = _panelMessageText(obj)
 			if text:
-				actions = _notificationActions(getattr(obj, "node", None))
+				actions = _notificationActions(obj.node)
 				if actions:
 					ui.message(f"{text}, {_actionCountText(len(actions))}")
 				else:

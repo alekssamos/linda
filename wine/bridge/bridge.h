@@ -430,6 +430,22 @@ void events_handle_hook_uia(const linda_hook_uia_msg_t *msg);
 /* Unified object resolver used by main.c RPCs and events.c */
 bool bridge_resolve_hwnd_snapshot(HWND hwnd, LONG obj_id, LONG child_id, bridge_snapshot_t *out_snap);
 bool bridge_resolve_focus_hwnd_snapshot(HWND hwnd, LONG obj_id, LONG child_id, bridge_snapshot_t *out_snap);
+
+/* The Back, Forward and Up toolbar of Wine's file dialogs: icons only, and no tab stop. The numbers are the
+ * control and command ids in Wine's dlls/comdlg32/itemdlg.c. */
+#define FILE_DIALOG_TOOLBAR_ID 200
+#define FILE_DIALOG_BACK_COMMAND 201
+#define FILE_DIALOG_BUTTON_COUNT 3
+#define FILE_DIALOG_NAME_ID 0x480
+static inline bool bridge_is_file_dialog_toolbar(HWND hwnd) {
+	wchar_t cls[32];
+	HWND dialog = GetParent(hwnd);
+	return dialog && GetDlgCtrlID(hwnd) == FILE_DIALOG_TOOLBAR_ID && GetClassNameW(hwnd, cls, 32) &&
+		wcscmp(cls, L"ToolbarWindow32") == 0 && GetClassNameW(dialog, cls, 32) && wcscmp(cls, L"#32770") == 0 &&
+		FindWindowExW(dialog, NULL, L"ExplorerBrowserControl", NULL) != NULL;
+}
+
+bool bridge_is_unnamed_generic_msaa_pane(const bridge_snapshot_t *snap);
 bool bridge_resolve_id_snapshot(const char *id, bridge_snapshot_t *out_snap);
 bool bridge_get_focused_snapshot(bridge_snapshot_t *out_snap, HWND *out_fg);
 

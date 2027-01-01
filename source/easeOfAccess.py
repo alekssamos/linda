@@ -1,3 +1,8 @@
+# A part of NonVisual Desktop Access (NVDA)
+# Copyright (C) 2014-2026 NV Access Limited, Linda contributors
+# This file may be used under the terms of the GNU General Public License, version 2 or later, as modified by the NVDA license.
+# For full terms and any additional permissions, see the NVDA license file: https://github.com/nvaccess/nvda/blob/master/copying.txt
+
 """Linux replacement for easeOfAccess: whether NVDA starts by itself.
 
 Upstream registers NVDA with the Windows Ease of Access Center and reads its start-up settings from

@@ -43,6 +43,7 @@ def makeObj(cls, role, name="", states=(), parent=None, node=None):
 	obj.parent = parent
 	obj.node = node
 	obj.atspiName = name
+	obj.atspiRole = obj.atspiParentRole = ""
 	return obj
 
 
@@ -306,6 +307,9 @@ class Client:
 
 	def desktop(self):
 		return DESKTOP
+
+	def processID(self, n):
+		return 0
 
 	def parent(self, n):
 		return parents.get(n.key)

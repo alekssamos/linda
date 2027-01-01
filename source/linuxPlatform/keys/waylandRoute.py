@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from logHandler import log
 
-from . import VIRTUAL_KEYBOARD, CaptureMode, KeySource, deliveryWatch, keydClient
+from . import VIRTUAL_KEYBOARD, CaptureMode, KeySource, deliveryWatch, keydClient, layoutSwitch
 from .route import FEATURES, RoutedKeySource
 from .waylandEnvironment import WaylandEnvironment
 
@@ -75,7 +75,7 @@ class WaylandRoute(RoutedKeySource):
 		self._watch = watch
 		#: (the kernel source, why) once the watch has proved that what it passes on goes nowhere, until
 		#: the route's own thread gives it up.
-		self._absent: tuple[KeySource, str] | None = None
+		self._absent: tuple[KernelKeySource, str] | None = None
 		#: Lines to say, from threads that must not wait on NVDA's speech: said by the route's own thread.
 		self._toSay: collections.deque[str] = collections.deque()
 		self._saidNoHelper = False
@@ -126,6 +126,7 @@ class WaylandRoute(RoutedKeySource):
 		watch = self._watch or self._newWatch()
 		environment.onDevice = self._onDevice
 		environment.onNotice = self._onNotice
+		environment.onSwitched = self._onLayoutSwitched
 		environment.onPassedLock = watch.passedLock
 		environment.onLocks = watch.locks
 		environment.onVirtual = watch.virtual
@@ -199,7 +200,7 @@ class WaylandRoute(RoutedKeySource):
 			)
 		return connection, welcome
 
-	def _newKernel(self, connection, welcome) -> KeySource:
+	def _newKernel(self, connection, welcome) -> "KernelKeySource":
 		from .. import controllerInterrupt
 		from . import kernel
 
@@ -270,8 +271,8 @@ class WaylandRoute(RoutedKeySource):
 			),
 		)
 
-	def _onKernelLost(self, kernel: KeySource, why: str, emergency: bool) -> None:
-		if not emergency and getattr(kernel, "lostReason", None) == keydClient.GOODBYE_REPLACED:
+	def _onKernelLost(self, kernel: "KernelKeySource", why: str, emergency: bool) -> None:
+		if not emergency and kernel.lostReason == keydClient.GOODBYE_REPLACED:
 			self._replaced.add(kernel)
 			self._saidBusyFor.add(self._socketIdentity())
 			self._later(
@@ -292,7 +293,7 @@ class WaylandRoute(RoutedKeySource):
 		if kernel is self._kernel and self._watch is not None:
 			self._watch.held(kernel)
 
-	def _onAbsent(self, kernel: KeySource, why: str) -> None:
+	def _onAbsent(self, kernel: "KernelKeySource", why: str) -> None:
 		"""The watch's word, on its own thread, that what kernel passes on goes nowhere."""
 		self._absent = (kernel, why)
 		self._wake.set()
@@ -304,7 +305,7 @@ class WaylandRoute(RoutedKeySource):
 		if absent is None or absent[0] is not self._kernel:
 			return
 		kernel = absent[0]
-		if not getattr(kernel, "isHolding", True) or any(lost[0] is kernel for lost in self._lost):
+		if not kernel.isHolding or any(lost[0] is kernel for lost in self._lost):
 			# The helper let go meanwhile, for a console switch or as it broke its virtual keyboard, as
 			# the desktop took that keyboard away: no word on the keys passed on, and a loss is asked
 			# again as any is.
@@ -410,7 +411,7 @@ class WaylandRoute(RoutedKeySource):
 				_("If typing stops reaching programs, hold Backspace, Escape and Enter together."),
 			)
 
-	def _onDevice(self, status: int, detail: int = 0) -> None:
+	def _onDevice(self, status: int, detail: int) -> None:
 		"""On the thread that answers keys, so it only records and wakes the route, which times the settling."""
 		unheard = (keydClient.DEVICE_BUSY, keydClient.DEVICE_IGNORED, keydClient.DEVICE_WAITING)
 		if status in unheard and not self._saidUnheard:
@@ -426,7 +427,7 @@ class WaylandRoute(RoutedKeySource):
 		notes = self._deviceNotes
 		now = time.monotonic()
 		kernel = self._kernel
-		isHolding = kernel is not None and getattr(kernel, "isHolding", False)
+		isHolding = kernel is not None and kernel.isHolding
 		statuses = set()
 		while notes and notes[0][0] + DEVICE_SETTLE <= now:
 			_when, status, detail = notes.popleft()
@@ -441,11 +442,7 @@ class WaylandRoute(RoutedKeySource):
 		if self._saidUnheard or not statuses & {keydClient.DEVICE_BUSY, keydClient.DEVICE_IGNORED}:
 			return
 		self._saidUnheard = True
-		if (
-			statuses == {keydClient.DEVICE_IGNORED}
-			and kernel is not None
-			and not getattr(kernel, "isHolding", True)
-		):
+		if statuses == {keydClient.DEVICE_IGNORED} and kernel is not None and not kernel.isHolding:
 			self._saidNoKeyboard = True
 			self._say(
 				# Translators: Said on Linux in a Wayland session when linda-keyd, the program that takes the
@@ -468,6 +465,10 @@ class WaylandRoute(RoutedKeySource):
 		if notice not in self._saidNotices:
 			self._saidNotices.add(notice)
 			self._later(notice)
+
+	def _onLayoutSwitched(self, description: str) -> None:
+		if not layoutSwitch.isShownByDesktop():
+			self._later(layoutSwitch.title(description))
 
 	# The keyboard.
 
@@ -500,7 +501,7 @@ class WaylandRoute(RoutedKeySource):
 
 	def _sender(self) -> KeySource | None:
 		kernel = self._kernel
-		if kernel is not None and self._isKernel and getattr(kernel, "canType", False):
+		if kernel is not None and self._isKernel and kernel.canType:
 			return kernel
 		return None
 
@@ -515,7 +516,7 @@ class WaylandRoute(RoutedKeySource):
 	def pointerSource(self) -> "KernelKeySource | None":
 		"""Keep one operation on the same connection even if the helper restarts."""
 		kernel = self._kernel
-		if kernel is not None and self._isKernel and getattr(kernel, "canPoint", False):
+		if kernel is not None and self._isKernel and kernel.canPoint:
 			return kernel
 		return None
 
