@@ -37,10 +37,10 @@ ALLOWED_RECORDS = [
 	re.compile(p)
 	for p in (
 		r"Keyboard layout from (gnome|kde|localed|environment|sway|keymap): [\w-]+( [\w-]+)?",
-		r"Keyboard layout: no (waylandKeymap|swayLayout|gamescopeLayout) module",
-		r"Keyboard layout: the (waylandKeymap|swayLayout|gamescopeLayout) module could not be loaded",
-		r"Keyboard layout: taken from the (waylandKeymap|swayLayout|gamescopeLayout) module",
-		r"Keyboard layout: the (waylandKeymap|swayLayout|gamescopeLayout) feed did not start",
+		r"Keyboard layout: no (waylandKeymap|swayLayout|niriLayout|gamescopeLayout) module",
+		r"Keyboard layout: the (waylandKeymap|swayLayout|niriLayout|gamescopeLayout) module could not be loaded",
+		r"Keyboard layout: taken from the (waylandKeymap|swayLayout|niriLayout|gamescopeLayout) module",
+		r"Keyboard layout: the (waylandKeymap|swayLayout|niriLayout|gamescopeLayout) feed did not start",
 		r"Keyboard layout: GNOME's input sources schema is not installed",
 		r"Keyboard layout: GSettings has no dconf module here, so GNOME's input sources cannot be read",
 		r"Keyboard layout: no system bus to ask localed on: .*",
@@ -572,7 +572,7 @@ def test_createChoosesOptionalModulesFirst(tmp_path: Path):
 	fakes = tmp_path / "fakes"
 	fakes.mkdir()
 	# Modules other packages have added since; the fakes must still win over them.
-	optional = ("waylandKeymap", "swayLayout", "gamescopeLayout")
+	optional = ("waylandKeymap", "swayLayout", "niriLayout", "gamescopeLayout")
 	inTree = {n for n in optional if (harness.SOURCE / "linuxPlatform" / "keys" / f"{n}.py").exists()}
 	result = runFeeds(
 		tmp_path,

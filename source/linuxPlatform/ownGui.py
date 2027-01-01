@@ -1015,6 +1015,14 @@ def _awaitActivation(window) -> None:
 
 	handler = window.connect("notify::is-active", noteActive)
 	noteActive()
+	if not activated[0]:
+		from . import niri
+
+		niri.giveKeyboardTo(
+			window.get_title() or "",
+			lambda: activated[0] or _awaitingActivation.get(address) != mapped,
+			_ACTIVATION_WAIT / 1000,
+		)
 
 	def check() -> bool:
 		# A window destroyed within the second has already lost its handlers, and GLib warns of the disconnect.
