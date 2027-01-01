@@ -343,6 +343,42 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 '''
 
 # Wine setup can show a progress dialog with no keyboard focus.
+REPEATED_FOCUS_C = r"""
+#include <windows.h>
+#include <stdio.h>
+static HWND other;
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+	static int step;
+	if (m == WM_TIMER) {
+		SetTimer(h, 1, 1200, NULL);
+		switch (++step) {
+		case 2: NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT, 0); break;
+		case 3: SetFocus(NULL); SetFocus(h); break;
+		case 4: NotifyWinEvent(EVENT_SYSTEM_FOREGROUND, h, OBJID_WINDOW, 0); break;
+		case 5: ShowWindow(other, SW_SHOW); SetForegroundWindow(other); SetFocus(other); break;
+		case 6: SetForegroundWindow(h); SetFocus(h); KillTimer(h, 1); break;
+		}
+		printf("%d\n", step);
+		fflush(stdout);
+		return 0;
+	}
+	if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+	return DefWindowProcW(h, m, w, l);
+}
+int wmain(void) {
+	WNDCLASSW c = {.lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"QuietGame"};
+	RegisterClassW(&c);
+	HWND h = CreateWindowExW(0, L"QuietGame", L"Quiet Game", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, c.hInstance, NULL);
+	other = CreateWindowExW(0, L"QuietGame", L"Second Window", WS_OVERLAPPEDWINDOW, 50, 50, 300, 200, NULL, NULL, c.hInstance, NULL);
+	SetForegroundWindow(h);
+	SetFocus(h);
+	SetTimer(h, 1, 12000, NULL);
+	MSG m;
+	while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+	return 0;
+}
+"""
+
 SETUP_DIALOG_C = r"""
 #include <windows.h>
 #include <commctrl.h>
@@ -2429,6 +2465,121 @@ def test_setupDialogWithoutKeyboardFocus(wineRig: _WineTestHarness, tmp_path: Pa
 	assert any(c["role"] == "PROGRESSBAR" and c["value"] == "35%" for c in children), children
 	assert any(c["role"] == "BUTTON" and c["name"] == "Install" for c in children), children
 	wineRig.finishClean()
+
+
+def test_repeatedFocusOfAGameIsSaidOnce(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""A game reports the focus of its window again and again; coming back from another window is news."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	assert game.stdout is not None
+	assert game.stdout.readline().strip() == "1"
+	mark = wineRig.desktop.mark()
+	for step in ("2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Second Window")
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
+	wineRig.finishClean()
+
+
+def test_replacedBridgeDoesNotSayTheFocusAgain(wineRig: _WineTestHarness, tmp_path: Path) -> None:
+	"""When a bridge ends and another takes its place, the window it finds had the focus already."""
+	exe = _compileFixture(REPEATED_FOCUS_C, tmp_path / "quiet_game.exe", "x64")
+	game = wineRig.spawnWine(exe)
+	bridge = wineRig.startBridge()
+	first = wineRig.waitUntilFocus(lambda f: f["isWine"] and f["name"] == "Quiet Game")
+	time.sleep(0.5)
+	mark = wineRig.desktop.mark()
+	bridge.kill()
+	bridge.wait()
+	wineRig.startBridge()
+	wineRig.waitUntilFocus(lambda f: f["name"] == "Quiet Game" and f["sessionId"] != first["sessionId"])
+	assert game.stdout is not None
+	for step in ("1", "2", "3", "4"):
+		assert game.stdout.readline().strip() == step
+	time.sleep(0.5)
+	assert not [line for line in wineRig.desktop.spokenSince(mark) if "Quiet Game" in line]
+	mark = wineRig.desktop.mark()
+	assert game.stdout.readline().strip() == "5"
+	wineRig.desktop.expect("Second Window", since=mark, timeout=5.0)
+	assert game.stdout.readline().strip() == "6"
+	wineRig.desktop.expect("Quiet Game", since=mark, timeout=5.0)
+	wineRig.finishClean()
+
+
+def test_takeOverNeedsAConfirmedMatch(tmp_path: Path) -> None:
+	"""Two different same-named children of one window are not the same object: when a bridge is
+	replaced, the incoming child must not take over the earlier one and swallow its focus move.
+	The window itself, and a child confirmed by its place in the window, still take over."""
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from unittest import mock
+
+		import eventHandler  # noqa: F401  (imported first: NVDAObjects needs it initialized)
+		from NVDAObjects.Wine import WineObject
+		from linuxPlatform.wine import manager
+
+		def make(sessionId, objectId, **overrides):
+			obj = object.__new__(WineObject)
+			obj.sessionId = sessionId
+			obj.objectId = objectId
+			obj._snapshot = {
+				"id": objectId,
+				"hwnd": 100,
+				"winPid": 7,
+				"linuxPid": 8,
+				"exeName": "game.exe",
+				"role": "LISTITEM",
+				"name": "Entry",
+				"value": None,
+				"states": ["FOCUSED"],
+				"description": None,
+				"windowClassName": "SysListView32",
+				"controlId": 0,
+				"location": [10, 20, 100, 16],
+				"positionInfo": {"indexInGroup": 1, "similarItemsInGroup": 2},
+				"parentId": "w:100",
+			} | overrides
+			obj._applySnapshot = lambda snap: setattr(obj, "_snapshot", dict(snap))
+			return obj
+
+		outcomes = []
+		with (
+			mock.patch.object(manager, "isSessionClosed", side_effect=lambda sid: sid == 1),
+			mock.patch.object(manager, "registerLiveObject", lambda obj: None),
+		):
+			# Child 2 of the same window, same name, role, value and states, at the
+			# second position: not a confirmed match for child 1.
+			first = make(1, "m:1")
+			incoming = make(2, "m:9")._snapshot | {"sessionId": 2}
+			incoming["positionInfo"] = {"indexInGroup": 2, "similarItemsInGroup": 2}
+			incoming["location"] = [10, 36, 100, 16]
+			outcomes.append(manager._takeOver(first, incoming))
+			outcomes.append((first.sessionId, first.objectId))
+			# The same child reported by the new bridge: a confirmed match.
+			same = make(2, "m:9")._snapshot | {"sessionId": 2}
+			taken = manager._takeOver(first, same)
+			outcomes.append(taken is not None and taken["id"] == "m:9")
+			outcomes.append((first.sessionId, first.objectId))
+			# The window itself has no parent and no recorded place, and still takes
+			# over on the window match alone.
+			window = make(1, "w:100", role="WINDOW", parentId=None, location=None, positionInfo=None)
+			snap = make(2, "w:100", role="WINDOW", parentId=None, location=None, positionInfo=None)._snapshot
+			snap["sessionId"] = 2
+			outcomes.append(manager._takeOver(window, snap) is not None)
+		result = outcomes
+		""",
+		prepare="config",
+	)
+	done.assertClean()
+	assert done.value == [None, [1, "m:1"], True, [2, "m:9"], True]
 
 
 def test_geckoInstallerPresentsDialogTextAndButtons(wineRig: _WineTestHarness) -> None:

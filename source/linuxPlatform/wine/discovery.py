@@ -1232,7 +1232,7 @@ class WinePrefixDiscovery:
 		with self._lock:
 			states = list(self._managed.values())
 		for state in states:
-			reapedFailure = False
+			reapedFailure = ""
 			for attr in ("bridgeProc", "ncalrpcProc"):
 				with self._lock:
 					proc = getattr(state, attr)
@@ -1256,7 +1256,7 @@ class WinePrefixDiscovery:
 				spawnedAt = state.bridgeSpawnedAt if attr == "bridgeProc" else state.ncalrpcSpawnedAt
 				shortLived = spawnedAt > 0.0 and (now - spawnedAt) < SHORT_LIVED_HELPER_SEC
 				if rc != 0 or shortLived:
-					reapedFailure = True
+					reapedFailure = f"{attr} ended with code {rc} after {now - spawnedAt:.1f}s"
 			if reapedFailure:
 				with self._lock:
 					state.failures += 1
@@ -1264,7 +1264,7 @@ class WinePrefixDiscovery:
 					state.backoffUntil = now + delay
 					failures = state.failures
 				log.debugWarning(
-					f"Wine discovery: helper exited (failures={failures}) for {state.prefixReal}; "
+					f"Wine discovery: helper exited (failures={failures}) for {state.prefixReal}: {reapedFailure}; "
 					f"backoff {delay:.1f}s"
 				)
 
