@@ -45,7 +45,7 @@ struct Fake {
 	std::atomic<int> stalled{}, matches{}, calls{}, peers{}, peerCalls{}, activations{}, registrations{};
 	std::atomic<bool> hang{}, hangChild{}, failOnce{}, swapped{}, closePeer{}, failRegistration{};
 	std::atomic<int> delayed{}, childTimeouts{};
-	std::atomic<bool> holdParent{};
+	std::atomic<bool> holdParent{}, gone{}, defunct{}, empty{};
 	std::promise<Message> parentCall;
 	std::atomic<bool> checkRetryOrder{};
 	std::atomic<int> rootRoles{};
@@ -95,6 +95,13 @@ struct Fake {
 		}
 		bool root = path == DOC || path == SIBLING;
 		++calls;
+		if (gone && path == DOC) {
+			Message r(g_dbus_message_new_method_error_literal(
+						  call, "org.freedesktop.DBus.Error.UnknownObject", "no such object"),
+				g_object_unref);
+			g_dbus_connection_send_message(conn, r.get(), G_DBUS_SEND_MESSAGE_FLAGS_NONE, nullptr, nullptr);
+			return;
+		}
 		if (checkBulk && path.starts_with("/child/")) {
 			// Refuse three probes so the walk asks for individual properties.
 			// Hold everything else to measure both limits without racing replies.
@@ -141,14 +148,16 @@ struct Fake {
 		} else if (member == "GetRole")
 			response = g_variant_new("(u)", root ? 95u : 73u);
 		else if (member == "GetState") {
-			constexpr uint32_t bits[]{(1u << 30) | (1u << 8) | (1u << 24), 0};
+			uint32_t bits[]{(1u << 30) | (1u << 8) | (1u << 24), 0};
+			// A closed Firefox page still answers, with STATE_DEFUNCT on its root.
+			if (defunct && path == DOC) bits[0] |= 1u << mirror::STATE_DEFUNCT;
 			response = g_variant_new("(@au)", g_variant_new_fixed_array(G_VARIANT_TYPE_UINT32, bits, 2, 4));
 		} else if (member == "GetChildren") {
 			if ((root && failOnce.exchange(false)) || (!root && childTimeouts > 0 && childTimeouts-- > 0)) {
 				++delayed;
 				return;
 			}
-			response = root
+			response = root && !empty
 				? children()
 				: g_variant_new("(@a(so))", g_variant_new_array(G_VARIANT_TYPE("(so)"), nullptr, 0));
 		} else if (member == "GetInterfaces") {
@@ -287,6 +296,25 @@ void testCancellation(const string& address) {
 	auto start = Clock::now();
 	bre_vbuf_shutdown();
 	assert(elapsed(start) < 1);
+}
+
+void testDocumentGoneBeforeRender(const string& address) {
+	Application app(address);
+	app.fake->gone = true;
+	auto closed = app.fake->render();
+	assert(closed.status == 0 && closed.info["error"] == "gone");
+	app.fake->gone = false;
+	// A root that still answers with STATE_DEFUNCT is gone too, while a
+	// live root with no children is an empty page, not a closed one.
+	app.fake->defunct = true;
+	auto defunct = app.fake->render();
+	assert(defunct.status == 0 && defunct.info["error"] == "gone");
+	app.fake->defunct = false;
+	app.fake->empty = true;
+	assert(app.fake->render().status == 1);
+	app.fake->empty = false;
+	assert(app.fake->render().status == 1);
+	bre_vbuf_shutdown();
 }
 
 void testUpdates(const string& address) {
@@ -550,6 +578,7 @@ int main() {
 	testUpdates(address);
 	testReconcile(address);
 	assert(registry.fake->registrations == 20);
+	testDocumentGoneBeforeRender(address);
 	testPeer(address, true);
 	testPeer(address, false);
 	testTimeoutsAndProgress(address);

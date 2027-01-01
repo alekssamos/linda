@@ -84,6 +84,10 @@ def _load() -> ctypes.CDLL:
 	return _lib
 
 
+class DocumentGone(RuntimeError):
+	"""The document closed, or stopped being watched, before it was rendered."""
+
+
 class Stream:
 	"""A render stream in the engine's memory: pointer to length UTF-16 code units, until free."""
 
@@ -152,6 +156,7 @@ def render(
 	:param progressive: For a large document, return the top first, with info["complete"] False; the
 		rest comes from next as a batch on the whole document with the event "complete".
 	:param reuse: Let updates keep children that did not change as R operations.
+	:raise DocumentGone: The document closed before it was rendered.
 	:raise RuntimeError: The engine could not render the document.
 	"""
 	lib = _load()
@@ -170,7 +175,10 @@ def render(
 	)
 	details = _takeInfo(info)
 	if not ok or not pointer.value:
-		raise RuntimeError(f"the engine could not render {busName} {docPath}: {details.get('error')}")
+		error = details.get("error")
+		# The engine stops watching a document that closes while it is being rendered.
+		failure = DocumentGone if error in ("gone", "unwatched") else RuntimeError
+		raise failure(f"the engine could not render {busName} {docPath}: {error}")
 	return Rendered(Stream(pointer.value, length.value), details)
 
 
