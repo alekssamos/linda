@@ -2125,6 +2125,41 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show) {
 """
 
 
+FOLDER_PICKER_C = r"""
+#define COBJMACROS
+#include <initguid.h>
+#include <windows.h>
+#include <shobjidl.h>
+#include <stdio.h>
+#include <wchar.h>
+
+int wmain(int argc, wchar_t **argv) {
+	IFileOpenDialog *dialog;
+	IShellItem *folder;
+	IShellItem *chosen;
+	wchar_t *path;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog,
+			(void **)&dialog)) ||
+		FAILED(SHCreateItemFromParsingName(argv[1], NULL, &IID_IShellItem, (void **)&folder))) {
+		return 1;
+	}
+	/* With "file" as the second argument the same dialog chooses a file instead of a folder. */
+	if (argc < 3 || wcscmp(argv[2], L"file") != 0) {
+		IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS);
+	}
+	IFileOpenDialog_SetTitle(dialog, L"Select Folder");
+	IFileOpenDialog_SetFolder(dialog, folder);
+	if (FAILED(IFileOpenDialog_Show(dialog, NULL)) || FAILED(IFileOpenDialog_GetResult(dialog, &chosen)) ||
+		FAILED(IShellItem_GetDisplayName(chosen, SIGDN_FILESYSPATH, &path))) {
+		return 1;
+	}
+	printf("%ls\n", path);
+	return 0;
+}
+"""
+
+
 def _compileFixture(
 	src: str,
 	outExe: Path,
@@ -2420,6 +2455,168 @@ def test_geckoInstallerPresentsDialogTextAndButtons(wineRig: _WineTestHarness) -
 	wineRig.desktop.press("Tab")
 	wineRig.desktop.expect("Cancel button", since=mark)
 	wineRig.desktop.press("Escape")
+	wineRig.finishClean()
+
+
+@pytest.mark.parametrize("arch", ["x64", "x86"])
+def test_folderPicker(wineRig: _WineTestHarness, tmp_path: Path, arch: str) -> None:
+	"""Every tab stop of Wine's folder picker speaks, and so do the items of its list, tree and toolbar."""
+	folder = tmp_path / "library" / "music"
+	for name in ("Alpha", "Beta"):
+		(folder / name).mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", arch)
+	wineRig.startBridge()
+	wineRig.spawnWine(exe, "Z:" + str(folder).replace("/", "\\"))
+	desktop = wineRig.desktop
+
+	def heard(text: str, mark: int) -> None:
+		deadline = time.monotonic() + 5.0
+		while not any(text in line for line in desktop.spokenSince(mark)):
+			assert time.monotonic() < deadline, (text, desktop.spokenSince(mark))
+			time.sleep(0.1)
+
+	def pressAndExpect(key: str, role: str, name: str, spoken: str) -> None:
+		mark = desktop.mark()
+		desktop.press(key)
+		wineRig.waitUntilFocus(lambda f: f["role"] == role and (f["name"] or "").startswith(name))
+		heard(spoken, mark)
+
+	# It opens on an empty pane that says nothing
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:"
+	)
+	pressAndExpect("shift+Tab", "BUTTON", "Back", "Back")
+	pressAndExpect("Tab", "EDITABLETEXT", "File name:", "File name")
+	pressAndExpect("Tab", "BUTTON", "Open", "Open")
+	pressAndExpect("Tab", "BUTTON", "Cancel", "Cancel")
+	pressAndExpect("Tab", "TABLE", "", "table")
+	pressAndExpect("Down", "TABLEROW", "Alpha", "Alpha")
+	pressAndExpect("Down", "TABLEROW", "Beta", "Beta")
+	# The folder tree is not a tab stop of its own, and neither is the toolbar, whose icons have no name
+	pressAndExpect("Tab", "TREEVIEWITEM", "Favorites", "Favorites")
+	pressAndExpect("Tab", "BUTTON", "Back", "Back")
+	pressAndExpect("Right", "BUTTON", "Forward", "Forward")
+	pressAndExpect("Right", "BUTTON", "Up", "Up")
+	desktop.press("Return")
+	pressAndExpect("Tab", "EDITABLETEXT", "File name:", "File name")
+	pressAndExpect("Tab", "BUTTON", "Open", "Open")
+	pressAndExpect("Tab", "BUTTON", "Cancel", "Cancel")
+	pressAndExpect("Tab", "TABLE", "", "table")
+	pressAndExpect("Down", "TABLEROW", "music", "music")
+	pressAndExpect("Tab", "TREEVIEWITEM", "Favorites", "Favorites")
+	pressAndExpect("Down", "TREEVIEWITEM", "Desktop", "Desktop")
+	mark = desktop.mark()
+	desktop.press("Left")
+	heard("collapsed", mark)
+	# Back past the pane beside the tree, which would return the focus to it
+	desktop.press("shift+Tab")
+	wineRig.waitUntilFocus(lambda f: f["windowClassName"] == "SysListView32")
+	desktop.press("Escape")
+	wineRig.finishClean()
+
+
+@pytest.mark.parametrize(
+	("keys", "chosen"),
+	[
+		((), "music"),
+		# Alpha is selected and in the name, but the dialog has moved to another folder since
+		(("Tab", "Tab", "Tab", "Down", "Tab", "Tab", "Left", "Return"), "."),
+		# The same, on a way that passes through the name, whose text is still the dialog's
+		(("Tab", "Tab", "Tab", "Down", *("shift+Tab",) * 4, "Left", "Return"), "."),
+	],
+)
+def test_folderPickerChoosesTheFolderItShows(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+	keys: tuple[str, ...],
+	chosen: str,
+) -> None:
+	library = tmp_path / "library"
+	(library / "music" / "Alpha").mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(library / "music").replace("/", "\\"))
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:"
+	)
+	for key in keys:
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	# Not communicate(): the programs Wine starts in the background keep the pipe open
+	assert picker.stdout is not None
+	path = picker.stdout.readline().rstrip()
+	assert path == "Z:" + str((library / chosen).resolve()).replace("/", "\\")
+	wineRig.finishClean()
+
+
+def _pressUpInFileDialog(wineRig: _WineTestHarness) -> None:
+	"""From the File name field, go to the toolbar's Up button and press it twice."""
+	for key in ("shift+Tab", "Right", "Right", "Return", "Return"):
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+
+
+@pytest.mark.parametrize(
+	"before",
+	[
+		(),
+		# Alpha is selected, so the dialog fills in the very path that is then typed over it
+		("Tab", "Tab", "Tab", "Down", "shift+Tab", "shift+Tab", "shift+Tab", "ctrl+a"),
+	],
+)
+def test_folderPickerKeepsAPathTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+	before: tuple[str, ...],
+) -> None:
+	"""A folder path the user put in the name is still what Open chooses after moving Up: only
+	the stale path a list selection filled in may be cleared on a move."""
+	library = tmp_path / "library"
+	(library / "music" / "Alpha").mkdir(parents=True)
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(library / "music").replace("/", "\\"))
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(library / "music" / "Alpha").replace("/", "\\")
+	for key in before:
+		wineRig.desktop.press(key)
+		time.sleep(1.0)
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
+	wineRig.finishClean()
+
+
+def test_fileDialogKeepsAFileNameTheUserEntered(
+	wineRig: _WineTestHarness,
+	tmp_path: Path,
+) -> None:
+	"""In the regular file dialog, a full file path the user entered survives moving Up, and
+	Open then chooses that file instead of leaving the dialog open."""
+	library = tmp_path / "library"
+	music = library / "music"
+	music.mkdir(parents=True)
+	(music / "note.txt").write_text("note", encoding="utf-8")
+	exe = _compileFixture(FOLDER_PICKER_C, tmp_path / "folder_picker.exe", "x64")
+	wineRig.startBridge()
+	picker = wineRig.spawnWine(exe, "Z:" + str(music).replace("/", "\\"), "file")
+	wineRig.waitUntilFocus(
+		lambda f: f["isWine"] and f["role"] == "EDITABLETEXT" and f["name"] == "File name:",
+	)
+	entered = "Z:" + str(music / "note.txt").replace("/", "\\")
+	wineRig.desktop.typeText(entered)
+	_pressUpInFileDialog(wineRig)
+	wineRig.desktop.press("alt+o")
+	picker.wait(20)
+	assert picker.stdout is not None
+	assert picker.stdout.readline().rstrip() == entered
 	wineRig.finishClean()
 
 

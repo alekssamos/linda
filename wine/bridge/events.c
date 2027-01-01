@@ -463,6 +463,34 @@ void events_poll_foreground_alive(void) {
 	}
 }
 
+/* Wine's file dialogs give the focus to panes that only hold other controls, where the keyboard does
+ * nothing, and leave their folder tree out of the tab order. Pass such a focus on to the tree, or to the
+ * next control in the direction of travel. */
+static bool pass_on_file_dialog_pane_focus(HWND hwnd, HWND dialog, const wchar_t *cls) {
+	bool nav_pane = wcscmp(cls, L"eb_navpane") == 0 || wcscmp(cls, L"NamespaceTreeControl") == 0;
+	if (!nav_pane && wcscmp(cls, L"idlg_container_pane") != 0) {
+		return false;
+	}
+	wchar_t dialog_cls[32];
+	if (!GetClassNameW(dialog, dialog_cls, 32) || wcscmp(dialog_cls, L"#32770") != 0) {
+		return false;
+	}
+	HWND tree = NULL;
+	if (nav_pane) {
+		HWND tree_pane = FindWindowExW(GetParent(hwnd), NULL, L"NamespaceTreeControl", NULL);
+		tree = tree_pane ? FindWindowExW(tree_pane, NULL, WC_TREEVIEWW, NULL) : NULL;
+	}
+	HWND target = tree;
+	if (!tree || !IsWindowVisible(tree) || tree == g_last_focus_hwnd) {
+		target = GetNextDlgTabItem(dialog, hwnd, FALSE);
+		/* Shift+Tab from the tree or the next control lands here. Shift itself can be up again by now. */
+		if (g_last_focus_hwnd && (g_last_focus_hwnd == tree || g_last_focus_hwnd == target)) {
+			target = GetNextDlgTabItem(dialog, hwnd, TRUE);
+		}
+	}
+	return target && target != hwnd && PostMessageW(dialog, WM_NEXTDLGCTL, (WPARAM)target, TRUE);
+}
+
 void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 	if (!hwnd || !IsWindow(hwnd) || is_desktop_window(hwnd)) {
 		return;
@@ -557,6 +585,9 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 		(now_tick - g_last_focus_tick) < 50) {
 		return;
 	}
+	if (get_thread_focus_hwnd(hwnd) == hwnd && pass_on_file_dialog_pane_focus(hwnd, hwnd_root, cls_buf)) {
+		return;
+	}
 	bridge_snapshot_t snap;
 	if (bridge_resolve_focus_hwnd_snapshot(hwnd, obj_id, child_id, &snap)) {
 		if (strcmp(snap.window_class_name, "#32770") == 0 && !snap.has_name && !is_live_dialog(hwnd)) {
@@ -573,6 +604,11 @@ void events_emit_focus_hwnd(HWND hwnd, LONG obj_id, LONG child_id) {
 				!IsChild(post_gti.hwndFocus, hwnd) && !IsChild(hwnd, post_gti.hwndFocus)) {
 				return;
 			}
+		}
+		/* A silent pane that has handed the focus to a control inside it, which speaks for itself */
+		HWND focus_now = get_thread_focus_hwnd(hwnd);
+		if (bridge_is_unnamed_generic_msaa_pane(&snap) && focus_now && IsChild(hwnd, focus_now)) {
+			return;
 		}
 		g_last_focus_hwnd = hwnd;
 		g_last_focus_obj_id = obj_id;
@@ -772,6 +808,11 @@ static void CALLBACK win_event_proc(
 		browse_bridge_on_win_event(event, hwnd, id_object, id_child);
 		bridge_snapshot_t snap;
 		if (bridge_resolve_hwnd_snapshot(hwnd, id_object, id_child, &snap)) {
+			/* The hook reports an expanded or collapsed tree view item on the tree view */
+			if (event == EVENT_OBJECT_STATECHANGE && id_object == OBJID_CLIENT && id_child == CHILDID_SELF &&
+				strcmp(snap.window_class_name, "SysTreeView32") == 0) {
+				win32_get_focused_in_hwnd(hwnd, &snap);
+			}
 			if (event == EVENT_OBJECT_LIVEREGIONCHANGED) {
 				if (!snap.live_politeness[0]) {
 					snprintf(snap.live_politeness, sizeof(snap.live_politeness), "%s", "polite");

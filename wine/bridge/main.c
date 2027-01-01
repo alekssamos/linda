@@ -1234,7 +1234,7 @@ bool bridge_resolve_id_snapshot(const char *id, bridge_snapshot_t *out_snap) {
 	return false;
 }
 
-static bool is_unnamed_generic_msaa_pane(const bridge_snapshot_t *snap) {
+bool bridge_is_unnamed_generic_msaa_pane(const bridge_snapshot_t *snap) {
 	return snap &&
 		strcmp(snap->api, "msaa") == 0 &&
 		strcmp(snap->role, "PANE") == 0 &&
@@ -1261,7 +1261,7 @@ bool bridge_resolve_focus_hwnd_snapshot(HWND hwnd, LONG obj_id, LONG child_id, b
 	if (child_id == 0 && !win32_is_known_control(hwnd)) {
 		bridge_snapshot_t msaa_snap;
 		if (msaa_query_snapshot(hwnd, obj_id, child_id, &msaa_snap, NULL)) {
-			if (obj_id == OBJID_CLIENT && is_unnamed_generic_msaa_pane(&msaa_snap)) {
+			if (obj_id == OBJID_CLIENT && bridge_is_unnamed_generic_msaa_pane(&msaa_snap)) {
 				bridge_snapshot_t uia_snap;
 				if (uia_query_focused_element_non_stub(hwnd, &uia_snap)) {
 					*out_snap = uia_snap;
@@ -2841,7 +2841,7 @@ static void handle_rpc_on_sta(pending_rpc_t *rpc) {
 			}
 			if (!got) {
 				got = msaa_hit_test(target, (int32_t)x, (int32_t)y, &snap);
-				if (got && !win32_is_known_control(target) && is_unnamed_generic_msaa_pane(&snap)) {
+				if (got && !win32_is_known_control(target) && bridge_is_unnamed_generic_msaa_pane(&snap)) {
 					bridge_snapshot_t uia_snap;
 					if (uia_hit_test_element_non_stub(target, (int32_t)x, (int32_t)y, &uia_snap)) {
 						snap = uia_snap;
