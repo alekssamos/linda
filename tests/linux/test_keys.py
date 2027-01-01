@@ -1459,3 +1459,49 @@ def test_aBusyThreadKeepsItsWakePipe(tmp_path: Path):
 		"watcherWhileBusy": [True, True],
 		"sourceWhenDone": [False, False],
 	}, done.value
+
+
+#: The NVDA keys grabbed on a window that has just closed, then on one where another program has Insert.
+REFUSED_GRAB_CHILD = (
+	SOURCE_CHILD
+	+ r"""
+import threading
+
+from Xlib.ext import xinput
+
+warnings = []
+x11.log.warning = x11.log.debugWarning = lambda message, *args, **kwargs: warnings.append(message)
+# A key bound in every program is grabbed along with the NVDA keys.
+source._boundSet = {38: {0}}
+
+def grabOn(window):
+	warnings.clear()
+	done = threading.Event()
+	source._post(lambda: (source._grabKeys(window), done.set()))
+	assert done.wait(5)
+	return list(warnings)
+
+closed = makeWindow()
+closed.destroy()
+app.sync()
+result = {"closed": grabOn(closed)}
+held = root.create_window(0, 0, 50, 50, 0, app.screen().root_depth)
+app.xinput_query_version()
+for master in source._masterKeyboards:
+	held.xinput_grab_keycode(
+		master, X.CurrentTime, x11.INSERT_KEY + 8, xinput.GrabModeAsync, xinput.GrabModeAsync, False,
+		xinput.KeyPressMask, [x11.XI_ANY_MODIFIER],
+	)
+app.sync()
+result["held"] = grabOn(held)
+source.stop()
+"""
+)
+
+
+def test_aWindowThatClosedIsNotAnotherProgramHoldingTheKeys(tmp_path: Path):
+	"""A window that closes as the focus reaches it refuses the grabs of the NVDA keys, which is not
+	reported as another screen reader's doing; a key another program does hold still is."""
+	done = harness.runChild(tmp_path, REFUSED_GRAB_CHILD, prepare="config", timeout=60)
+	assert len(done.value["closed"]) == 1 and "may have closed" in done.value["closed"][0], done.value
+	assert len(done.value["held"]) == 1 and "the Insert key" in done.value["held"][0], done.value
