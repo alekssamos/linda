@@ -23,6 +23,7 @@ class NotificationEntry:
 	text: str
 	timestamp: float
 	source: "NVDAObject | NativeNotification | None" = None
+	sourceKey: tuple[str, str] | None = None
 
 
 _history: deque[NotificationEntry] = deque(
@@ -43,16 +44,27 @@ def isLocked() -> bool:
 def addNotification(
 	text: str,
 	source: "NVDAObject | NativeNotification | None" = None,
+	*,
+	popupKey: tuple[str, str] | None = None,
 ) -> None:
 	"""Retain a desktop notification for later review."""
 	if isLocked() or not text.strip():
 		return
+	# A shell can reuse an accessible and all its buttons for the next notification.
+	# Native Plasma records have their own lifetime, independent of the popup.
+	sourceKey = getattr(getattr(source, "node", None), "key", None)
+	popupKey = popupKey or sourceKey
 	with _historyLock:
+		if popupKey is not None:
+			for previous in _history:
+				if previous.sourceKey == popupKey:
+					previous.source = None
 		_history.append(
 			NotificationEntry(
 				text=text,
 				timestamp=time.time(),
 				source=source,
+				sourceKey=sourceKey,
 			),
 		)
 
@@ -307,6 +319,16 @@ def activateAction(
 			label = current.target.name or name
 
 			if name != current.actionName or label != current.label:
+				return False
+
+			# The popup can change before we receive its next alert. Read the
+			# contents again after checking the button, even within one event cycle.
+			source = action.entry.source
+			if source is None or source.node.key != action.entry.sourceKey:
+				return False
+			if invalidate := getattr(source, "invalidateCache", None):
+				invalidate()
+			if source.notificationText != action.entry.text or source is not action.entry.source:
 				return False
 
 		if isCancelled() or isLocked() or not _containsEntry(action.entry):

@@ -87,6 +87,7 @@ class HistoryTests(unittest.TestCase):
 	def makeAccessibleAction(self):
 		source = types.SimpleNamespace(
 			node=types.SimpleNamespace(key=(":1.10", "/notification/button")),
+			notificationText="Test notification",
 			actionCount=1,
 			name="Accept",
 			children=[],
@@ -108,6 +109,16 @@ class HistoryTests(unittest.TestCase):
 		source.name = "Reject"
 		self.assertFalse(history.activateAction(action))
 		source.doAction.assert_not_called()
+
+	def test_native_record_replaces_fallback_but_survives_popup_reuse(self):
+		source, first, saved = self.makeAccessibleAction()
+		record = types.SimpleNamespace(getNotificationActions=lambda: [(record, "open", "Open")])
+		history.addNotification("Native", record, popupKey=source.node.key)
+		native = history.getNotifications()[0]
+		self.assertFalse(history.activateAction(saved))
+		self.assertEqual(history.getActions(first), [])
+		history.addNotification("Another popup", source)
+		self.assertEqual(history.getActions(native)[0].index, "open")
 
 	def test_changed_action_name(self):
 		source, _entry, action = self.makeAccessibleAction()

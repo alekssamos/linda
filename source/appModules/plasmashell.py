@@ -33,7 +33,9 @@ class PlasmaNotification(DesktopNotification):
 
 		source = plasmaNotifications.matchNotification(self.name, self.description)
 
-		notificationHistory.addNotification(text, source if source is not None else self)
+		notificationHistory.addNotification(
+			text, source if source is not None else self, popupKey=self.node.key
+		)
 
 		if config.conf["presentation"]["reportHelpBalloons"]:
 			ui.message(text)

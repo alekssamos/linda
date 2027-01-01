@@ -96,3 +96,54 @@ def test_notificationCaptureAndLockPrivacy(tmp_path: Path):
 		"afterLock": expected,
 		"plasmaFallback": True,
 	}
+
+
+REUSE = """
+notificationHistory.clear()
+called = []
+button = SimpleNamespace(
+	node=SimpleNamespace(key=(":1.10", "/notice/button")),
+	atspiRole="button",
+	actionCount=1,
+	children=[],
+	name="Open",
+	getActionName=lambda index: "press",
+	doAction=lambda index: called.append(current.notificationText),
+)
+
+
+def show(text):
+	root = notification("/notice", text)
+	root.children = [button]
+	root.actionCount = 0
+	root.atspiRole = "notification"
+	if NOTIFICATION_CLASS is PlasmaNotification:
+		root.getNotificationActions = lambda: PlasmaNotification.getNotificationActions(root)
+	NOTIFICATION_CLASS.event_alert(root)
+	return root
+
+
+current = show("File A")
+first = notificationHistory.getNotifications()[0]
+saved = notificationHistory.getActions(first)[0]
+# A fresh wrapper can represent the same accessible, with an identical button.
+current = show("File B")
+second = notificationHistory.getNotifications()[0]
+assert [e.text for e in notificationHistory.getNotifications()] == ["File B", "File A"]
+assert not notificationHistory.getActions(first)
+assert not notificationHistory.activateAction(saved)
+action = notificationHistory.getActions(second)[0]
+assert notificationHistory.activateAction(action)
+# The content can also change before a new alert reaches Linda.
+current.notificationText = "File C"
+assert not notificationHistory.activateAction(action)
+result = called
+"""
+
+
+@pytest.mark.rigSession("x11")
+@pytest.mark.parametrize("kind", ["DesktopNotification", "PlasmaNotification"])
+def test_actionBelongsToOriginalNotification(tmp_path: Path, kind: str):
+	done = harness.runChild(tmp_path, CAPTURE + REUSE.replace("NOTIFICATION_CLASS", kind))
+	done.assertClean()
+	assert done.value == ["File B"]
